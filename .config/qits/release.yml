@@ -1,12 +1,12 @@
 archetype: go-service
 
 artifacts:
-  # Shadow bring-up image (qits-4214). Switches to qits/workspace at cutover once all consumer pacts
-  # verify green under former-providers below.
-  - { type: docker, name: qits/workspace-godaemon, sbom: .sbom/sbom.json }
+  # Unified Go agent daemon image serving workspaces, editors, standing agents, refinements,
+  # and project desks (qits-4214).
+  - { type: docker, name: qits/workspace, sbom: .sbom/sbom.json }
 
 contracts:
-  application: qits-workspace-godaemon
+  application: qits-workspace-daemon
   provider: qits-workspace-godaemon
   former-providers:
     - qits-workspace-daemon

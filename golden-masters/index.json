@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "provider": "qits-workspace-godaemon",
+  "provider": "qits-workspace-daemon",
   "states": [
     {
       "name": "a workspace daemon with a harness nobody signed in",
