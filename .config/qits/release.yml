@@ -3,7 +3,12 @@ archetype: go-service
 artifacts:
   # Unified Go agent daemon image serving workspaces, editors, standing agents, refinements,
   # and project desks (qits-4214).
-  - { type: docker, name: qits/workspace, sbom: .sbom/sbom.json }
+  - type: docker
+    name: qits/workspace
+    sbom: .sbom/sbom.json
+    build:
+      args:
+        QITS_VERSION: "${VERSION}"
 
 contracts:
   application: qits-workspace-daemon
