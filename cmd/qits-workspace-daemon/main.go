@@ -39,19 +39,37 @@ func selectMode(getenv func(string) string) string {
 	return ""
 }
 
-func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	slog.SetDefault(logger)
+type daemonRuntime interface {
+	Run(ctx context.Context) error
+	Close(ctx context.Context) error
+}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+func runRuntime(ctx context.Context, rt daemonRuntime, label string, logger *slog.Logger) int {
+	if err := rt.Run(ctx); err != nil {
+		logger.Error(label+" mode runtime stopped with error", "error", err)
+		return 1
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+	_ = rt.Close(closeCtx)
+	return 0
+}
+
+func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		slog.SetDefault(logger)
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	mode := selectMode(os.Getenv)
+	mode := selectMode(getenv)
 	if mode == "" {
 		logger.Info("no daemon url configured — qits-workspace-daemon is idle",
 			"version", buildinfo.Version, "buildTime", buildinfo.BuildTime)
 		<-ctx.Done()
-		return
+		return 0
 	}
 
 	logger.Info("starting unified agent daemon",
@@ -66,29 +84,22 @@ func main() {
 		rt, err := projectmode.NewRuntime(cfg, projectmode.WithLogger(logger))
 		if err != nil {
 			logger.Error("failed to initialize project mode runtime", "error", err)
-			os.Exit(1)
+			return 1
 		}
-		if err := rt.Run(ctx); err != nil {
-			logger.Error("project mode runtime stopped with error", "error", err)
-			os.Exit(1)
-		}
-		closeCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-		defer cancel()
-		_ = rt.Close(closeCtx)
+		return runRuntime(ctx, rt, modeProject, logger)
 
 	case modeWorkspace:
 		cfg := workspacemode.LoadConfigFromEnv()
 		rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger})
 		if err != nil {
 			logger.Error("failed to initialize workspace mode runtime", "error", err)
-			os.Exit(1)
+			return 1
 		}
-		if err := rt.Run(ctx); err != nil {
-			logger.Error("workspace mode runtime stopped with error", "error", err)
-			os.Exit(1)
-		}
-		closeCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-		defer cancel()
-		_ = rt.Close(closeCtx)
+		return runRuntime(ctx, rt, modeWorkspace, logger)
 	}
+	return 0
+}
+
+func main() {
+	os.Exit(run(context.Background(), os.Getenv, nil))
 }

@@ -518,3 +518,244 @@ func TestSessionKeeperNamedAgentsQueueWhileStartingAndEntityRename(t *testing.T)
 		t.Fatalf("expected entity-1 forgotten, got %v", desk.forgottenEntities)
 	}
 }
+
+type stubAgentCommands struct {
+	called []string
+}
+
+func (s *stubAgentCommands) LaunchAgent(_, _ string, _ bool, env map[string]string, _ string, _ *commands.AgentSessionRef, _ commands.CommandExitListener, _ commands.AgentLaunchMetadata) (commands.Command, error) {
+	s.called = append(s.called, "LaunchAgent:"+env["QITS_TOKEN"])
+	return commands.Command{ID: "c1"}, nil
+}
+func (s *stubAgentCommands) LaunchChat(_, _ string, env map[string]string, _ string, _ *commands.AgentSessionRef, _ commands.CommandExitListener, _ commands.ChatProtocolFactory, _ commands.AgentLaunchMetadata) (commands.Command, error) {
+	s.called = append(s.called, "LaunchChat:"+env["QITS_TOKEN"])
+	return commands.Command{ID: "c2"}, nil
+}
+func (s *stubAgentCommands) ChatSend(string, string) bool                { return true }
+func (s *stubAgentCommands) ChatRename(string, string) bool              { return true }
+func (s *stubAgentCommands) SendKeystrokes(string, string) bool          { return true }
+func (s *stubAgentCommands) HasDraft(string) bool                        { return true }
+func (s *stubAgentCommands) SendKeystrokesUnlessDraft(string, string) commands.GuardedInput {
+	return commands.GuardedInputWritten
+}
+func (s *stubAgentCommands) ReportAgentSession(string, string, string) error { return nil }
+func (s *stubAgentCommands) OwnsSession(string) bool                         { return true }
+func (s *stubAgentCommands) AgentTypeForSession(string) (string, bool)       { return "CLAUDE", true }
+
+func TestScrubWrappersAndCredentialStoreEdgeCases(t *testing.T) {
+	if ScrubProcessRunner(nil) != nil || ScrubAgentCommands(nil) != nil || ScrubActionResolver(nil) != nil {
+		t.Fatalf("nil wrappers must return nil")
+	}
+
+	var gotEnv map[string]string
+	pr := ScrubProcessRunner(fakeProcessRunner{fn: func(_ []string, _ string, env map[string]string, _ time.Duration) (codingagents.ProcessResult, error) {
+		gotEnv = env
+		return codingagents.ProcessResult{ExitCode: 0}, nil
+	}})
+	_, _ = pr.Exec([]string{"true"}, "", map[string]string{"QITS_TOKEN": "leak"}, time.Second)
+	if gotEnv["QITS_TOKEN"] != "" {
+		t.Fatalf("expected QITS_TOKEN scrubbed, got %q", gotEnv["QITS_TOKEN"])
+	}
+
+	stub := &stubAgentCommands{}
+	ac := ScrubAgentCommands(stub)
+	_, _ = ac.LaunchAgent("n", "s", true, map[string]string{"K": "v"}, "c1", nil, nil, commands.AgentLaunchMetadata{})
+	_, _ = ac.LaunchChat("n", "s", map[string]string{"K": "v"}, "c2", nil, nil, nil, commands.AgentLaunchMetadata{})
+	if !ac.ChatSend("c", "t") || !ac.ChatRename("c", "n") || !ac.SendKeystrokes("c", "t") ||
+		!ac.HasDraft("c") || ac.SendKeystrokesUnlessDraft("c", "t") != commands.GuardedInputWritten ||
+		ac.ReportAgentSession("c", "s", "p") != nil || !ac.OwnsSession("s") {
+		t.Fatalf("unexpected ScrubAgentCommands delegation")
+	}
+	if typ, ok := ac.AgentTypeForSession("s"); !ok || typ != "CLAUDE" {
+		t.Fatalf("unexpected AgentTypeForSession: %q (%v)", typ, ok)
+	}
+	if len(stub.called) != 2 {
+		t.Fatalf("expected 2 launch calls, got %v", stub.called)
+	}
+
+	ar := ScrubActionResolver(fixtureActions{})
+	if act, ok := ar.Resolve("check"); !ok || act.Environment["QITS_TOKEN"] != "" {
+		t.Fatalf("expected scrubbed resolved action, got %+v (%v)", act, ok)
+	}
+	if _, ok := ar.Resolve("missing"); ok {
+		t.Fatalf("expected missing action false")
+	}
+	if len(ar.Actions()) != 1 {
+		t.Fatalf("expected 1 action")
+	}
+
+	// SessionCredentialStore negative grace, duplicate ConnectionOpened, Awaiting in PerSessionOverlayFor.
+	now := int64(100)
+	s := NewSessionCredentialStore(nil, nil, func() int64 { return now })
+	s.OpenWindow(-1 * time.Second)
+	s.ConnectionOpened()
+	s.ConnectionOpened() // second is a no-op
+	s.OpenWindow(10 * time.Second)
+	if _, err := s.PerSessionOverlayFor("k"); err == nil {
+		t.Fatalf("expected awaiting error")
+	}
+	var awaitErr *AwaitingSessionCredentialsError
+	if !errors.As(func() error { _, err := s.PerSessionOverlayFor("k"); return err }(), &awaitErr) || awaitErr.Error() == "" {
+		t.Fatalf("expected AwaitingSessionCredentialsError message")
+	}
+	missErr := &MissingSessionCredentialError{Key: "k"}
+	if !strings.Contains(missErr.Error(), "k") {
+		t.Fatalf("unexpected MissingSessionCredentialError: %q", missErr.Error())
+	}
+	// Legacy callback used when provided.
+	now = 20000
+	ov, err := s.OverlayFor("k", func() (map[string]string, bool) {
+		return map[string]string{"QITS_TOKEN": "sub-tok"}, true
+	})
+	if err != nil || ov["QITS_TOKEN"] != "sub-tok" {
+		t.Fatalf("expected legacy callback overlay, got %v, %v", ov, err)
+	}
+}
+
+type panickingPreflightDesk struct {
+	*fakeDesk
+}
+
+func (p panickingPreflightDesk) RefreshCredentials() {
+	panic("preflight boom")
+}
+
+func TestSessionLadderAndKeeperEdgeCases(t *testing.T) {
+	now := int64(1000)
+	creds := NewSessionCredentialStore(nil, nil, func() int64 { return now })
+	creds.OpenWindow(10 * time.Second)
+
+	desk := newFakeDesk()
+	sched := &syncScheduler{}
+	var messages []Message
+	send := func(m Message) { messages = append(messages, m) }
+
+	// Default timing fill-in.
+	dt := (SessionTiming{}).withDefaults()
+	if dt.InitialBackoff != DefaultSessionTiming.InitialBackoff || dt.Poll != DefaultSessionTiming.Poll {
+		t.Fatalf("unexpected withDefaults: %+v", dt)
+	}
+
+	// SessionKeeper with nil frontDesk, duplicate keys, missing credentials, and awaiting.
+	sk := NewSessionKeeper(nil, creds, panickingPreflightDesk{desk}, SessionTiming{}, sched, func() int64 { return now }, send, nil)
+	surface := "project.ui-builder"
+	sk.Apply(Sessions{Sessions: []Session{
+		{Key: "agent:ui", Surface: &surface, State: DesiredRunning},
+		{Key: "agent:ui", Surface: &surface, State: DesiredRunning}, // duplicate warned & skipped
+	}})
+	sk.Start()
+	sk.Start() // idempotent
+	sched.drainImmediate()
+	// Still awaiting credentials -> poll scheduled.
+	if sched.lastDelay() <= 0 {
+		t.Fatalf("expected awaiting poll scheduled")
+	}
+
+	// Switch to per-session mode with NO credential for agent:ui -> MissingSessionCredentialError.
+	creds.Replace(SessionCredentials{Credentials: []Credential{}})
+	sched.runNext()
+	if len(messages) == 0 {
+		t.Fatalf("expected WARN DaemonLog for missing credential")
+	}
+
+	// Supply credential + transcript missing + launch fails on preferred resume -> fallback fresh.
+	pref := "missing-sess"
+	sk.Apply(Sessions{Sessions: []Session{
+		{Key: "agent:ui", Surface: &surface, State: DesiredRunning, ResumeSessionID: &pref},
+	}})
+	creds.Replace(SessionCredentials{Credentials: []Credential{
+		{Key: "agent:ui", Token: "t1", Subject: "s1"},
+	}})
+	sched.runNext() // triggers attempt with panicking preflight (recovered!) -> launches fresh
+	if len(desk.launched) != 1 {
+		t.Fatalf("expected 1 launch after preflight panic recovery, got %d", len(desk.launched))
+	}
+	if sk.SessionKeyOf("") != "" || sk.SessionKeyOf("cmd-1") != "agent:ui" {
+		t.Fatalf("unexpected SessionKeyOf: %q", sk.SessionKeyOf("cmd-1"))
+	}
+
+	// Advance clock past ResetAfter, poll running -> resets backoff.
+	now += dt.ResetAfter.Milliseconds() + 100
+	sched.runNext()
+
+	// Rotate credential and test poll -> restarting -> exited -> immediate relaunch.
+	creds.Replace(SessionCredentials{Credentials: []Credential{
+		{Key: "agent:ui", Token: "t2", Subject: "s2"},
+	}})
+	sched.runNext() // detects credential change, terminates cmd-1
+	sched.runNext() // sees exited cmd-1, schedules immediate attempt
+	sched.runNext() // relaunches cmd-2
+	if len(desk.launched) != 2 {
+		t.Fatalf("expected 2nd launch after cred rotation, got %d", len(desk.launched))
+	}
+
+	// Preferred resume exists but launch returns error -> records refusedResume.
+	desk.transcripts["bad-resume"] = true
+	desk.nextErr = errors.New("resume rejected")
+	badResume := "bad-resume"
+	sk.Apply(Sessions{Sessions: []Session{
+		{Key: "agent:ui", Surface: &surface, State: DesiredRunning, ResumeSessionID: &badResume},
+	}})
+	desk.Terminate("cmd-2")
+	sched.runNext() // poll exited cmd-2
+	sched.runNext() // attempt fails resume
+
+	// Stop unwanted session via Apply with empty list.
+	sk.Apply(Sessions{Sessions: []Session{}})
+	sched.drainImmediate()
+
+	// Refuse marks wanted keys FAILED.
+	sk.Apply(Sessions{Sessions: []Session{
+		{Key: "agent:ui", Surface: &surface, State: DesiredRunning},
+	}})
+	sched.drainImmediate()
+	sk.Refuse("boot failed")
+	sk.ReportCurrent()
+	sk.Stop()
+	// After Stop, Apply and Start are no-ops.
+	sk.Apply(Sessions{})
+	sk.Start()
+
+	// productionKeeperDesk delegation with real store/registry (no claude launch).
+	store := commands.NewCommandStore()
+	reg := commands.NewCommandRegistry(t.TempDir(), time.Second)
+	pkd := NewProductionKeeperDesk(nil, store, reg, t.TempDir(), nil)
+	pkd.RefreshCredentials()
+	if _, ok := pkd.Find("missing"); ok {
+		t.Fatalf("expected missing command false")
+	}
+	if pkd.Terminate("missing") {
+		t.Fatalf("expected terminate missing false")
+	}
+	if pkd.TranscriptExists(nil, "missing") {
+		t.Fatalf("expected transcript missing false")
+	}
+
+	// NamedAgentHost edge cases: nil roster, LastAnswer with lastCommands, OnActivity fan-out, Stop.
+	cmdID := "na-cmd-1"
+	roster := []NamedAgent{{Name: "bot", Key: "agent:bot", State: ReportedRunning, CommandID: &cmdID}}
+	host := NewNamedAgentHost(func() []NamedAgent { return roster }, newFakeDeskSession(), nil, sched, nil)
+	if _, ok := host.LastAnswer("unknown"); ok {
+		t.Fatalf("expected unknown LastAnswer false")
+	}
+	if ans, ok := host.LastAnswer("bot"); !ok || ans.CommandID == nil || *ans.CommandID != cmdID {
+		t.Fatalf("expected running LastAnswer, got %+v (%v)", ans, ok)
+	}
+	// Agent stops: falls back to lastCommands.
+	roster = []NamedAgent{{Name: "bot", Key: "agent:bot", State: ReportedStopped}}
+	if ans, ok := host.LastAnswer("bot"); !ok || ans.CommandID == nil || *ans.CommandID != cmdID {
+		t.Fatalf("expected fallback lastCommands answer, got %+v (%v)", ans, ok)
+	}
+	// Fresh agent never run: returns empty answer.
+	roster = []NamedAgent{{Name: "fresh", Key: "agent:fresh", State: ReportedStopped}}
+	if ans, ok := host.LastAnswer("fresh"); !ok || ans.CommandID != nil {
+		t.Fatalf("expected empty answer for never-run agent, got %+v (%v)", ans, ok)
+	}
+	host.OnActivity(cmdID, AgentStateIdle)
+	host.Stop()
+	// Nil roster returns empty slice.
+	nilHost := NewNamedAgentHost(nil, newFakeDeskSession(), nil, nil, nil)
+	if len(nilHost.Agents()) != 0 {
+		t.Fatalf("expected empty agents for nil roster")
+	}
+}

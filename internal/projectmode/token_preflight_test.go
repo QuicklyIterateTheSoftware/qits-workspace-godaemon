@@ -127,3 +127,51 @@ func TestClaudeTokenPreflightEnsureFreshOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeTokenPreflightDefaultAndRunner(t *testing.T) {
+	dir := t.TempDir()
+	// DefaultClaudeTokenPreflight reads from configDir; missing file returns stale.
+	def := DefaultClaudeTokenPreflight(dir, dir, dir, nil)
+	if def == nil {
+		t.Fatal("expected non-nil default preflight")
+	}
+	if got := ClaudeCredentialsFile("", ""); !strings.HasSuffix(got, filepath.Join(".claude", ".credentials.json")) {
+		t.Fatalf("unexpected default creds file: %q", got)
+	}
+	// Float / invalid expiresAt handling.
+	if _, ok := ClaudeTokenExpiresAt(""); ok {
+		t.Fatal("empty content must fail")
+	}
+	if _, ok := ClaudeTokenExpiresAt(`{}`); ok {
+		t.Fatal("missing oauth must fail")
+	}
+	if got, ok := ClaudeTokenExpiresAt(`{"claudeAiOauth":{"expiresAt":1700000000000.5}}`); !ok || got != 1700000000000 {
+		t.Fatalf("unexpected float expiresAt: %d (%v)", got, ok)
+	}
+	// Panic inside readCredentials is recovered and returns TokenFailed.
+	var logged string
+	panicPF := NewClaudeTokenPreflight(
+		func() (string, bool) { panic("boom") },
+		nil,
+		dir,
+		nil,
+		nil,
+		func(level, msg string) { logged = level + ":" + msg },
+	)
+	if got := panicPF.EnsureFresh(context.Background()); got != TokenFailed || !strings.HasPrefix(logged, "WARN:") {
+		t.Fatalf("expected recovered TokenFailed, got %s (%q)", got, logged)
+	}
+	// defaultTokenRunner covers success, exit code, timeout, and exec error.
+	if res := defaultTokenRunner(context.Background(), []string{"true"}, dir, map[string]string{"A": "1"}, time.Second); res.ExitCode != 0 || res.Err != nil || res.TimedOut {
+		t.Fatalf("expected exit 0, got %+v", res)
+	}
+	if res := defaultTokenRunner(context.Background(), []string{"sh", "-c", "exit 3"}, dir, nil, time.Second); res.ExitCode != 3 {
+		t.Fatalf("expected exit 3, got %+v", res)
+	}
+	if res := defaultTokenRunner(context.Background(), []string{"sleep", "5"}, dir, nil, 30*time.Millisecond); !res.TimedOut {
+		t.Fatalf("expected timeout, got %+v", res)
+	}
+	if res := defaultTokenRunner(nil, []string{"/no/such/binary-xyz"}, dir, nil, time.Second); res.Err == nil {
+		t.Fatalf("expected exec error, got %+v", res)
+	}
+}

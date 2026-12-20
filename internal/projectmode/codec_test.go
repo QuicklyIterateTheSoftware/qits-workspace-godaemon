@@ -372,3 +372,75 @@ func TestCodecProtocolConstantsAndNamedAgents(t *testing.T) {
 		t.Fatal("expected NamedAgentKey to reject invalid name")
 	}
 }
+
+func TestCodecMessageTypesAndDecodeErrors(t *testing.T) {
+	allMsgs := []Message{
+		Hello{}, Heartbeat{}, DaemonLog{}, CommandChunk{Stream: StreamStdout},
+		CommandExit{}, ProjectInfo{}, Provisioned{}, ProvisionFailed{},
+		AgentActivity{}, ProjectChanged{}, Ack{}, RunCommand{}, Describe{},
+		OpenStream{}, SessionCredentials{}, Sessions{}, SessionReport{},
+	}
+	for _, m := range allMsgs {
+		if m.MessageType() == "" {
+			t.Fatalf("empty MessageType for %T", m)
+		}
+		m.isDaemonMessage()
+	}
+	// Invalid field types for every decoded message type.
+	badFrames := []string{
+		`{"type":"heartbeat","projectId":123}`,
+		`{"type":"clientLog","level":123}`,
+		`{"type":"commandChunk","stream":123}`,
+		`{"type":"commandExit","exitCode":"x"}`,
+		`{"type":"projectInfo","dirty":"yes"}`,
+		`{"type":"provisioned","head":1}`,
+		`{"type":"provisionFailed","message":1}`,
+		`{"type":"agentActivity","at":"x"}`,
+		`{"type":"projectChanged","topic":1}`,
+		`{"type":"runCommand","argv":"bad"}`,
+		`{"type":"describe","correlationId":1}`,
+		`{"type":"openStream","nonce":1}`,
+		`{"type":"sessionCredentials","credentials":"bad"}`,
+		`{"type":"sessions","sessions":"bad"}`,
+		`{"type":"sessionReport","sessions":"bad"}`,
+	}
+	for _, raw := range badFrames {
+		msg, err := Decode([]byte(raw))
+		if raw == `{"type":"sessionCredentials","credentials":"bad"}` ||
+			raw == `{"type":"sessions","sessions":"bad"}` ||
+			raw == `{"type":"sessionReport","sessions":"bad"}` {
+			if err != nil || msg == nil {
+				t.Errorf("tolerant decode failed for %s: %v", raw, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("expected decode error for %s", raw)
+		}
+	}
+	// Encode nil slices on RunCommand / SessionCredentials / SessionReport.
+	if b, err := Encode(RunCommand{}); err != nil || !strings.Contains(string(b), `"argv":[]`) {
+		t.Fatalf("Encode RunCommand empty: %s %v", b, err)
+	}
+	if b, err := Encode(SessionCredentials{}); err != nil || !strings.Contains(string(b), `"credentials":[]`) {
+		t.Fatalf("Encode SessionCredentials empty: %s %v", b, err)
+	}
+	if b, err := Encode(SessionReport{}); err != nil || !strings.Contains(string(b), `"sessions":[]`) {
+		t.Fatalf("Encode SessionReport empty: %s %v", b, err)
+	}
+	// Unsupported Message type.
+	type fakeMsg struct{ Message }
+	if _, err := Encode(fakeMsg{}); err == nil {
+		t.Fatalf("expected error encoding unsupported message type")
+	}
+	// Find miss cases.
+	if _, ok := (SessionCredentials{}).Find("missing"); ok {
+		t.Fatalf("expected miss")
+	}
+	if _, ok := (Sessions{}).Find("missing"); ok {
+		t.Fatalf("expected miss")
+	}
+	if _, ok := (SessionReport{}).Find("missing"); ok {
+		t.Fatalf("expected miss")
+	}
+}

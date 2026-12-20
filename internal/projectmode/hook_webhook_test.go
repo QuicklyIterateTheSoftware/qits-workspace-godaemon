@@ -185,3 +185,21 @@ func TestHookWebhookOverHTTPServer(t *testing.T) {
 		t.Fatalf("expected sessionId s-123, got %+v", got[0].SessionID)
 	}
 }
+
+func TestHookWebhookEdgeCases(t *testing.T) {
+	h := NewHookWebhookWithOptions(nil, nil, nil)
+	h.SetAgentLaunch(nil)
+	h.HandleHTTP("c1", nil) // empty body ok
+	if _, ok := h.LastState(""); ok {
+		t.Fatalf("empty commandID must return false")
+	}
+	if IsIdlePrompt(nil) {
+		t.Fatalf("nil body must return false")
+	}
+	if IsIdlePrompt(map[string]any{"unrelated": "x"}) {
+		t.Fatalf("unrelated body must return false")
+	}
+	if optionalMapString(nil, "k") != nil {
+		t.Fatalf("nil body must return nil")
+	}
+}

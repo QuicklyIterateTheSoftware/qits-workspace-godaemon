@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -308,4 +310,123 @@ func TestParseProjectStatus(t *testing.T) {
 		t.Fatalf("unexpected dirty unborn info: %+v", info2)
 	}
 	_ = io.Discard
+}
+
+func TestControlSocketEdgeCasesAndGitDescribe(t *testing.T) {
+	// Default Describe & RunCommand, nil Send/SendSticky, unknown/invalid frames, OpenStream without port.
+	var gotSessions int
+	var gotRunCmd int
+	cs := NewControlSocket(ControlSocketConfig{
+		URL:       "ws://127.0.0.1:1/ws",
+		ProjectID: "p1",
+		RepoName:  "r1",
+		APIPortFunc: func() int {
+			return 0
+		},
+		OnSessions: func(Sessions) { gotSessions++ },
+		RunCommand: func(cmd RunCommand, emit func(Message)) {
+			gotRunCmd++
+			emit(CommandExit{CorrelationID: cmd.CorrelationID, ExitCode: 0})
+		},
+	})
+	if cs.DialClient() == nil || cs.Tunnel() == nil || cs.Connected() || cs.LastSessions() != nil {
+		t.Fatalf("unexpected ControlSocket accessors")
+	}
+	cs.Send(nil)
+	cs.SendSticky(nil)
+	cs.Send(ProvisionFailed{ProjectID: "p1", Message: "fail"})
+	cs.HandleFrame([]byte("not json"))
+	cs.HandleFrame([]byte(`{"type":"openStream","nonce":"n1","path":"/t"}`))
+	cs.HandleFrame([]byte(`{"type":"heartbeat","projectId":"p1"}`)) // informational default branch
+	cs.HandleFrame([]byte(`{"type":"sessions","sessions":[{"key":"front-desk","state":"RUNNING"}]}`))
+	cs.HandleFrame([]byte(`{"type":"runCommand","correlationId":"rc-1","argv":["true"]}`))
+	if err := cs.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if gotSessions != 1 || gotRunCmd != 1 {
+		t.Fatalf("expected sessions=1 runCmd=1, got %d/%d", gotSessions, gotRunCmd)
+	}
+	last := cs.LastSessions()
+	if last == nil || len(last.Sessions) != 1 || last.Sessions[0].Key != FrontDeskKey {
+		t.Fatalf("unexpected LastSessions: %+v", last)
+	}
+
+	// OpenStream with invalid URL causes tunnelMgr.Open error path.
+	cs2 := NewControlSocket(ControlSocketConfig{
+		URL:     "://bad-url",
+		APIPort: 12345,
+	})
+	cs2.HandleFrame([]byte(`{"type":"openStream","nonce":"n2","path":"/t"}`))
+	_ = cs2.Close()
+
+	// Run() exits cleanly on canceled context.
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		<-r.Context().Done()
+	}))
+	defer wsSrv.Close()
+	cs3 := NewControlSocket(ControlSocketConfig{
+		URL:       "ws" + strings.TrimPrefix(wsSrv.URL, "http"),
+		ProjectID: "p3",
+		OnConnect: func() {},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = cs3.Run(ctx)
+
+	// ExecuteRunCommand: empty argv, nil emit, cwd, stderr, non-zero exit.
+	var msgs []Message
+	emit := func(m Message) { msgs = append(msgs, m) }
+	ExecuteRunCommand(RunCommand{CorrelationID: "e1", Argv: nil}, nil)
+	ExecuteRunCommand(RunCommand{CorrelationID: "e2", Argv: nil}, emit)
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 msgs for empty argv, got %d", len(msgs))
+	}
+	msgs = nil
+	cwd := t.TempDir()
+	ExecuteRunCommand(RunCommand{
+		CorrelationID: "e3",
+		Cwd:           &cwd,
+		Argv:          []string{"sh", "-c", "echo oops >&2; exit 7"},
+	}, emit)
+	lastExit, ok := msgs[len(msgs)-1].(CommandExit)
+	if !ok || lastExit.ExitCode != 7 {
+		t.Fatalf("expected exit 7, got %#v", msgs)
+	}
+
+	// DescribeProjectIn and HeadIn on non-existent dir and real temp git repo.
+	if HeadIn(filepath.Join(cwd, "missing")) != "" {
+		t.Fatalf("expected empty HeadIn for missing dir")
+	}
+	if info := DescribeProjectIn(filepath.Join(cwd, "missing"), "p", "r"); info.Head != "" || info.Dirty {
+		t.Fatalf("unexpected DescribeProjectIn for missing dir: %+v", info)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = cwd
+		c.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@e.com",
+			"GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@e.com",
+		)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	_ = os.WriteFile(filepath.Join(cwd, "a.txt"), []byte("a"), 0o644)
+	runGit("add", "a.txt")
+	runGit("commit", "-m", "init")
+	head := HeadIn(cwd)
+	if head == "" {
+		t.Fatalf("expected non-empty HEAD")
+	}
+	info := DescribeProjectIn(cwd, "p", "r")
+	if info.Head != head || info.Dirty {
+		t.Fatalf("unexpected clean DescribeProjectIn: %+v (head=%s)", info, head)
+	}
 }

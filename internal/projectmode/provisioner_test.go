@@ -324,3 +324,82 @@ func TestScrubDaemonEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestProvisionIntoEdgeCases(t *testing.T) {
+	// Missing RepoName fails fast.
+	var msgs []Message
+	if ProvisionInto(t.TempDir(), ProvisionEnv{ProjectID: "p1", GitBaseURL: "http://git"}, func(m Message) { msgs = append(msgs, m) }) {
+		t.Fatal("expected failure without RepoName")
+	}
+	if _, ok := msgs[len(msgs)-1].(ProvisionFailed); !ok {
+		t.Fatalf("expected ProvisionFailed, got %#v", msgs)
+	}
+	// Missing GitBaseURL fails fast.
+	msgs = nil
+	if ProvisionInto(t.TempDir(), ProvisionEnv{ProjectID: "p1", RepoName: "r1"}, func(m Message) { msgs = append(msgs, m) }) {
+		t.Fatal("expected failure without GitBaseURL")
+	}
+	// Panic inside emit is recovered and emits ProvisionFailed via nil-safe guard? Use a panic-once emit.
+	panicked := false
+	ok := ProvisionInto(t.TempDir(), ProvisionEnv{ProjectID: "p1", RepoName: "r1"}, func(m Message) {
+		if !panicked {
+			panicked = true
+			panic("emit boom")
+		}
+	})
+	if ok {
+		t.Fatal("expected false on panic")
+	}
+	// Already-checked-out repo skips clone and emits Provisioned.
+	tmp := t.TempDir()
+	gitCfg := filepath.Join(tmp, "gitconfig")
+	_ = os.WriteFile(gitCfg, []byte("[user]\n\tname = T\n\temail = t@e.com\n[init]\n\tdefaultBranch = main\n"), 0o644)
+	repo := filepath.Join(tmp, "ws")
+	_ = os.MkdirAll(repo, 0o755)
+	runGit(t, gitCfg, repo, "init", "-q")
+	_ = os.WriteFile(filepath.Join(repo, "f"), []byte("1"), 0o644)
+	runGit(t, gitCfg, repo, "add", "f")
+	runGit(t, gitCfg, repo, "commit", "-qm", "init")
+	msgs = nil
+	if !ProvisionInto(repo, ProvisionEnv{ProjectID: "p1", RepoName: "r1", GitBaseURL: "http://git"}, func(m Message) { msgs = append(msgs, m) }) {
+		t.Fatalf("expected ProvisionInto on existing checkout to succeed: %#v", msgs)
+	}
+	// RealignOrigin on repo with no origin remote emits WARN and returns.
+	msgs = nil
+	RealignOrigin(repo, "http://git", ProvisionEnv{ProjectID: "p1", RepoName: "r1"}, func(m Message) { msgs = append(msgs, m) })
+	if len(msgs) == 0 {
+		t.Fatal("expected WARN when origin missing")
+	}
+	// Clone failure emits ProvisionFailed.
+	badDest := filepath.Join(tmp, "bad-clone")
+	msgs = nil
+	if ProvisionInto(badDest, ProvisionEnv{ProjectID: "p1", RepoName: "missing", GitBaseURL: "file://" + tmp}, func(m Message) { msgs = append(msgs, m) }) {
+		t.Fatal("expected clone failure")
+	}
+	// Depth cap short-circuits MaterializeSubmodules.
+	MaterializeSubmodules("http://git", ProvisionEnv{ProjectID: "p1", RepoName: "r1"}, repo, ".", MaxSubmoduleDepth, nil)
+	// Helpers: itoa negative, childRel nested, headOf non-repo, runStreaming missing binary.
+	if itoa(-42) != "-42" || itoa(0) != "0" {
+		t.Fatalf("unexpected itoa")
+	}
+	if childRel("sub", "nested") != "sub/nested" {
+		t.Fatalf("unexpected childRel")
+	}
+	if headOf(t.TempDir()) != "" {
+		t.Fatalf("expected empty headOf for non-repo")
+	}
+	if code := runStreaming([]string{"/no/such/bin-xyz"}, nil, t.TempDir(), func(Message) {}); code != 127 {
+		t.Fatalf("expected 127, got %d", code)
+	}
+	// ParseSubmodules edge cases.
+	if got := ParseSubmodules("badline\nsubmodule..path x\nsubmodule.foo.other x\nsubmodule.a.path lib/a\n"); len(got) != 1 || got[0].Name != "a" {
+		t.Fatalf("unexpected ParseSubmodules: %+v", got)
+	}
+	// SiblingURL flat (no ProjectID) and RootURL flat.
+	if got := RootURL("http://git", ProvisionEnv{RepoName: "r"}); got != "http://git/r" {
+		t.Fatalf("unexpected flat RootURL: %q", got)
+	}
+	if got := SiblingURL("http://git", ProvisionEnv{RepoName: "r"}, "https://h/org/sib.git"); got != "http://git/sib" {
+		t.Fatalf("unexpected flat SiblingURL: %q", got)
+	}
+}

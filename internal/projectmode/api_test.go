@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,12 +12,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 )
 
 const goldenMastersDir = "../../golden-masters"
@@ -368,5 +371,240 @@ func TestAPIUnwiredAgentsAndCommandWebSockets(t *testing.T) {
 		if string(data) != tc.want {
 			t.Fatalf("%s: got %q, want %q", tc.path, string(data), tc.want)
 		}
+	}
+}
+
+func TestAPIErrorPathsAndEdgeCases(t *testing.T) {
+	doReq := func(handler http.Handler, method, target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Completely unwired API returns 503 on commands, ws, front-desk, named-agents, and 404 elsewhere.
+	unwired := NewProjectsAPI(nil)
+	unwired.WireSessions(nil)
+	unwired.WireSessionKeys(nil)
+	unwired.CommandsChanged()
+	for _, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/terminal/commands/abc", http.StatusServiceUnavailable},
+		{http.MethodGet, "/commands", http.StatusServiceUnavailable},
+		{http.MethodGet, "/agents", http.StatusServiceUnavailable},
+		{http.MethodGet, "/front-desk/last-answer", http.StatusServiceUnavailable},
+		{http.MethodGet, "/named-agents", http.StatusServiceUnavailable},
+		{http.MethodGet, "/nope", http.StatusNotFound},
+	} {
+		if rec := doReq(unwired, tc.method, tc.path, ""); rec.Code != tc.want {
+			t.Fatalf("unwired %s %s: got %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+
+	// Wire front-desk and named-agents without commands -> 503 commands not available.
+	fdOnly := NewProjectsAPI(nil)
+	fdOnly.WireFrontDesk(NewFrontDeskInbox(nil, newFakeDeskSession(), nil, &syncScheduler{}, nil))
+	fdOnly.WireNamedAgents(NewNamedAgentHost(nil, newFakeDeskSession(), nil, &syncScheduler{}, nil))
+	if rec := doReq(fdOnly, http.MethodGet, "/front-desk/last-answer", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for front-desk without commands, got %d", rec.Code)
+	}
+	if rec := doReq(fdOnly, http.MethodGet, "/named-agents", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for named-agents without commands, got %d", rec.Code)
+	}
+
+	// Full fixture runtime for all route error branches.
+	rt, err := NewFixtureRuntime(Config{
+		ProjectID:               "proj-err",
+		RepoName:                "repo-err",
+		SessionCredentialsGrace: 0,
+	}, WithWorkspaceDir(t.TempDir()), WithActions(fixtureActions{}))
+	if err != nil {
+		t.Fatalf("NewFixtureRuntime: %v", err)
+	}
+	defer func() { _ = rt.Close(context.Background()) }()
+	rt.Credentials().Replace(SessionCredentials{Credentials: []Credential{}}) // per-session mode, missing DeskAgentsKey
+	rt.api.WireAgents(rt.api.agentLaunch, rt.api.agentSessions, nil, nil, "v1", "by")
+	h := rt.APIHandler()
+
+	// Seed a command with AgentLaunchRecord (valid JSON) and FinishedAt.
+	now := time.Now().UTC()
+	fin := now.Add(time.Second)
+	exitZero := 0
+	rt.Store().Put(commands.Command{
+		ID:                "cmd-rec",
+		Kind:              commands.CommandKindTerminal,
+		Status:            commands.CommandStatusExited,
+		ExitCode:          &exitZero,
+		LaunchedAt:        now,
+		FinishedAt:        &fin,
+		AgentLaunchRecord: `{"model":"sonnet"}`,
+		AgentSessions: []commands.AgentSessionRef{
+			{SessionID: "s1", Source: commands.AgentSessionSourcePinned, RecordedAt: now},
+		},
+	})
+	rt.SessionStore().Replace([]string{"s1"}, []codingagents.SessionStat{{CommandID: "cmd-rec", SessionID: "s1", MessageCount: 3}})
+	rt.api.WireSessionKeys(func(id string) string {
+		if id == "cmd-rec" {
+			return "agent:helper"
+		}
+		return ""
+	})
+	rt.api.CommandsChanged()
+
+	for _, tc := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		// /commands
+		{"cmd delete 405", http.MethodDelete, "/commands", "", http.StatusMethodNotAllowed},
+		{"cmd launch bad json", http.MethodPost, "/commands", "{bad", http.StatusBadRequest},
+		{"cmd launch missing actionId", http.MethodPost, "/commands", `{}`, http.StatusBadRequest},
+		{"cmd launch unknown action", http.MethodPost, "/commands", `{"actionId":"nope"}`, http.StatusBadRequest},
+		{"cmd launch ok", http.MethodPost, "/commands", `{"actionId":"check"}`, http.StatusOK},
+		{"cmd list bad status", http.MethodGet, "/commands?status=BOGUS", "", http.StatusBadRequest},
+		{"cmd actions 405", http.MethodPost, "/commands/actions", "{}", http.StatusMethodNotAllowed},
+		{"cmd get 405", http.MethodPost, "/commands/cmd-rec", "{}", http.StatusMethodNotAllowed},
+		{"cmd get not found", http.MethodGet, "/commands/missing", "", http.StatusNotFound},
+		{"cmd get ok with record", http.MethodGet, "/commands/cmd-rec", "", http.StatusOK},
+		{"cmd log 405", http.MethodPost, "/commands/cmd-rec/log", "{}", http.StatusMethodNotAllowed},
+		{"cmd log bad sev", http.MethodGet, "/commands/cmd-rec/log?severity=NOPE", "", http.StatusBadRequest},
+		{"cmd log bad chan", http.MethodGet, "/commands/cmd-rec/log?channel=NOPE", "", http.StatusBadRequest},
+		{"cmd log not found", http.MethodGet, "/commands/missing/log", "", http.StatusNotFound},
+		{"cmd term 405", http.MethodGet, "/commands/cmd-rec/terminate", "", http.StatusMethodNotAllowed},
+		{"cmd term not found", http.MethodPost, "/commands/missing/terminate", "{}", http.StatusNotFound},
+		{"cmd unknown verb", http.MethodGet, "/commands/cmd-rec/bogus", "", http.StatusNotFound},
+
+		// /agents
+		{"agents delete 405", http.MethodDelete, "/agents", "", http.StatusMethodNotAllowed},
+		{"agents available 405", http.MethodPost, "/agents/available", "{}", http.StatusMethodNotAllowed},
+		{"agents available nil defaults", http.MethodGet, "/agents/available", "", http.StatusOK},
+		{"agents get 405", http.MethodGet, "/agents", "", http.StatusMethodNotAllowed},
+		{"agents bad json", http.MethodPost, "/agents", "{bad", http.StatusBadRequest},
+		{"agents bad scope", http.MethodPost, "/agents", `{"scope":"NOPE"}`, http.StatusBadRequest},
+		{"agents bad surface", http.MethodPost, "/agents", `{"surface":"no.such.surface"}`, http.StatusBadRequest},
+		{"agents bad mode", http.MethodPost, "/agents", `{"mode":"NOPE"}`, http.StatusBadRequest},
+		{"agents bad type", http.MethodPost, "/agents", `{"agentType":"NOPE"}`, http.StatusBadRequest},
+		{"agents missing cred", http.MethodPost, "/agents", `{"scope":"REPOSITORY","mode":"INTERACTIVE","surface":"project.work","agentType":"CLAUDE"}`, http.StatusServiceUnavailable},
+		{"agents sign-in 405", http.MethodGet, "/agents/sign-in", "", http.StatusMethodNotAllowed},
+		{"agents sign-in bad json", http.MethodPost, "/agents/sign-in", "{bad", http.StatusBadRequest},
+		{"agents sign-in bad type", http.MethodPost, "/agents/sign-in", `{"agentType":"NOPE"}`, http.StatusBadRequest},
+		{"agents sign-in ok or conflict", http.MethodPost, "/agents/sign-in", `{"agentType":"CLAUDE"}`, http.StatusOK},
+		{"agent-sessions 405", http.MethodPost, "/agent-sessions", "{}", http.StatusMethodNotAllowed},
+		{"agent-sessions ok", http.MethodGet, "/agent-sessions", "", http.StatusOK},
+
+		// /front-desk/* (no desk kept)
+		{"fd last-answer 405", http.MethodPost, "/front-desk/last-answer", "", http.StatusMethodNotAllowed},
+		{"fd last-answer 404", http.MethodGet, "/front-desk/last-answer", "", http.StatusNotFound},
+		{"fd submit 405", http.MethodGet, "/front-desk/submit", "", http.StatusMethodNotAllowed},
+		{"fd submit 409", http.MethodPost, "/front-desk/submit", "{}", http.StatusConflict},
+		{"fd turn 405", http.MethodGet, "/front-desk/turn", "", http.StatusMethodNotAllowed},
+		{"fd turn bad json", http.MethodPost, "/front-desk/turn", "{bad", http.StatusBadRequest},
+		{"fd turn missing marker", http.MethodPost, "/front-desk/turn", `{}`, http.StatusBadRequest},
+		{"fd turn 404", http.MethodPost, "/front-desk/turn", `{"marker":"m"}`, http.StatusNotFound},
+		{"fd prompt 405", http.MethodGet, "/front-desk/prompt", "", http.StatusMethodNotAllowed},
+		{"fd prompt bad json", http.MethodPost, "/front-desk/prompt", "{bad", http.StatusBadRequest},
+		{"fd prompt missing text", http.MethodPost, "/front-desk/prompt", `{}`, http.StatusBadRequest},
+		{"fd prompt 409", http.MethodPost, "/front-desk/prompt", `{"text":"hi"}`, http.StatusConflict},
+
+		// /named-agents/*
+		{"na list 405", http.MethodPost, "/named-agents", "", http.StatusMethodNotAllowed},
+		{"na prompt 405", http.MethodGet, "/named-agents/ui/prompt", "", http.StatusMethodNotAllowed},
+		{"na last-answer 405", http.MethodPost, "/named-agents/ui/last-answer", "", http.StatusMethodNotAllowed},
+		{"na prompt bad json", http.MethodPost, "/named-agents/ui/prompt", "{bad", http.StatusBadRequest},
+		{"na prompt missing text", http.MethodPost, "/named-agents/ui/prompt", `{}`, http.StatusBadRequest},
+		{"na prompt 404", http.MethodPost, "/named-agents/ui/prompt", `{"text":"hi"}`, http.StatusNotFound},
+	} {
+		rec := doReq(h, tc.method, tc.path, tc.body)
+		if tc.name == "agents sign-in ok or conflict" {
+			// Accept 200 or 409 depending on whether claude binary is installed/signed in.
+			if rec.Code != http.StatusOK && rec.Code != http.StatusConflict {
+				t.Fatalf("%s: got %d (%s)", tc.name, rec.Code, rec.Body.String())
+			}
+			continue
+		}
+		if rec.Code != tc.want {
+			t.Fatalf("%s (%s %s): got %d, want %d (body=%s)", tc.name, tc.method, tc.path, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+
+	// writeDomainError branches.
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{&AwaitingSessionCredentialsError{Key: "k"}, http.StatusServiceUnavailable},
+		{&MissingSessionCredentialError{Key: "k"}, http.StatusServiceUnavailable},
+		{codingagents.NewAgentNotSignedInError(codingagents.AgentTypeClaude), http.StatusConflict},
+		{commands.ErrCommandNotFound, http.StatusNotFound},
+		{commands.NewInvalidCommandRequestError("bad"), http.StatusBadRequest},
+		{commands.ErrCheckoutUnavailable, http.StatusServiceUnavailable},
+		{errors.New("boom"), http.StatusInternalServerError},
+	} {
+		rec := httptest.NewRecorder()
+		rt.api.writeDomainError(rec, "/test", tc.err)
+		if rec.Code != tc.want {
+			t.Fatalf("writeDomainError(%v): got %d, want %d", tc.err, rec.Code, tc.want)
+		}
+	}
+
+	// writePromptOutcome PromptFull -> 429.
+	rec := httptest.NewRecorder()
+	writePromptOutcome(rec, PromptOutcome{Kind: PromptFull}, "not running", "full")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 for PromptFull, got %d", rec.Code)
+	}
+
+	// readJSONObject edge cases: nil body, empty body, read error, too large.
+	if obj, err := readJSONObject(&http.Request{Body: nil}); err != nil || len(obj) != 0 {
+		t.Fatalf("nil body: got %v, %v", obj, err)
+	}
+	if obj, err := readJSONObject(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("   "))); err != nil || len(obj) != 0 {
+		t.Fatalf("blank body: got %v, %v", obj, err)
+	}
+	reqErr := httptest.NewRequest(http.MethodPost, "/", iotest.ErrReader(errors.New("read fail")))
+	if _, err := readJSONObject(reqErr); err == nil {
+		t.Fatalf("expected read error")
+	}
+	big := strings.NewReader(strings.Repeat("a", int(httpapi.DefaultMaxBodyBytes)+2))
+	if _, err := readJSONObject(httptest.NewRequest(http.MethodPost, "/", big)); err == nil {
+		t.Fatalf("expected too large error")
+	}
+
+	// parseAgentLaunchRequest valid values for all scopes/modes.
+	for _, scope := range []string{"ACTIONS", "REPOSITORY", "PROJECT"} {
+		for _, mode := range []string{"CHAT", "INTERACTIVE"} {
+			if _, err := parseAgentLaunchRequest(map[string]any{"scope": scope, "mode": mode}); err != nil {
+				t.Fatalf("unexpected error for %s/%s: %v", scope, mode, err)
+			}
+		}
+	}
+	// formatInstant zero value.
+	if formatInstant(time.Time{}) != "" {
+		t.Fatalf("expected empty string for zero time")
+	}
+	// parseNamedAgentPath edge cases.
+	if _, _, ok := parseNamedAgentPath("/named-agents/no-slash"); ok {
+		t.Fatalf("expected false without trailing slash")
+	}
+	if _, _, ok := parseNamedAgentPath("/other/foo/prompt"); ok {
+		t.Fatalf("expected false for wrong prefix")
+	}
+	// toProjectAgentSessionNode with nested child and nil subagents.
+	node := toProjectAgentSessionNode(codingagents.AgentSessionNodeDTO{
+		SessionID:       "parent",
+		NewestCommandID: "cmd-rec",
+		Children:        []codingagents.AgentSessionNodeDTO{{SessionID: "child"}},
+	}, func(string) string { return "k1" })
+	if len(node.Children) != 1 || node.Children[0].SessionKey != "" || node.SessionKey != "k1" || node.Subagents == nil {
+		t.Fatalf("unexpected session node conversion: %+v", node)
+	}
+	// parseOptionalSeverity / parseOptionalChannel with valid values.
+	if _, err := parseOptionalSeverity("INFO"); err != nil {
+		t.Fatalf("unexpected severity error: %v", err)
+	}
+	if _, err := parseOptionalChannel("OUTPUT"); err != nil {
+		t.Fatalf("unexpected channel error: %v", err)
 	}
 }

@@ -294,3 +294,67 @@ exit 1
 		t.Fatalf("expected 6 runs (2 healthy + 4 rapid failures after reset to 1), got %d", runs)
 	}
 }
+
+func TestCheckoutFollowerDefaultsAndSIGKILL(t *testing.T) {
+	// Default fill-ins and InheritedEnv copy.
+	f := NewCheckoutFollower(CheckoutFollowerConfig{
+		Enabled:      true,
+		BackoffMax:   1 * time.Millisecond,
+		RunReset:     -1,
+		TermGrace:    -1,
+		InheritedEnv: []string{"FOO=bar"},
+	})
+	if f.binary != DefaultCheckoutBinary || f.checkoutPath != DefaultCheckoutPath || f.maxRuns != DefaultFollowerMaxRuns {
+		t.Fatalf("unexpected defaults: %+v", f)
+	}
+	// Calling Start twice while active is a no-op; Stop terminates cleanly.
+	script := writeFakeScript(t, `
+trap '' TERM
+echo "stubborn"
+sleep 30
+`)
+	started := make(chan struct{}, 1)
+	stubborn := NewCheckoutFollower(CheckoutFollowerConfig{
+		Enabled:        true,
+		Binary:         script,
+		BackoffInitial: 5 * time.Millisecond,
+		BackoffMax:     10 * time.Millisecond,
+		TermGrace:      40 * time.Millisecond,
+		Emit: func(m Message) {
+			if l, ok := m.(DaemonLog); ok && strings.Contains(l.Message, "stubborn") {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+			}
+		},
+	})
+	stubborn.Start()
+	stubborn.Start() // idempotent while active
+	<-started
+	stubborn.Stop() // escalates SIGTERM -> SIGKILL
+	// Disabled Run emits INFO and returns immediately.
+	var msgs []Message
+	dis := NewCheckoutFollower(CheckoutFollowerConfig{Enabled: false, Emit: func(m Message) { msgs = append(msgs, m) }})
+	dis.Run(context.Background())
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 disabled log, got %d", len(msgs))
+	}
+	// Canceled ctx returns immediately without launching.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	stubborn.Run(canceled)
+	// signalProcessGroup nil safe.
+	signalProcessGroup(nil, 15)
+	// Exit 2 with no stderr output reports "(no output)".
+	quiet2 := writeFakeScript(t, `exit 2`)
+	msgs = nil
+	NewCheckoutFollower(CheckoutFollowerConfig{
+		Enabled: true,
+		Binary:  quiet2,
+		Emit:    func(m Message) { msgs = append(msgs, m) },
+	}).Run(context.Background())
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].(DaemonLog).Message, "(no output)") {
+		t.Fatalf("expected (no output) on quiet exit 2, got %#v", msgs)
+	}
+}
