@@ -831,6 +831,7 @@ type transcriptTail struct {
 
 	mu            sync.Mutex
 	file          string
+	fileGone      bool
 	identity      fileIdentity
 	bytePosition  int64
 	nextSeq       int64
@@ -850,15 +851,17 @@ func (t *transcriptTail) poll() {
 	if err != nil {
 		if os.IsNotExist(err) {
 			t.file = ""
+			t.fileGone = true
 		}
 		return
 	}
 	id := statIdentity(info)
-	if !t.identity.ok && id.ok {
+	if !t.fileGone && !t.identity.ok && id.ok {
 		t.identity = id
-	} else if (t.identity.ok && id.ok && t.identity != id) || info.Size() < t.bytePosition {
-		// Truncated or replaced: re-import from byte 0.
+	} else if t.fileGone || (t.identity.ok && id.ok && t.identity != id) || info.Size() < t.bytePosition {
+		// Truncated or replaced (including delete + recreate reusing the same inode): re-import from byte 0.
 		t.svc.commandLogService.DeleteChannel(t.commandID, commands.LogChannelTranscript)
+		t.fileGone = false
 		t.bytePosition = 0
 		t.nextSeq = TranscriptSeqBase
 		t.importedLines = 0
@@ -895,6 +898,7 @@ func (t *transcriptTail) readNewBytesLocked() {
 	if err != nil {
 		if os.IsNotExist(err) {
 			t.file = ""
+			t.fileGone = true
 		}
 		return
 	}

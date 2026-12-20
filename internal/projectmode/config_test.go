@@ -196,4 +196,25 @@ func TestParseISO8601Duration(t *testing.T) {
 			t.Errorf("expected ParseISO8601Duration(%q) to fail", bad)
 		}
 	}
+	// Edge cases: nil lookup, LoadConfigFromEnv, blank lifecycle/delivery, +PT5S, invalid days, leading unit, overflow.
+	_ = LoadConfigFromEnv()
+	cfg := ParseConfig(nil)
+	if cfg.Lifecycle != LifecycleOnDemand {
+		t.Fatalf("expected ON_DEMAND default")
+	}
+	cfg2 := ParseConfig(mapLookup(map[string]string{
+		"QITS_PROJECTS_DAEMON_LIFECYCLE": "   ",
+		"QITS_PROJECTS_DAEMON_DELIVERY":  "   ",
+	}))
+	if cfg2.Lifecycle != LifecycleOnDemand || cfg2.Delivery {
+		t.Fatalf("expected defaults for blank lifecycle/delivery")
+	}
+	if d, err := ParseISO8601Duration("+PT5S"); err != nil || d != 5*time.Second {
+		t.Fatalf("expected +5s, got %v, %v", d, err)
+	}
+	for _, bad := range []string{"PXD", "PTH", "PT1e309S", "P999999999D"} {
+		if _, err := ParseISO8601Duration(bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
 }

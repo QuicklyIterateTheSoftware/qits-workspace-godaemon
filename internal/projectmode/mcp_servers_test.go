@@ -44,4 +44,14 @@ func TestProjectMcpServers(t *testing.T) {
 	if strings.Contains(withTok.String(), "secret-bearer") || strings.Contains(s2[0].String(), "secret-bearer") {
 		t.Fatalf("String() leaked bearer token: %s / %s", withTok.String(), s2[0].String())
 	}
+	if strings.Contains(withTok.GoString(), "secret-bearer") || strings.Contains(s2[0].GoString(), "secret-bearer") {
+		t.Fatalf("GoString() leaked bearer token")
+	}
+	var nilServers *ProjectMcpServers
+	if nilServers.String() != "ProjectMcpServers<nil>" || len(nilServers.Servers()) != 0 || len(nilServers.PlatformHeaders()) != 0 {
+		t.Fatalf("unexpected nil ProjectMcpServers behavior")
+	}
+	if got := formatRedactedHeaders(map[string]string{"X-Test": "val", "Authorization": "Bearer secret"}); !strings.Contains(got, "X-Test:val") || strings.Contains(got, "secret") {
+		t.Fatalf("unexpected formatRedactedHeaders: %q", got)
+	}
 }
