@@ -1,0 +1,682 @@
+package workspacemode
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// OriginTagsRefspec keeps origin tags under refs/origin-tags/* so local tags
+// never hide an agent's unpushed commits (qits-1688).
+const OriginTagsRefspec = "+refs/tags/*:refs/origin-tags/*"
+
+// NotOnOriginArgs are the rev-list exclusion flags for commits already held by origin.
+var NotOnOriginArgs = []string{"--not", "--remotes=origin", "--glob=refs/origin-tags/*"}
+
+// Repo describes one repository in the base clone: the wrapper (Path == "") or a submodule.
+type Repo struct {
+	Path          string
+	Name          string
+	DefaultBranch string
+	OriginURL     string
+}
+
+// Wrapper reports whether r is the wrapper repository itself.
+func (r Repo) Wrapper() bool { return r.Path == "" }
+
+// RepoState describes the current git status of one repository inside an agent worktree.
+type RepoState struct {
+	Repository       string
+	Path             string
+	Branch           *string
+	Head             string
+	Dirty            bool
+	UnpushedCommits  int
+	InReleaseCommits int
+	Pushed           bool
+}
+
+// Leftover describes unpushed or in-release commits in one repository.
+type Leftover struct {
+	Repository string  `json:"repository"`
+	Branch     *string `json:"branch"`
+	Commits    int     `json:"commits"`
+}
+
+// CleanupCheck describes what removing an agent worktree would lose and whether
+// its harness is still busy.
+type CleanupCheck struct {
+	Dirty     []string
+	Unpushed  []Leftover
+	InRelease []Leftover
+	Busy      bool
+}
+
+// Clean reports whether no uncommitted or unpushed work would be lost.
+func (c CleanupCheck) Clean() bool {
+	return len(c.Dirty) == 0 && len(c.Unpushed) == 0
+}
+
+// Delivered reports whether all work has reached the default branch.
+func (c CleanupCheck) Delivered() bool {
+	return c.Clean() && len(c.InRelease) == 0
+}
+
+// WithBusy returns a copy of c with Busy set.
+func (c CleanupCheck) WithBusy(busy bool) CleanupCheck {
+	c.Busy = busy
+	return c
+}
+
+// AgentWorktreeError is a 4xx refusal produced by AgentWorktrees or AgentRuntime.
+type AgentWorktreeError struct {
+	Status  int
+	Message string
+}
+
+func (e *AgentWorktreeError) Error() string { return e.Message }
+
+func newAgentWorktreeError(status int, message string) *AgentWorktreeError {
+	return &AgentWorktreeError{Status: status, Message: message}
+}
+
+// AgentWorktrees manages the base clone and per-agent worktrees created from it.
+//
+// 1:1 port of Java's AgentWorktrees (qits-1152, D1, D6, D22, qits-1688, qits-4213).
+type AgentWorktrees struct {
+	base        string
+	agentsRoot  string
+	wrapperName string
+	logger      *slog.Logger
+
+	mu           sync.Mutex
+	repositories []Repo
+}
+
+// NewAgentWorktrees constructs an AgentWorktrees manager rooted at base and agentsRoot.
+func NewAgentWorktrees(base, agentsRoot, wrapperName string) *AgentWorktrees {
+	return &AgentWorktrees{
+		base:        base,
+		agentsRoot:  agentsRoot,
+		wrapperName: wrapperName,
+		logger:      slog.Default(),
+	}
+}
+
+// SetLogger overrides the logger used by AgentWorktrees.
+func (w *AgentWorktrees) SetLogger(logger *slog.Logger) {
+	if logger != nil {
+		w.mu.Lock()
+		w.logger = logger
+		w.mu.Unlock()
+	}
+}
+
+// Base returns the base clone directory (/workspace/base).
+func (w *AgentWorktrees) Base() string { return w.base }
+
+// AgentsRoot returns the agents worktree parent directory (/workspace/agents).
+func (w *AgentWorktrees) AgentsRoot() string { return w.agentsRoot }
+
+// WrapperName returns the wrapper repository directory/reported name.
+func (w *AgentWorktrees) WrapperName() string { return w.wrapperName }
+
+// AgentDir returns <agentsRoot>/<agentId>.
+func (w *AgentWorktrees) AgentDir(agentID string) (string, error) {
+	if err := requireValidAgentID(agentID); err != nil {
+		return "", err
+	}
+	return filepath.Join(w.agentsRoot, agentID), nil
+}
+
+// WrapperDir returns <agentsRoot>/<agentId>/<wrapperName>.
+func (w *AgentWorktrees) WrapperDir(agentID string) (string, error) {
+	dir, err := w.AgentDir(agentID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, w.wrapperName), nil
+}
+
+// Exists reports whether agentID's wrapper worktree exists and is safely contained.
+func (w *AgentWorktrees) Exists(agentID string) bool {
+	if !ValidAgentID(agentID) || !w.Contained(agentID) {
+		return false
+	}
+	wrapper, err := w.WrapperDir(agentID)
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(wrapper, ".git"))
+	return err == nil
+}
+
+// Contained verifies that agentDir and wrapperDir are real directories (not symlinks)
+// strictly under agentsRoot.
+func (w *AgentWorktrees) Contained(agentID string) bool {
+	agentDir, err := w.AgentDir(agentID)
+	if err != nil {
+		return false
+	}
+	wrapper := filepath.Join(agentDir, w.wrapperName)
+	if isSymlink(agentDir) || isSymlink(wrapper) {
+		return false
+	}
+	if !isRealDir(wrapper) {
+		return false
+	}
+	realRoot, err := filepath.EvalSymlinks(w.agentsRoot)
+	if err != nil {
+		return false
+	}
+	realWrapper, err := filepath.EvalSymlinks(wrapper)
+	if err != nil {
+		return false
+	}
+	return realWrapper == filepath.Join(realRoot, agentID, w.wrapperName)
+}
+
+// AgentIDs returns every valid agent directory name under agentsRoot, sorted.
+func (w *AgentWorktrees) AgentIDs() []string {
+	entries, err := os.ReadDir(w.agentsRoot)
+	if err != nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if !ValidAgentID(name) {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(w.agentsRoot, name)); err == nil && fi.IsDir() {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Repositories returns the cached list of base-clone repositories (wrapper first).
+func (w *AgentWorktrees) Repositories() []Repo {
+	w.mu.Lock()
+	if w.repositories != nil {
+		out := make([]Repo, len(w.repositories))
+		copy(out, w.repositories)
+		w.mu.Unlock()
+		return out
+	}
+	w.mu.Unlock()
+
+	repos := w.readRepositories()
+
+	w.mu.Lock()
+	w.repositories = repos
+	out := make([]Repo, len(repos))
+	copy(out, repos)
+	w.mu.Unlock()
+	return out
+}
+
+// Refresh clears the cached repository list.
+func (w *AgentWorktrees) Refresh() {
+	w.mu.Lock()
+	w.repositories = nil
+	w.mu.Unlock()
+}
+
+func (w *AgentWorktrees) readRepositories() []Repo {
+	out := []Repo{{
+		Path:          "",
+		Name:          w.wrapperName,
+		DefaultBranch: DefaultBranchOf(w.base),
+		OriginURL:     repoOriginURL(w.base),
+	}}
+	status := Git(w.base, "submodule", "status", "--recursive")
+	var paths []string
+	for _, raw := range strings.Split(status.Stdout, "\n") {
+		if isJavaBlank(raw) || raw[0] == '-' {
+			continue
+		}
+		parts := strings.Split(strings.TrimSpace(raw[1:]), " ")
+		if len(parts) >= 2 && IsConfinedSubmodulePath(parts[1]) {
+			paths = append(paths, parts[1])
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		di := strings.Count(paths[i], "/")
+		dj := strings.Count(paths[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		return paths[i] < paths[j]
+	})
+	for _, p := range paths {
+		dir := filepath.Join(w.base, p)
+		url := repoOriginURL(dir)
+		name := p
+		if url != "" {
+			name = Basename(url)
+		}
+		out = append(out, Repo{
+			Path:          p,
+			Name:          name,
+			DefaultBranch: DefaultBranchOf(dir),
+			OriginURL:     url,
+		})
+	}
+	return out
+}
+
+func repoOriginURL(repo string) string {
+	out := Git(repo, "config", "--get", "remote.origin.url")
+	if out.OK() && out.Line() != "" {
+		return out.Line()
+	}
+	return ""
+}
+
+// IsConfinedSubmodulePath verifies a relative submodule path stays inside its worktree.
+func IsConfinedSubmodulePath(p string) bool {
+	if isJavaBlank(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "-") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == ".." || seg == "." {
+			return false
+		}
+	}
+	return true
+}
+
+// DefaultBranchOf returns origin/HEAD's branch name, falling back to "main".
+func DefaultBranchOf(repo string) string {
+	out := Git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	line := out.Line()
+	if out.OK() && strings.HasPrefix(line, "origin/") && len(line) > len("origin/") {
+		return strings.TrimPrefix(line, "origin/")
+	}
+	return "main"
+}
+
+// InstallGuards installs the commit guard hook in the base clone and every submodule.
+func (w *AgentWorktrees) InstallGuards() {
+	for _, repo := range w.Repositories() {
+		InstallCommitGuard(w.DirOf(repo), repo.DefaultBranch, w.agentsRoot, w.wrapperName)
+	}
+}
+
+// DirOf returns the base clone directory for repo.
+func (w *AgentWorktrees) DirOf(repo Repo) string {
+	if repo.Wrapper() {
+		return w.base
+	}
+	return filepath.Join(w.base, repo.Path)
+}
+
+// Ensure creates agentID's wrapper worktree on wrapperBranch and detached submodule
+// worktrees from the base clone. Idempotent: existing worktrees are left untouched.
+func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := requireValidAgentID(agentID); err != nil {
+		return "", err
+	}
+	if err := w.requireBranch(wrapperBranch); err != nil {
+		return "", err
+	}
+	repos := w.repositoriesLocked()
+	wrapper := repos[0]
+	if wrapperBranch == wrapper.DefaultBranch {
+		return "", newAgentWorktreeError(http.StatusBadRequest,
+			"wrapperBranch must not be the default branch '"+wrapper.DefaultBranch+"'")
+	}
+	agentDir := filepath.Join(w.agentsRoot, agentID)
+	dir := filepath.Join(agentDir, w.wrapperName)
+	if err := os.MkdirAll(w.agentsRoot, 0o755); err != nil {
+		return "", err
+	}
+	if isSymlink(agentDir) || isSymlink(dir) {
+		return "", newAgentWorktreeError(http.StatusConflict, "the agent's directory is a symbolic link")
+	}
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		if err := w.addWrapper(dir, wrapperBranch, wrapper); err != nil {
+			return "", err
+		}
+	}
+	for _, repo := range repos[1:] {
+		w.addSubmodule(dir, repo)
+	}
+	return dir, nil
+}
+
+func (w *AgentWorktrees) repositoriesLocked() []Repo {
+	if w.repositories == nil {
+		w.repositories = w.readRepositories()
+	}
+	out := make([]Repo, len(w.repositories))
+	copy(out, w.repositories)
+	return out
+}
+
+func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
+	Git(w.base, "worktree", "prune")
+	if tampered := GitConfigViolations(w.base, wrapper.OriginURL); len(tampered) == 0 {
+		GitNetwork(w.base, WorkspaceCredential(),
+			"fetch", "--quiet", "origin",
+			"+refs/heads/"+wrapperBranch+":refs/remotes/origin/"+wrapperBranch)
+	} else {
+		w.logger.Warn("not fetching branch: base clone config tampered", "branch", wrapperBranch, "violations", tampered)
+	}
+	var added GitOut
+	switch {
+	case HasRef(w.base, "refs/heads/"+wrapperBranch):
+		added = Git(w.base, "worktree", "add", dir, wrapperBranch)
+	case HasRef(w.base, "refs/remotes/origin/"+wrapperBranch):
+		added = Git(w.base, "worktree", "add", "--track", "-b", wrapperBranch, dir, "origin/"+wrapperBranch)
+	default:
+		added = Git(w.base, "worktree", "add", "--no-track", "-b", wrapperBranch, dir, startPointFor(w.base, wrapper))
+	}
+	if !added.OK() {
+		return newAgentWorktreeError(http.StatusConflict,
+			"could not create the wrapper worktree on "+wrapperBranch+": "+added.Message())
+	}
+	return nil
+}
+
+func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
+	target := filepath.Join(wrapperDir, repo.Path)
+	if _, err := os.Stat(filepath.Join(target, ".git")); err == nil {
+		return
+	}
+	if !isDirEmpty(target) {
+		w.logger.Debug("no worktree for submodule: not an empty gitlink directory", "path", repo.Path, "target", target)
+		return
+	}
+	repository := w.DirOf(repo)
+	Git(repository, "worktree", "prune")
+	added := Git(repository, "worktree", "add", "--detach", target, startPointFor(repository, repo))
+	if !added.OK() {
+		w.logger.Warn("no worktree for submodule", "path", repo.Path, "target", target, "err", added.Message())
+	}
+}
+
+func startPointFor(repository string, repo Repo) string {
+	remote := "refs/remotes/origin/" + repo.DefaultBranch
+	if HasRef(repository, remote) {
+		return remote
+	}
+	return "HEAD"
+}
+
+// Status returns the current RepoState for every materialized repository in agentID's worktree.
+func (w *AgentWorktrees) Status(agentID string) []RepoState {
+	dir, err := w.WrapperDir(agentID)
+	if err != nil {
+		return []RepoState{}
+	}
+	out := []RepoState{}
+	for _, repo := range w.Repositories() {
+		wt := dir
+		if !repo.Wrapper() {
+			wt = filepath.Join(dir, repo.Path)
+		}
+		if _, err := os.Stat(filepath.Join(wt, ".git")); err != nil {
+			continue
+		}
+		out = append(out, repoWorktreeState(repo, wt))
+	}
+	return out
+}
+
+func repoWorktreeState(repo Repo, worktree string) RepoState {
+	status := Git(worktree, "--no-optional-locks", "status", "--porcelain=v2", "--branch", "--ignore-submodules=all")
+	var branch *string
+	head := ""
+	dirty := false
+	for _, line := range strings.Split(status.Stdout, "\n") {
+		if strings.HasPrefix(line, "# branch.oid ") {
+			head = strings.TrimSpace(strings.TrimPrefix(line, "# branch.oid "))
+		} else if strings.HasPrefix(line, "# branch.head ") {
+			name := strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
+			if name != "(detached)" {
+				b := name
+				branch = &b
+			}
+		} else if !isJavaBlank(line) && !strings.HasPrefix(line, "#") {
+			dirty = true
+		}
+	}
+	if head == "(initial)" {
+		head = ""
+	}
+	unpushed := parseGitCount(Git(worktree, NotOnOriginArgsFor("HEAD")...))
+	inRelease := 0
+	if head != "" {
+		inRelease = max(0, notOnDefaultCount(repo, worktree)-unpushed)
+	}
+	pushed := false
+	if branch != nil {
+		remote := Git(worktree, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+*branch)
+		pushed = remote.OK() && remote.Line() == head
+	}
+	return RepoState{
+		Repository:       repo.Name,
+		Path:             repo.Path,
+		Branch:           branch,
+		Head:             head,
+		Dirty:            dirty,
+		UnpushedCommits:  unpushed,
+		InReleaseCommits: inRelease,
+		Pushed:           pushed,
+	}
+}
+
+// NotOnOriginArgsFor returns `rev-list --count <commit> --not --remotes=origin --glob=refs/origin-tags/*`.
+func NotOnOriginArgsFor(commit string) []string {
+	args := make([]string, 0, 3+len(NotOnOriginArgs))
+	args = append(args, "rev-list", "--count", commit)
+	args = append(args, NotOnOriginArgs...)
+	return args
+}
+
+func notOnDefaultCount(repo Repo, worktree string) int {
+	mainRef := "refs/remotes/origin/" + repo.DefaultBranch
+	var out GitOut
+	if HasRef(worktree, mainRef) {
+		out = Git(worktree, "rev-list", "--count", "HEAD", "--not", mainRef)
+	} else {
+		out = Git(worktree, "rev-list", "--count", "HEAD")
+	}
+	if !out.OK() {
+		return 1
+	}
+	n, err := strconv.Atoi(out.Line())
+	if err != nil {
+		return 1
+	}
+	return n
+}
+
+func parseGitCount(out GitOut) int {
+	if !out.OK() {
+		return 0
+	}
+	n, err := strconv.Atoi(out.Line())
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// CleanupCheck inspects uncommitted changes, unpushed commits, and in-release commits
+// across every repository in agentID's worktree, refreshing origin best-effort when commits
+// sit off the default branch.
+func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
+	dirty := []string{}
+	unpushed := []Leftover{}
+	inRelease := []Leftover{}
+	dir, err := w.WrapperDir(agentID)
+	if err != nil {
+		return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}
+	}
+	for _, repo := range w.Repositories() {
+		wt := dir
+		if !repo.Wrapper() {
+			wt = filepath.Join(dir, repo.Path)
+		}
+		if _, err := os.Stat(filepath.Join(wt, ".git")); err != nil {
+			continue
+		}
+		st := repoWorktreeState(repo, wt)
+		if st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, V(st.Branch)) {
+			st = repoWorktreeState(repo, wt)
+		}
+		if st.Dirty {
+			dirty = append(dirty, st.Repository)
+		}
+		if st.UnpushedCommits > 0 {
+			unpushed = append(unpushed, Leftover{
+				Repository: st.Repository,
+				Branch:     st.Branch,
+				Commits:    st.UnpushedCommits,
+			})
+		}
+		if st.InReleaseCommits > 0 {
+			inRelease = append(inRelease, Leftover{
+				Repository: st.Repository,
+				Branch:     st.Branch,
+				Commits:    st.InReleaseCommits,
+			})
+		}
+	}
+	return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}
+}
+
+func (w *AgentWorktrees) refreshOrigin(repo Repo, branch string) bool {
+	repository := w.DirOf(repo)
+	if tampered := GitConfigViolations(repository, repo.OriginURL); len(tampered) > 0 {
+		w.logger.Warn("not fetching repo: config tampered", "repo", repo.Name, "violations", tampered)
+		return false
+	}
+	fetched := GitNetwork(repository, WorkspaceCredential(),
+		"fetch", "--quiet", "origin",
+		"+refs/heads/"+repo.DefaultBranch+":refs/remotes/origin/"+repo.DefaultBranch,
+		OriginTagsRefspec).OK()
+	if branch != "" && branch != repo.DefaultBranch {
+		if GitNetwork(repository, WorkspaceCredential(),
+			"fetch", "--quiet", "origin",
+			"+refs/heads/"+branch+":refs/remotes/origin/"+branch).OK() {
+			fetched = true
+		}
+	}
+	return fetched
+}
+
+// Remove deletes agentID's submodule worktrees, wrapper worktree, local branches,
+// and agent directory.
+func (w *AgentWorktrees) Remove(agentID string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	agentDir, err := w.AgentDir(agentID)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(agentDir, w.wrapperName)
+	repos := w.repositoriesLocked()
+	sort.Slice(repos, func(i, j int) bool {
+		di := 0
+		if repos[i].Path != "" {
+			di = len(strings.Split(repos[i].Path, "/"))
+		}
+		dj := 0
+		if repos[j].Path != "" {
+			dj = len(strings.Split(repos[j].Path, "/"))
+		}
+		return di > dj
+	})
+	for _, repo := range repos {
+		wt := dir
+		if !repo.Wrapper() {
+			wt = filepath.Join(dir, repo.Path)
+		}
+		repository := w.DirOf(repo)
+		if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
+			branch := Git(wt, "symbolic-ref", "--quiet", "--short", "HEAD")
+			if removed := Git(repository, "worktree", "remove", "--force", wt); !removed.OK() {
+				_ = os.RemoveAll(wt)
+			}
+			if branch.OK() && branch.Line() != "" && branch.Line() != repo.DefaultBranch {
+				Git(repository, "branch", "-D", branch.Line())
+			}
+		}
+		Git(repository, "worktree", "prune")
+	}
+	return os.RemoveAll(agentDir)
+}
+
+// RemoveAgentDirOnly deletes only a standing agent's metadata directory, never the base clone.
+func (w *AgentWorktrees) RemoveAgentDirOnly(agentID string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	agentDir, err := w.AgentDir(agentID)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(agentDir)
+}
+
+// Marker returns a cheap SHA-256 fingerprint of agentID's wrapper worktree git status.
+func (w *AgentWorktrees) Marker(agentID string) string {
+	dir, err := w.WrapperDir(agentID)
+	if err != nil {
+		return ""
+	}
+	return w.MarkerFor(dir)
+}
+
+// MarkerFor returns a cheap SHA-256 fingerprint of dir's git status.
+func (w *AgentWorktrees) MarkerFor(dir string) string {
+	status := Git(dir, "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-uall")
+	sum := sha256.Sum256([]byte(status.Stdout))
+	return hex.EncodeToString(sum[:])
+}
+
+// HasRef reports whether ref exists in repository.
+func HasRef(repository, ref string) bool {
+	return Git(repository, "rev-parse", "--verify", "--quiet", ref).OK()
+}
+
+func requireValidAgentID(agentID string) error {
+	if !ValidAgentID(agentID) {
+		return newAgentWorktreeError(http.StatusBadRequest, fmt.Sprintf("Invalid agentId: %s", agentID))
+	}
+	return nil
+}
+
+func (w *AgentWorktrees) requireBranch(branch string) error {
+	if isJavaBlank(branch) || strings.HasPrefix(branch, "-") ||
+		!Git(w.base, "check-ref-format", "--branch", branch).OK() {
+		return newAgentWorktreeError(http.StatusBadRequest, fmt.Sprintf("Invalid wrapperBranch: %s", branch))
+	}
+	return nil
+}
+
+func isDirEmpty(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) == 0
+}

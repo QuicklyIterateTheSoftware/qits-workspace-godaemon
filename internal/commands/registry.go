@@ -1,0 +1,500 @@
+package commands
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+)
+
+const (
+	pidFilePrefix  = "/tmp/qits-cmd-"
+	initialColumns = 80
+	initialRows    = 24
+)
+
+// CommandSpec describes a terminal or chat process launch for CommandRegistry.
+type CommandSpec struct {
+	ID           string
+	Script       string
+	Env          map[string]string
+	ExitListener CommandExitListener
+	LogWriter    CommandLogWriter
+	LogReader    CommandLogReader
+	InitialSinks []CommandOutputSink
+	OnActivity   func()
+	OnChunk      func([]byte)
+	Cols         int
+	Rows         int
+}
+
+// CommandRegistry owns every live CommandSession (PTY) and ChatSession (pipes),
+// keyed by command id. Processes survive client disconnects and can be re-attached.
+//
+// 1:1 port of Java's CommandRegistry.
+type CommandRegistry struct {
+	workspaceRoot string
+	grace         time.Duration
+
+	mu       sync.RWMutex
+	sessions map[string]*CommandSession
+	chats    map[string]*ChatSession
+}
+
+// NewCommandRegistry creates a CommandRegistry running commands in workspaceRoot
+// with grace before escalating SIGTERM to SIGKILL.
+func NewCommandRegistry(workspaceRoot string, grace time.Duration) *CommandRegistry {
+	if grace <= 0 {
+		grace = 2 * time.Second
+	}
+	return &CommandRegistry{
+		workspaceRoot: workspaceRoot,
+		grace:         grace,
+		sessions:      make(map[string]*CommandSession),
+		chats:         make(map[string]*ChatSession),
+	}
+}
+
+func pidFile(commandID string) string {
+	return pidFilePrefix + commandID + ".pid"
+}
+
+// RequireCheckout verifies that workspaceRoot exists and is a directory.
+func (r *CommandRegistry) RequireCheckout() error {
+	info, err := os.Stat(r.workspaceRoot)
+	if err != nil || !info.IsDir() {
+		return NewCheckoutUnavailableError(
+			fmt.Sprintf("No checkout at %s — the self-provision did not complete.", r.workspaceRoot),
+		)
+	}
+	return nil
+}
+
+// Spawn starts a PTY-backed command matching Java's CommandRegistry.spawn.
+func (r *CommandRegistry) Spawn(
+	commandID, script string,
+	env map[string]string,
+	exitListener CommandExitListener,
+	logWriter CommandLogWriter,
+	initialSinks ...CommandOutputSink,
+) error {
+	_, err := r.Start(CommandSpec{
+		ID:           commandID,
+		Script:       script,
+		Env:          env,
+		ExitListener: exitListener,
+		LogWriter:    logWriter,
+		InitialSinks: initialSinks,
+	})
+	return err
+}
+
+// Start spawns a PTY-backed CommandSession from spec and returns it.
+func (r *CommandRegistry) Start(spec CommandSpec) (*CommandSession, error) {
+	if err := r.RequireCheckout(); err != nil {
+		return nil, err
+	}
+	cols, rows := spec.Cols, spec.Rows
+	if cols <= 0 {
+		cols = initialColumns
+	}
+	if rows <= 0 {
+		rows = initialRows
+	}
+
+	pty, err := OpenLinuxPty(cols, rows)
+	if err != nil {
+		return nil, fmt.Errorf("failed to allocate a terminal for command %s: %w", spec.ID, err)
+	}
+	slave, err := pty.OpenSlave()
+	if err != nil {
+		_ = pty.Close()
+		return nil, fmt.Errorf("failed to open slave terminal for command %s: %w", spec.ID, err)
+	}
+
+	cmd := r.buildShellCmd(spec.Script, spec.ID, spec.Env, true)
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	cmd.Stderr = slave
+	cmd.SysProcAttr = ptySysProcAttr()
+
+	if err := cmd.Start(); err != nil {
+		_ = slave.Close()
+		_ = pty.Close()
+		return nil, fmt.Errorf("failed to start command %s: %w", spec.ID, err)
+	}
+	// Close parent's copy of the slave so the master sees EIO/EOF when the child exits.
+	_ = slave.Close()
+
+	session := newCommandSession(
+		spec.ID,
+		cmd,
+		pty,
+		r.grace,
+		spec.ExitListener,
+		func() {
+			r.mu.Lock()
+			delete(r.sessions, spec.ID)
+			r.mu.Unlock()
+		},
+		spec.LogWriter,
+		spec.OnActivity,
+		spec.OnChunk,
+	)
+	for _, sink := range spec.InitialSinks {
+		session.addInitialSink(sink)
+	}
+
+	r.mu.Lock()
+	r.sessions[spec.ID] = session
+	r.mu.Unlock()
+
+	session.startReader()
+	return session, nil
+}
+
+// SpawnChat starts a pipe-backed chat command matching Java's CommandRegistry.spawnChat.
+// A nil factory selects StreamJsonChatProtocol.
+func (r *CommandRegistry) SpawnChat(
+	commandID, script string,
+	env map[string]string,
+	factory ChatProtocolFactory,
+	exitListener CommandExitListener,
+	logWriter CommandLogWriter,
+	logReader CommandLogReader,
+	initialSinks ...CommandOutputSink,
+) error {
+	_, err := r.StartChat(CommandSpec{
+		ID:           commandID,
+		Script:       script,
+		Env:          env,
+		ExitListener: exitListener,
+		LogWriter:    logWriter,
+		LogReader:    logReader,
+		InitialSinks: initialSinks,
+	}, factory)
+	return err
+}
+
+// StartChat spawns a pipe-backed ChatSession from spec and returns it.
+// A nil factory selects StreamJsonChatProtocol (with Remote Control off).
+func (r *CommandRegistry) StartChat(spec CommandSpec, factory ChatProtocolFactory) (*ChatSession, error) {
+	if err := r.RequireCheckout(); err != nil {
+		return nil, err
+	}
+
+	cmd := r.buildShellCmd(spec.Script, spec.ID, spec.Env, false)
+	// Keep stderr off the JSON stdout stream so it cannot corrupt parsing.
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = pipeSysProcAttr()
+
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create chat stdin pipe for %s: %w", spec.ID, err)
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdinPipe.Close()
+		return nil, fmt.Errorf("failed to create chat stdout pipe for %s: %w", spec.ID, err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		_ = stdinPipe.Close()
+		_ = stdoutPipe.Close()
+		return nil, fmt.Errorf("failed to start chat %s: %w", spec.ID, err)
+	}
+
+	pipes := ProcessPipes{
+		StdinPipe:  stdinPipe,
+		StdoutPipe: stdoutPipe,
+	}
+	var proto ChatProtocol
+	if factory != nil {
+		proto = factory(pipes, spec.ID)
+	} else {
+		proto = NewStreamJsonChatProtocol(pipes, spec.ID, "")
+	}
+
+	session := newChatSession(
+		spec.ID,
+		cmd,
+		r.grace,
+		proto,
+		spec.ExitListener,
+		func() {
+			r.mu.Lock()
+			delete(r.chats, spec.ID)
+			r.mu.Unlock()
+		},
+		spec.LogWriter,
+		spec.LogReader,
+		spec.OnActivity,
+		spec.OnChunk,
+	)
+	for _, sink := range spec.InitialSinks {
+		session.addInitialSink(sink)
+	}
+
+	r.mu.Lock()
+	r.chats[spec.ID] = session
+	r.mu.Unlock()
+
+	session.startReader()
+	return session, nil
+}
+
+func (r *CommandRegistry) buildShellCmd(
+	script, commandID string,
+	env map[string]string,
+	controllingTerminal bool,
+) *exec.Cmd {
+	// bash -lc records $$ to the pid file and runs the script in the same group.
+	wrapped := "echo $$ > " + pidFile(commandID) + "; " + script
+	cmd := exec.Command("bash", "-lc", wrapped)
+	cmd.Dir = r.workspaceRoot
+
+	merged := make([]string, 0, len(os.Environ())+len(env)+1)
+	hasTerm := false
+	for _, kv := range os.Environ() {
+		if len(kv) >= 5 && kv[:5] == "TERM=" {
+			hasTerm = true
+		}
+		merged = append(merged, kv)
+	}
+	for k, v := range env {
+		if k == "TERM" {
+			hasTerm = true
+		}
+		merged = append(merged, k+"="+v)
+	}
+	if controllingTerminal && !hasTerm {
+		merged = append(merged, "TERM=xterm-256color")
+	}
+	cmd.Env = merged
+	return cmd
+}
+
+// Session returns the running terminal session for commandID, or nil.
+func (r *CommandRegistry) Session(commandID string) *CommandSession {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.sessions[commandID]
+}
+
+// Chat returns the running chat session for commandID, or nil.
+func (r *CommandRegistry) Chat(commandID string) *ChatSession {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.chats[commandID]
+}
+
+// Attach attaches a live sink to a running terminal or chat command.
+func (r *CommandRegistry) Attach(commandID string, sink CommandOutputSink) bool {
+	if s := r.Session(commandID); s != nil {
+		s.Attach(sink)
+		return true
+	}
+	if c := r.Chat(commandID); c != nil {
+		c.Attach(sink)
+		return true
+	}
+	return false
+}
+
+// Detach removes sink from a running terminal or chat command.
+func (r *CommandRegistry) Detach(commandID string, sink CommandOutputSink) {
+	if s := r.Session(commandID); s != nil {
+		s.Detach(sink)
+	}
+	if c := r.Chat(commandID); c != nil {
+		c.Detach(sink)
+	}
+}
+
+// Input writes server-originated bytes to a running terminal session.
+func (r *CommandRegistry) Input(commandID string, data []byte) bool {
+	s := r.Session(commandID)
+	if s == nil {
+		return false
+	}
+	s.Input(data)
+	return true
+}
+
+// SendInput writes server-originated bytes to a running terminal session.
+func (r *CommandRegistry) SendInput(commandID string, data []byte) bool {
+	return r.Input(commandID, data)
+}
+
+// PersonInput writes keystrokes typed by a human in an attached browser terminal
+// and updates the session's draft state.
+func (r *CommandRegistry) PersonInput(commandID string, data []byte) bool {
+	s := r.Session(commandID)
+	if s == nil {
+		return false
+	}
+	_ = s.PersonInput(data)
+	return true
+}
+
+// HasDraft reports whether a running terminal session has an unsent browser draft.
+func (r *CommandRegistry) HasDraft(commandID string) bool {
+	s := r.Session(commandID)
+	return s != nil && s.HasDraft()
+}
+
+// MarkDraft explicitly sets the draft flag for a running terminal session.
+func (r *CommandRegistry) MarkDraft(commandID string, hasDraft bool) bool {
+	s := r.Session(commandID)
+	if s == nil {
+		return false
+	}
+	s.MarkDraft(hasDraft)
+	return true
+}
+
+// InputUnlessDraft writes server bytes to a running terminal only if there is
+// no unsent human draft.
+func (r *CommandRegistry) InputUnlessDraft(commandID string, data []byte) GuardedInput {
+	s := r.Session(commandID)
+	if s == nil {
+		return GuardedInputNotRunning
+	}
+	if s.InputUnlessDraft(data) {
+		return GuardedInputWritten
+	}
+	return GuardedInputHeldForDraft
+}
+
+// OutputMark returns the running terminal's current output read counter, or -1.
+func (r *CommandRegistry) OutputMark(commandID string) int64 {
+	s := r.Session(commandID)
+	if s == nil {
+		return -1
+	}
+	return s.OutputMark()
+}
+
+// AwaitOutput waits until a running terminal produces output after mark.
+func (r *CommandRegistry) AwaitOutput(commandID string, mark int64, timeout time.Duration) bool {
+	s := r.Session(commandID)
+	return s != nil && s.AwaitOutputAfter(mark, timeout)
+}
+
+// Resize resizes a running terminal session.
+func (r *CommandRegistry) Resize(commandID string, cols, rows int) bool {
+	s := r.Session(commandID)
+	if s == nil {
+		return false
+	}
+	s.Resize(cols, rows)
+	return true
+}
+
+// Signal sends a named signal (e.g. "TERM") to a running terminal session's group.
+func (r *CommandRegistry) Signal(commandID, signalName string) bool {
+	s := r.Session(commandID)
+	return s != nil && s.Signal(signalName)
+}
+
+// ChatSend delivers a user turn to a running chat command.
+func (r *CommandRegistry) ChatSend(commandID, text string) bool {
+	c := r.Chat(commandID)
+	if c == nil {
+		return false
+	}
+	c.SendUser(text)
+	return true
+}
+
+// ChatRename renames a running chat command in its remote session list.
+func (r *CommandRegistry) ChatRename(commandID, name string) bool {
+	c := r.Chat(commandID)
+	return c != nil && c.Rename(name)
+}
+
+// ChatInterrupt interrupts the active turn of a running chat if its protocol supports it.
+func (r *CommandRegistry) ChatInterrupt(commandID string) bool {
+	c := r.Chat(commandID)
+	return c != nil && c.Interrupt()
+}
+
+// Terminate stops a running terminal or chat command.
+func (r *CommandRegistry) Terminate(commandID string) bool {
+	if s := r.Session(commandID); s != nil {
+		s.Terminate(r.grace)
+		return true
+	}
+	if c := r.Chat(commandID); c != nil {
+		c.Terminate(r.grace)
+		return true
+	}
+	return false
+}
+
+// TerminateAll stops every running terminal and chat command sharing one grace
+// period: SIGTERM all first, then wait against one shared deadline, then escalate.
+func (r *CommandRegistry) TerminateAll() {
+	r.Shutdown(r.grace)
+}
+
+// Shutdown stops every running terminal and chat command sharing grace.
+// Idempotent and safe on an empty registry.
+func (r *CommandRegistry) Shutdown(grace time.Duration) {
+	if grace <= 0 {
+		grace = r.grace
+	}
+	r.mu.RLock()
+	terminals := make([]*CommandSession, 0, len(r.sessions))
+	for _, s := range r.sessions {
+		terminals = append(terminals, s)
+	}
+	chats := make([]*ChatSession, 0, len(r.chats))
+	for _, c := range r.chats {
+		chats = append(chats, c)
+	}
+	r.mu.RUnlock()
+
+	if len(terminals) == 0 && len(chats) == 0 {
+		return
+	}
+
+	// Phase 1: SIGTERM every group before waiting on any.
+	for _, s := range terminals {
+		s.BeginTerminate()
+	}
+	for _, c := range chats {
+		c.BeginTerminate()
+	}
+
+	// Phase 2: share one deadline across all sessions and escalate concurrently.
+	deadline := time.Now().Add(grace)
+	var wg sync.WaitGroup
+	for _, s := range terminals {
+		wg.Add(1)
+		go func(sess *CommandSession) {
+			defer wg.Done()
+			sess.FinishTerminate(deadline)
+		}(s)
+	}
+	for _, c := range chats {
+		wg.Add(1)
+		go func(chat *ChatSession) {
+			defer wg.Done()
+			chat.FinishTerminate(deadline)
+		}(c)
+	}
+	wg.Wait()
+}
+
+// IsRunning reports whether commandID is alive in the registry.
+func (r *CommandRegistry) IsRunning(commandID string) bool {
+	if s := r.Session(commandID); s != nil {
+		return s.IsAlive()
+	}
+	if c := r.Chat(commandID); c != nil {
+		return c.IsAlive()
+	}
+	return false
+}

@@ -1,0 +1,1242 @@
+{
+  "formatVersion": 1,
+  "provider": "qits-workspace-godaemon",
+  "states": [
+    {
+      "name": "a workspace daemon with a harness nobody signed in",
+      "slug": "a-workspace-daemon-with-a-harness-nobody-signed-in",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "availableAgents",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agents/available",
+          "status": 200,
+          "file": "a-workspace-daemon-with-a-harness-nobody-signed-in/availableAgents.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "openSignInTerminal",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agents/sign-in",
+          "body": {
+            "agentType": "CLAUDE"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-a-harness-nobody-signed-in/openSignInTerminal.json",
+          "frozen": {
+            "ids": [
+              "$.command.id",
+              "$.command.repoId"
+            ],
+            "instants": [
+              "$.command.launchedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "startAgentWorktree",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees",
+          "body": {
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "workId": "00000000-0000-4000-8000-000000000001",
+            "entityId": "contract-00000001-10",
+            "wrapperBranch": "ticket/contract-00000001-10",
+            "harness": "CLAUDE",
+            "env": {},
+            "surface": "ticket.dispatch",
+            "mode": "INTERACTIVE",
+            "instruction": "Work the ticket."
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-a-harness-nobody-signed-in/startAgentWorktree.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with a signed-in harness",
+      "slug": "a-workspace-daemon-with-a-signed-in-harness",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "agentCleanupCheck",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/cleanup-check",
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/agentCleanupCheck.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "availableAgents",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agents/available",
+          "status": 200,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/availableAgents.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deliverAgentTurn",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/turn",
+          "body": {
+            "text": "Carry on."
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/deliverAgentTurn.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getAgentWorktree",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/getAgentWorktree.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "refinePrompt",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/prompt-refinements",
+          "body": {
+            "transcript": "uh so the login um it fails when the name has spaces",
+            "preamble": "Fix the login"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/refinePrompt.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAgentWorktree",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/removeAgentWorktree.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "setAgentEntity",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/entity",
+          "body": {
+            "title": "Fix the login",
+            "status": "IMPLEMENTING",
+            "blocked": false
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/setAgentEntity.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "startAgentWorktree",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees",
+          "body": {
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "workId": "00000000-0000-4000-8000-000000000001",
+            "entityId": "contract-00000001-10",
+            "wrapperBranch": "ticket/contract-00000001-10",
+            "harness": "CLAUDE",
+            "env": {},
+            "surface": "ticket.dispatch",
+            "mode": "INTERACTIVE",
+            "instruction": "Work the ticket."
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/startAgentWorktree.json",
+          "frozen": {
+            "ids": [
+              "$.agentId",
+              "$.commandId",
+              "$.sessionId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.path"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent busy in the background",
+      "slug": "a-workspace-daemon-with-an-agent-busy-in-the-background",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "agentCleanupCheck",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/cleanup-check",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-busy-in-the-background/agentCleanupCheck.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAgentWorktree",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-busy-in-the-background/removeAgentWorktree.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent chatting",
+      "slug": "a-workspace-daemon-with-an-agent-chatting",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listCommands",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/commands",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-chatting/listCommands.json",
+          "frozen": {
+            "ids": [
+              "$.entries[*].command.id",
+              "$.entries[*].command.repoId",
+              "$.entries[*].command.agentSessions[*].sessionId"
+            ],
+            "instants": [
+              "$.entries[*].command.launchedAt",
+              "$.entries[*].command.agentSessions[*].recordedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "terminateCommand",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/commands/{commandId}/terminate",
+          "body": {},
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-chatting/terminateCommand.json",
+          "frozen": {
+            "ids": [
+              "$.id",
+              "$.repoId",
+              "$.agentSessions[*].sessionId"
+            ],
+            "instants": [
+              "$.launchedAt",
+              "$.agentSessions[*].recordedAt",
+              "$.finishedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent running",
+      "slug": "a-workspace-daemon-with-an-agent-running",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "agentCleanupCheck",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/cleanup-check",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/agentCleanupCheck.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "agentSessions",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-sessions",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/agentSessions.json",
+          "frozen": {
+            "ids": [
+              "$.sessions[*].sessionId",
+              "$.sessions[*].newestCommandId"
+            ],
+            "instants": [
+              "$.sessions[*].firstRecordedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "deliverAgentTurn",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/turn",
+          "body": {
+            "text": "Carry on."
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/deliverAgentTurn.json",
+          "frozen": {
+            "ids": [
+              "$.commandId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getAgentWorktree",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/getAgentWorktree.json",
+          "frozen": {
+            "ids": [
+              "$.agentId",
+              "$.workId",
+              "$.commandId",
+              "$.sessionId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.path",
+              "$.branches[*].head"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getCommand",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/commands/{commandId}",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/getCommand.json",
+          "frozen": {
+            "ids": [
+              "$.id",
+              "$.repoId",
+              "$.agentSessions[*].sessionId"
+            ],
+            "instants": [
+              "$.launchedAt",
+              "$.agentSessions[*].recordedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "interruptAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/interrupt",
+          "body": {},
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/interruptAgent.json",
+          "frozen": {
+            "ids": [
+              "$.agentId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listAgentWorktrees",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/listAgentWorktrees.json",
+          "frozen": {
+            "ids": [
+              "$[*].agentId",
+              "$[*].workId",
+              "$[*].commandId",
+              "$[*].sessionId"
+            ],
+            "instants": [],
+            "strings": [
+              "$[*].path",
+              "$[*].branches[*].head"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listCommands",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/commands",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/listCommands.json",
+          "frozen": {
+            "ids": [
+              "$.entries[*].command.id",
+              "$.entries[*].command.repoId",
+              "$.entries[*].command.agentSessions[*].sessionId"
+            ],
+            "instants": [
+              "$.entries[*].command.launchedAt",
+              "$.entries[*].command.agentSessions[*].recordedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAgentWorktree",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/removeAgentWorktree.json",
+          "frozen": {
+            "ids": [
+              "$.agentId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "setAgentBlocked",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/blocked",
+          "body": {
+            "blocked": true
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/setAgentBlocked.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "setAgentEntity",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/entity",
+          "body": {
+            "title": "Fix the login",
+            "status": "IMPLEMENTING",
+            "blocked": false
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/setAgentEntity.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "yieldAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield",
+          "body": {},
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/yieldAgent.json",
+          "frozen": {
+            "ids": [
+              "$.agentId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent that has taken turns",
+      "slug": "a-workspace-daemon-with-an-agent-that-has-taken-turns",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getCommandLog",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/commands/{commandId}/log",
+          "query": {
+            "channel": "TRANSCRIPT"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-that-has-taken-turns/getCommandLog.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.lines[*].timestamp"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose session files are gone",
+      "slug": "a-workspace-daemon-with-an-agent-whose-session-files-are-gone",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "restoreAgentSessionFile",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/session-files",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+            "file": "main",
+            "offset": 0,
+            "data": "{\"type\":\"user\"}\n",
+            "last": true
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-session-files-are-gone/restoreAgentSessionFile.json",
+          "frozen": {
+            "ids": [
+              "$.agentId",
+              "$.sessionId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "startAgentWorktree",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees",
+          "body": {
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "workId": "00000000-0000-4000-8000-000000000001",
+            "entityId": "contract-00000001-10",
+            "wrapperBranch": "ticket/contract-00000001-10",
+            "harness": "CLAUDE",
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+            "restorable": true,
+            "env": {},
+            "surface": "ticket.dispatch",
+            "mode": "INTERACTIVE",
+            "instruction": "Work the ticket."
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-whose-session-files-are-gone/startAgentWorktree.json",
+          "frozen": {
+            "ids": [
+              "$.sessionId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.message"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose worktree has an ignored directory",
+      "slug": "a-workspace-daemon-with-an-agent-whose-worktree-has-an-ignored-directory",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listFiles",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/files",
+          "query": {
+            "path": "node_modules"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-has-an-ignored-directory/listFiles.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "readFile",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/files/content",
+          "query": {
+            "path": "node_modules/missing.js"
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-has-an-ignored-directory/readFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose worktree holds an Angular component",
+      "slug": "a-workspace-daemon-with-an-agent-whose-worktree-holds-an-angular-component",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "componentMap",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/component-map",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-an-angular-component/componentMap.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose worktree holds files",
+      "slug": "a-workspace-daemon-with-an-agent-whose-worktree-holds-files",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "detect",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/detection",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-files/detect.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listFiles",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/files",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-files/listFiles.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "readFile",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/files/content",
+          "query": {
+            "path": "src/main/java/app/Login.java"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-files/readFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAgentWorktree",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "query": {
+            "force": "true"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-files/removeAgentWorktree.json",
+          "frozen": {
+            "ids": [
+              "$.agentId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose worktree holds uncommitted work",
+      "slug": "a-workspace-daemon-with-an-agent-whose-worktree-holds-uncommitted-work",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "agentCleanupCheck",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/cleanup-check",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-uncommitted-work/agentCleanupCheck.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "removeAgentWorktree",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}",
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-whose-worktree-holds-uncommitted-work/removeAgentWorktree.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with plugins installed",
+      "slug": "a-workspace-daemon-with-plugins-installed",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "installPlugin",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-plugins/pyright-lsp/install",
+          "body": {},
+          "status": 200,
+          "file": "a-workspace-daemon-with-plugins-installed/installPlugin.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listPlugins",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-plugins",
+          "status": 200,
+          "file": "a-workspace-daemon-with-plugins-installed/listPlugins.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon that drove one agent session",
+      "slug": "a-daemon-that-drove-one-agent-session",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listAgentSessions",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/agent-sessions",
+          "status": 200,
+          "file": "a-daemon-that-drove-one-agent-session/listAgentSessions.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon that ran one command",
+      "slug": "a-daemon-that-ran-one-command",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "commandId": "00000000-0000-4000-8000-00000000c001",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getCommand",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/commands/{commandId}",
+          "status": 200,
+          "file": "a-daemon-that-ran-one-command/getCommand.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getCommandLog",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/commands/{commandId}/log",
+          "status": 200,
+          "file": "a-daemon-that-ran-one-command/getCommandLog.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "launchCommand",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/commands",
+          "body": {
+            "actionId": "check"
+          },
+          "status": 200,
+          "file": "a-daemon-that-ran-one-command/launchCommand.json",
+          "frozen": {
+            "ids": [
+              "$.command.id",
+              "$.command.projectId"
+            ],
+            "instants": [
+              "$.command.launchedAt"
+            ],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listCommandActions",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/commands/actions",
+          "status": 200,
+          "file": "a-daemon-that-ran-one-command/listCommandActions.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listCommands",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/commands",
+          "status": 200,
+          "file": "a-daemon-that-ran-one-command/listCommands.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "terminateCommand",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/commands/{commandId}/terminate",
+          "status": 200,
+          "file": "a-daemon-that-ran-one-command/terminateCommand.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon waiting for session credentials",
+      "slug": "a-daemon-waiting-for-session-credentials",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "launchAgent",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/agents",
+          "body": {
+            "scope": "REPOSITORY",
+            "surface": "project.work"
+          },
+          "status": 503,
+          "file": "a-daemon-waiting-for-session-credentials/launchAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon whose agents are not wired yet",
+      "slug": "a-daemon-whose-agents-are-not-wired-yet",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "launchAgent",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/agents",
+          "body": {
+            "scope": "REPOSITORY",
+            "surface": "project.work"
+          },
+          "status": 503,
+          "file": "a-daemon-whose-agents-are-not-wired-yet/launchAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listAvailableAgents",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/agents/available",
+          "status": 503,
+          "file": "a-daemon-whose-agents-are-not-wired-yet/listAvailableAgents.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "openAgentSignIn",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/agents/sign-in",
+          "body": {
+            "agentType": "CLAUDE"
+          },
+          "status": 503,
+          "file": "a-daemon-whose-agents-are-not-wired-yet/openAgentSignIn.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon whose front desk is running",
+      "slug": "a-daemon-whose-front-desk-is-running",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getFrontDeskLastAnswer",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/front-desk/last-answer",
+          "status": 200,
+          "file": "a-daemon-whose-front-desk-is-running/getFrontDeskLastAnswer.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "getFrontDeskTurn",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/front-desk/turn",
+          "body": {
+            "marker": "desk trigger 00000000-0000-4000-8000-00000000fd03"
+          },
+          "status": 200,
+          "file": "a-daemon-whose-front-desk-is-running/getFrontDeskTurn.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "promptFrontDesk",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/front-desk/prompt",
+          "body": {
+            "text": "What is ready for dev?"
+          },
+          "status": 200,
+          "file": "a-daemon-whose-front-desk-is-running/promptFrontDesk.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "submitFrontDesk",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/front-desk/submit",
+          "body": {},
+          "status": 200,
+          "file": "a-daemon-whose-front-desk-is-running/submitFrontDesk.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon whose harnesses were probed",
+      "slug": "a-daemon-whose-harnesses-were-probed",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listAvailableAgents",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/agents/available",
+          "status": 200,
+          "file": "a-daemon-whose-harnesses-were-probed/listAvailableAgents.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a daemon whose named agent is running",
+      "slug": "a-daemon-whose-named-agent-is-running",
+      "params": {
+        "apiToken": "daemon-api-token",
+        "name": "ui-builder",
+        "projectId": "00000000-0000-4000-8000-000000000001"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "getNamedAgentLastAnswer",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/named-agents/{name}/last-answer",
+          "status": 200,
+          "file": "a-daemon-whose-named-agent-is-running/getNamedAgentLastAnswer.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listNamedAgents",
+          "method": "GET",
+          "path": "/projects/container/{projectId}/named-agents",
+          "status": 200,
+          "file": "a-daemon-whose-named-agent-is-running/listNamedAgents.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "promptNamedAgent",
+          "method": "POST",
+          "path": "/projects/container/{projectId}/named-agents/{name}/prompt",
+          "body": {
+            "text": "Pitch a calmer header."
+          },
+          "status": 200,
+          "file": "a-daemon-whose-named-agent-is-running/promptNamedAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    }
+  ]
+}

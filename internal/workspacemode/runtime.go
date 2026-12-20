@@ -1,0 +1,717 @@
+package workspacemode
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
+)
+
+const (
+	workspaceChangeTopicCommands = "COMMANDS"
+)
+
+// RuntimeOptions allows tests and contract fixtures to inject seams into Runtime.
+type RuntimeOptions struct {
+	Logger        *slog.Logger
+	WorkspaceDir  string
+	BaseDir       string
+	AgentsDir     string
+	AgentCfgDir   string
+	CgroupDir     string
+	Processes     codingagents.ProcessRunner
+	SkipProvision bool
+	SkipLoops     bool
+}
+
+// Runtime owns the full workspace-mode daemon lifecycle:
+// config materialization, self-provisioning, base-clone config reload,
+// ControlSocket, HookWebhook, TranscriptShipper, AgentWorktrees, OriginSync,
+// CommandService/CommandRegistry, AgentKillWatch, AgentRuntime, and WorkspaceAPI.
+type Runtime struct {
+	cfg          Config
+	opts         RuntimeOptions
+	logger       *slog.Logger
+	workspaceDir string
+	baseDir      string
+	agentsDir    string
+	agentCfgDir  string
+
+	configState      *ConfigHolder
+	api              *WorkspaceAPI
+	apiServer        *httpapi.Server
+	controlSocket    *ControlSocket
+	hooks            *HookWebhook
+	shipper          *TranscriptShipper
+	workLinkProjects *codingagents.WorkLinkProjects
+	surfaces         *codingagents.AgentSurfaceConfigurations
+	sessionStore     *codingagents.AgentSessionStore
+
+	mu                 sync.RWMutex
+	worktrees          *AgentWorktrees
+	originSync         *OriginSync
+	agentConfigs       *AgentConfigCheckout
+	commandsRegistry   *commands.CommandRegistry
+	agents             *AgentRuntime
+	transcriptTail     *codingagents.AgentTranscriptTailService
+	harnessAuth        *HarnessAuthOverlay
+	harnessCaps        []codingagents.HarnessCapabilities
+	provisionStarted   atomic.Bool
+	shipQueued         atomic.Bool
+	stopCh             chan struct{}
+	closed             atomic.Bool
+	bgWG               sync.WaitGroup
+}
+
+// NewRuntime constructs a workspace-mode Runtime, materializing and parsing any
+// injected agent configuration document up front (fail-fast).
+func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
+	var opt RuntimeOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+	logger := opt.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if err := cfg.ValidateAgentConfiguration(); err != nil {
+		return nil, err
+	}
+	surfaces := codingagents.ShippedSurfaceConfigurations()
+	if target, err := MaterializeAgentConfigFile(cfg.AgentConfiguration, cfg.AgentConfigurationPath); err != nil {
+		return nil, err
+	} else if target != "" {
+		loaded, err := codingagents.ReadAgentSurfaceConfigurations(target)
+		if err != nil {
+			return nil, err
+		}
+		surfaces = loaded
+		logger.Info("agent configuration document materialized", "path", target)
+	} else {
+		logger.Info("no agent configuration document injected; using shipped defaults")
+	}
+
+	wsDir := opt.WorkspaceDir
+	if wsDir == "" {
+		wsDir = ProvisionWorkspaceDir
+	}
+	baseDir := opt.BaseDir
+	if baseDir == "" {
+		baseDir = ProvisionBaseDir
+	}
+	agentsDir := opt.AgentsDir
+	if agentsDir == "" {
+		agentsDir = filepath.Join(wsDir, "agents")
+	}
+	agentCfgDir := opt.AgentCfgDir
+	if agentCfgDir == "" {
+		agentCfgDir = filepath.Join(wsDir, "agent-config")
+	}
+
+	if cfg.BuildVersion == "" {
+		cfg.BuildVersion = buildinfo.Version
+	}
+	if cfg.BuildTime == "" {
+		cfg.BuildTime = buildinfo.BuildTime
+	}
+
+	r := &Runtime{
+		cfg:          cfg,
+		opts:         opt,
+		logger:       logger,
+		workspaceDir: wsDir,
+		baseDir:      baseDir,
+		agentsDir:    agentsDir,
+		agentCfgDir:  agentCfgDir,
+		configState:  NewCheckoutConfigHolder(),
+		api:          NewWorkspaceAPI(logger),
+		surfaces:     surfaces,
+		sessionStore: codingagents.NewAgentSessionStore(codingagents.DefaultMaxAgentSessions),
+		stopCh:       make(chan struct{}),
+	}
+	r.configState.SetLogger(logger)
+
+	if strings.TrimSpace(cfg.APIToken) != "" {
+		srv, err := httpapi.NewAPIServer(httpapi.APIConfig{
+			BindAddress: cfg.APIBindAddress,
+			Port:        cfg.APIPort,
+			APIToken:    cfg.APIToken,
+			BasePath:    cfg.APIBasePath,
+		}, r.api)
+		if err != nil {
+			return nil, err
+		}
+		r.apiServer = srv
+	}
+
+	return r, nil
+}
+
+// API returns the underlying WorkspaceAPI handler (used by contract fixtures).
+func (r *Runtime) API() *WorkspaceAPI {
+	return r.api
+}
+
+// APIHandler returns the HTTP handler serving all REST and WebSocket routes.
+func (r *Runtime) APIHandler() http.Handler {
+	return r.api
+}
+
+// Start brings up background services, loopback listeners, self-provisioning,
+// and the outbound control socket. Non-blocking; call Close to shut down.
+func (r *Runtime) Start(ctx context.Context) error {
+	r.workLinkProjects = codingagents.NewWorkLinkProjects(r.cfg.Domain, func() string {
+		return r.cfg.Token
+	}).Start()
+
+	r.bgWG.Add(1)
+	go func() {
+		defer r.bgWG.Done()
+		r.configState.WatchSIGHUP(ctx)
+	}()
+
+	if r.apiServer != nil {
+		if err := r.apiServer.Start(); err != nil {
+			r.logger.Error("workspace-daemon API failed to bind", "addr", r.apiServer.Addr(), "err", err)
+		} else {
+			r.logger.Info("workspace-daemon API listening", "addr", r.apiServer.Addr())
+		}
+	} else {
+		r.logger.Warn("no API token configured; workspace API stays unbound")
+	}
+
+	if r.opts.SkipLoops {
+		return nil
+	}
+
+	if isJavaBlank(r.cfg.URL) {
+		r.logger.Warn("no QITS_WORKSPACE_DAEMON_URL configured; workspace-daemon idle")
+		return nil
+	}
+
+	r.shipper = NewTranscriptShipper(
+		func(chunk TranscriptChunk) bool {
+			r.mu.RLock()
+			cs := r.controlSocket
+			r.mu.RUnlock()
+			return cs != nil && cs.SendIfConnected(chunk)
+		},
+		nil,
+		[]string{r.cfg.ClaudeMount, r.agentCfgDir},
+	)
+	r.shipper.SetLogger(r.logger)
+
+	if r.cfg.TranscriptShipPollMS > 0 {
+		interval := time.Duration(r.cfg.TranscriptShipPollMS) * time.Millisecond
+		r.bgWG.Add(1)
+		go r.transcriptPollLoop(ctx, interval)
+	}
+
+	r.hooks = NewHookWebhook(HookWebhookOptions{
+		Port:                 r.cfg.HooksPort,
+		Send:                 r.sendTagged,
+		OnActivity:           r.forwardActivity,
+		BackgroundShellGrace: r.cfg.BackgroundShellGrace,
+		BackgroundWorkGrace:  r.cfg.BackgroundWorkGrace,
+		StoppedByDaemon:      r.harnessStoppedByDaemon,
+		Logger:               r.logger,
+	})
+	if err := r.hooks.Start(); err != nil {
+		r.logger.Error("workspace-daemon hook webhook failed to bind", "port", r.cfg.HooksPort, "err", err)
+	}
+
+	cs := NewControlSocket(r.cfg, ControlSocketHandlers{
+		WorkspaceID:  r.cfg.WorkspaceID,
+		RepoID:       r.cfg.RepoID,
+		BuildVersion: r.cfg.BuildVersion,
+		BuildTime:    r.cfg.BuildTime,
+		LocalAPIAddr: func() string {
+			if r.apiServer == nil {
+				return ""
+			}
+			return r.apiServer.Addr()
+		},
+		ConfigState: func() ConfigState { return r.configState.State() },
+		Describe: func() WorkspaceInfo {
+			return DescribeWorkspaceDir(r.baseDir, r.cfg.WorkspaceID, r.cfg.RepoID, "", "")
+		},
+		OnPullBranch: func(string) {
+			r.mu.RLock()
+			sync := r.originSync
+			r.mu.RUnlock()
+			if sync != nil {
+				sync.RequestFetch()
+			}
+		},
+		OnResync: func(resync TranscriptResync) {
+			if r.shipper != nil {
+				r.shipper.Resync(resync)
+				r.shipTranscripts()
+			}
+		},
+		OnReportHooks: func() {
+			if r.hooks != nil {
+				r.hooks.ReportCurrent()
+			}
+		},
+		OnShipConnect: func() {
+			if r.shipper != nil {
+				r.shipper.Connected()
+				r.shipTranscripts()
+			}
+		},
+	}, r.logger)
+	r.mu.Lock()
+	r.controlSocket = cs
+	r.mu.Unlock()
+	cs.Start(ctx)
+
+	if !r.opts.SkipProvision {
+		r.startProvisioning()
+	}
+	return nil
+}
+
+// Run starts the Runtime and blocks until ctx is canceled, then calls Close.
+func (r *Runtime) Run(ctx context.Context) error {
+	if err := r.Start(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return r.Close(closeCtx)
+}
+
+// Close tears down live harnesses first (so claude --remote-control archives on SIGTERM),
+// flushes transcripts, then stops hooks, agents, configs, tunnels, tailer, origin sync,
+// API server, and control socket.
+func (r *Runtime) Close(ctx context.Context) error {
+	if !r.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	close(r.stopCh)
+
+	r.mu.RLock()
+	cmdReg := r.commandsRegistry
+	agents := r.agents
+	configs := r.agentConfigs
+	tail := r.transcriptTail
+	originSync := r.originSync
+	cs := r.controlSocket
+	r.mu.RUnlock()
+
+	if cmdReg != nil {
+		grace := time.Duration(r.cfg.TermGraceMS) * time.Millisecond
+		cmdReg.Shutdown(grace)
+	}
+	if r.shipper != nil {
+		r.shipper.Poll()
+	}
+	if r.hooks != nil {
+		r.hooks.Close()
+	}
+	if agents != nil {
+		agents.Close()
+	}
+	if configs != nil {
+		configs.Close()
+	}
+	if tail != nil {
+		tail.Close()
+	}
+	if originSync != nil {
+		originSync.Close()
+	}
+	if r.apiServer != nil {
+		_ = r.apiServer.Close(ctx)
+	}
+	if cs != nil {
+		cs.Close()
+	}
+	r.bgWG.Wait()
+	return nil
+}
+
+func (r *Runtime) startProvisioning() {
+	if !r.provisionStarted.CompareAndSwap(false, true) {
+		return
+	}
+	r.bgWG.Add(1)
+	go func() {
+		defer r.bgWG.Done()
+		ok := ProvisionDir(r.baseDir, r.cfg.ProvisionEnv(), r.sendControl)
+		r.configState.Reload()
+		if ok && !r.closed.Load() {
+			r.startWorkspace()
+		}
+	}()
+}
+
+func (r *Runtime) startWorkspace() {
+	worktrees := NewAgentWorktrees(r.baseDir, r.agentsDir, r.wrapperName())
+	worktrees.SetLogger(r.logger)
+	worktrees.InstallGuards()
+
+	sync := NewOriginSync(OriginSyncConfig{
+		Worktrees: worktrees,
+		AgentEnvironment: func(agentID string) (map[string]string, bool) {
+			r.mu.RLock()
+			ag := r.agents
+			r.mu.RUnlock()
+			if ag == nil {
+				return nil, false
+			}
+			return ag.Environment(agentID)
+		},
+		Emit:           r.sendControl,
+		AutoPush:       r.cfg.AutoPushEnabled,
+		FetchInterval:  time.Duration(r.cfg.BaseSyncIntervalMS) * time.Millisecond,
+		PushPoll:       time.Duration(r.cfg.AutoPushPollMS) * time.Millisecond,
+		Coalesce:       time.Duration(r.cfg.AutoPushCoalesceMS) * time.Millisecond,
+		MaxAttempts:    r.cfg.AutoPushMaxAttempts,
+		BackoffInitial: time.Duration(r.cfg.AutoPushBackoffInitialMS) * time.Millisecond,
+		BackoffMax:     time.Duration(r.cfg.AutoPushBackoffMaxMS) * time.Millisecond,
+		Logger:         r.logger,
+	})
+	sync.SetStandingAgent(func() string {
+		r.mu.RLock()
+		ag := r.agents
+		r.mu.RUnlock()
+		if ag == nil {
+			return ""
+		}
+		return ag.StandingAgentID()
+	})
+	sync.Start()
+
+	r.mu.Lock()
+	r.worktrees = worktrees
+	r.originSync = sync
+	r.mu.Unlock()
+
+	r.api.WireWorktrees(worktrees, func() []detection.DeclaredFramework {
+		cfg := r.configState.Config()
+		out := make([]detection.DeclaredFramework, 0, len(cfg.Frameworks))
+		for _, f := range cfg.Frameworks {
+			out = append(out, detection.DeclaredFramework{Kind: f.Kind, Root: V(f.Root)})
+		}
+		return out
+	})
+	r.wireCommands(worktrees)
+}
+
+func (r *Runtime) wireCommands(worktrees *AgentWorktrees) {
+	wsCtx := NewDaemonWorkspaceContext(r.cfg.RepoID, r.cfg.WorkspaceID, nil, nil)
+	store := commands.NewCommandStore()
+	logs := commands.NewCommandLogService(store, nil)
+	cgroupDir := r.opts.CgroupDir
+	if cgroupDir == "" {
+		cgroupDir = ContainerCgroupDir
+	}
+	kills := NewAgentKillWatch(
+		store,
+		NewCgroupMemory(cgroupDir),
+		r.reportKill,
+		r.exitOwner,
+		r.harnessExited,
+		filepath.Join(r.cfg.ClaudeMount, ".claude"),
+	)
+	kills.SetLogger(r.logger)
+
+	lifecycle := commands.NewCommandLifecycleService(store, func() {
+		r.nudge(workspaceChangeTopicCommands)
+		kills.CommandsChanged()
+		r.api.CommandsChanged()
+		r.mu.RLock()
+		auth := r.harnessAuth
+		r.mu.RUnlock()
+		if auth != nil {
+			auth.Invalidate()
+		}
+	})
+	grace := time.Duration(r.cfg.TermGraceMS) * time.Millisecond
+	cmdReg := commands.NewCommandRegistry(r.workspaceDir, grace)
+	cmdSvc := commands.NewCommandService(store, cmdReg, lifecycle, logs, wsCtx, noActions{})
+
+	r.mu.Lock()
+	r.commandsRegistry = cmdReg
+	r.mu.Unlock()
+
+	r.api.WireCommands(cmdSvc, cmdReg, wsCtx)
+	r.logger.Info("workspace-daemon commands API wired", "workspaceId", r.cfg.WorkspaceID)
+	r.wireAgents(worktrees, store, logs, cmdSvc, cmdReg, wsCtx)
+}
+
+func (r *Runtime) wireAgents(
+	worktrees *AgentWorktrees,
+	store *commands.CommandStore,
+	logs *commands.CommandLogService,
+	cmdSvc *commands.CommandService,
+	cmdReg *commands.CommandRegistry,
+	wsCtx *DaemonWorkspaceContext,
+) {
+	defaults := r.defaultsFor("", "", nil)
+	processes := r.opts.Processes
+	if processes == nil {
+		processes = codingagents.NewLocalProcessExecutor()
+	}
+	transcripts := codingagents.NewAgentTranscriptService(
+		store, logs, r.sessionStore, r.cfg.ClaudeMount,
+		func() { r.nudge(workspaceChangeTopicCommands) },
+	)
+	tailPoll := time.Duration(r.cfg.TranscriptTailPollMS) * time.Millisecond
+	tail := codingagents.NewAgentTranscriptTailService(transcripts, logs, tailPoll)
+	tail.Start()
+
+	authStatus := codingagents.NewAgentAuthStatus(processes, r.cfg.ClaudeMount, r.workspaceDir)
+	harnessAuth := NewHarnessAuthOverlay(func() []codingagents.HarnessCapabilities {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		return r.harnessCaps
+	}, authStatus)
+
+	mcpServers := agentMCPServersAdapter{inner: NewWorkspaceMCPServers(r.cfg.PlatformMCPURL, "")}
+	shared := codingagents.NewCommandsAgentCommands(cmdSvc, cmdReg, store)
+	plugins := codingagents.NewAgentPluginService(processes, r.cfg.ClaudeMount, r.workspaceDir, defaults)
+	agentConfigs := NewAgentConfigCheckout(r.agentCfgDir, r.cfg.GitBaseURL, r.sendControl)
+	agentConfigs.SetLogger(r.logger)
+
+	agents := NewAgentRuntime(AgentRuntimeConfig{
+		Worktrees:   worktrees,
+		Store:       store,
+		Registry:    cmdReg,
+		Commands:    shared,
+		ClaudeMount: r.cfg.ClaudeMount,
+		ReadyTimeout: r.cfg.AgentReadyTimeout,
+		InFlight:    r.harnessInFlight,
+		Configs:     agentConfigs,
+		Plugins:     pluginServiceCache{svc: plugins},
+		Logger:      r.logger,
+		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
+			return codingagents.NewAgentLaunchService(
+				seat.Commands,
+				authStatus,
+				transcripts,
+				tail,
+				r.defaultsFor(seat.WrapperBranch, seat.EntityID, seat.Entity),
+				agentMCPServersAdapter{inner: NewWorkspaceMCPServers(r.cfg.PlatformMCPURL, seat.Credential)},
+				NewDaemonWorkspaceContext(r.cfg.RepoID, r.cfg.WorkspaceID,
+					func() string { return seat.WrapperBranch },
+					func() string { return repoHead(seat.Directory) }),
+				r.cfg.ClaudeMount,
+				r.cfg.HooksPort,
+				"",
+			)
+		},
+	})
+
+	r.mu.Lock()
+	r.transcriptTail = tail
+	r.harnessAuth = harnessAuth
+	r.agentConfigs = agentConfigs
+	r.agents = agents
+	r.mu.Unlock()
+
+	workspaceLaunch := codingagents.NewAgentLaunchService(
+		shared, authStatus, transcripts, tail, defaults, mcpServers, wsCtx,
+		r.cfg.ClaudeMount, r.cfg.HooksPort, "",
+	)
+	r.api.WireAgents(
+		agents,
+		workspaceLaunch,
+		codingagents.NewAgentSessionQueryService(store, r.sessionStore),
+		plugins,
+		codingagents.NewPromptRefinementService(processes, wsCtx, defaults, r.cfg.ClaudeMount, r.workspaceDir),
+		defaults,
+		r.imageVersion(),
+		harnessAuth.Get,
+	)
+
+	capSvc := codingagents.NewHarnessCapabilityService(processes, authStatus, r.cfg.ClaudeMount, r.workspaceDir)
+	r.bgWG.Add(1)
+	go func() {
+		defer r.bgWG.Done()
+		caps := capSvc.ReportAll()
+		r.mu.Lock()
+		r.harnessCaps = caps
+		r.mu.Unlock()
+		r.logger.Info("harness capabilities reported", "count", len(caps), "imageVersion", r.imageVersion())
+	}()
+	r.logger.Info("workspace-daemon coding-agents API wired", "workspaceId", r.cfg.WorkspaceID)
+}
+
+func (r *Runtime) defaultsFor(wrapperBranch, entityID string, entity *codingagents.EntityFacts) *DaemonAgentDefaults {
+	defaultType, _ := codingagents.ParseAgentType(r.cfg.AgentDefaultType)
+	if defaultType == "" {
+		defaultType = codingagents.AgentTypeClaude
+	}
+	blocked := false
+	title := ""
+	status := ""
+	if entity != nil {
+		blocked = entity.Blocked
+		title = entity.Title
+		status = entity.Status
+	}
+	return &DaemonAgentDefaults{
+		configFn:         r.configState.Config,
+		daemonDefault:    defaultType,
+		activityTracking: r.cfg.AgentActivityTrackingEnabled,
+		refinementModel:  r.cfg.RefinementModel,
+		surfaces:         r.surfaces,
+		ambientFacts:     AmbientFactsOf(r.cfg.ProjectID, r.cfg.RepoName, r.cfg.RepoID, r.cfg.WorkspaceID, wrapperBranch),
+		entityID:         entityID,
+		entityBlocked:    blocked,
+		entityTitle:      title,
+		entityStatus:     status,
+		platformDomain:   r.cfg.Domain,
+		workLinkProjects: r.workLinkProjects,
+	}
+}
+
+func (r *Runtime) wrapperName() string {
+	if !isJavaBlank(r.cfg.RepoName) && ValidAgentID(r.cfg.RepoName) {
+		return r.cfg.RepoName
+	}
+	if isJavaBlank(r.cfg.RepoID) {
+		return "wrapper"
+	}
+	return r.cfg.RepoID
+}
+
+func (r *Runtime) imageVersion() string {
+	if !isJavaBlank(r.cfg.WorkspaceImageVersion) {
+		return r.cfg.WorkspaceImageVersion
+	}
+	if !isJavaBlank(r.cfg.BuildVersion) {
+		return r.cfg.BuildVersion
+	}
+	return "unknown"
+}
+
+func (r *Runtime) sendControl(msg Message) {
+	r.mu.RLock()
+	cs := r.controlSocket
+	r.mu.RUnlock()
+	if cs != nil {
+		cs.Send(msg)
+	}
+}
+
+func (r *Runtime) sendTagged(msg Message) {
+	r.mu.RLock()
+	ag := r.agents
+	r.mu.RUnlock()
+	tagged := msg
+	if ag != nil {
+		tagged = ag.Tag(msg)
+	}
+	r.sendControl(tagged)
+	if r.shipper != nil {
+		if activity, ok := tagged.(AgentActivity); ok {
+			go func() {
+				if r.shipper.Observe(activity) {
+					r.shipTranscripts()
+				}
+			}()
+		}
+	}
+}
+
+func (r *Runtime) forwardActivity(commandID, state string) {
+	r.mu.RLock()
+	ag := r.agents
+	sync := r.originSync
+	r.mu.RUnlock()
+	if ag != nil {
+		ag.OnActivity(commandID, state)
+	}
+	if sync != nil {
+		sync.Nudge()
+	}
+}
+
+func (r *Runtime) harnessStoppedByDaemon(commandID string) bool {
+	r.mu.RLock()
+	ag := r.agents
+	r.mu.RUnlock()
+	return ag != nil && ag.StoppedByDaemon(commandID)
+}
+
+func (r *Runtime) harnessInFlight(commandID string) bool {
+	return r.hooks != nil && r.hooks.InFlight(commandID)
+}
+
+func (r *Runtime) reportKill(commandID, hookEvent string, exitCode int, message string) {
+	if r.hooks != nil {
+		r.hooks.Killed(commandID, hookEvent, exitCode, message)
+	}
+}
+
+func (r *Runtime) exitOwner(commandID string) *KillWatchOwner {
+	r.mu.RLock()
+	ag := r.agents
+	r.mu.RUnlock()
+	if ag == nil {
+		return nil
+	}
+	return ag.ExitOwner(commandID)
+}
+
+func (r *Runtime) harnessExited(exit AgentHarnessExit) {
+	r.sendControl(exit)
+	if r.shipper != nil {
+		r.shipper.CommandEnded(V(exit.CommandID))
+		r.shipTranscripts()
+	}
+}
+
+func (r *Runtime) nudge(topic string) {
+	if isJavaBlank(r.cfg.WorkspaceID) {
+		return
+	}
+	r.sendControl(WorkspaceChanged{
+		WorkspaceID: S(r.cfg.WorkspaceID),
+		Topic:       S(topic),
+	})
+}
+
+func (r *Runtime) shipTranscripts() {
+	if r.shipper == nil || !r.shipQueued.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		r.shipQueued.Store(false)
+		r.shipper.Poll()
+	}()
+}
+
+func (r *Runtime) transcriptPollLoop(ctx context.Context, interval time.Duration) {
+	defer r.bgWG.Done()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+			r.shipTranscripts()
+		}
+	}
+}
+
+var _ = os.Getenv

@@ -1,0 +1,222 @@
+package workspacemode
+
+import (
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+)
+
+func mustRawMap(t *testing.T, raw string) map[string]json.RawMessage {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatalf("unmarshal %s: %v", raw, err)
+	}
+	return m
+}
+
+func TestHookWebhookShellGraceClearsBackgroundWork(t *testing.T) {
+	var mu sync.Mutex
+	var sent []AgentActivity
+	var forwarded []string
+	hw := NewHookWebhook(HookWebhookOptions{
+		BackgroundShellGrace: 20 * time.Millisecond,
+		BackgroundWorkGrace:  200 * time.Millisecond,
+		Send: func(m Message) {
+			mu.Lock()
+			sent = append(sent, m.(AgentActivity))
+			mu.Unlock()
+		},
+		OnActivity: func(commandID, state string) {
+			mu.Lock()
+			forwarded = append(forwarded, commandID+":"+state)
+			mu.Unlock()
+		},
+	})
+	defer hw.Close()
+
+	hw.Handle("Stop", mustRawMap(t, `{
+		"hook_event_name":"Stop",
+		"session_id":"s1",
+		"background_tasks":[{"type":"shell","command":"sleep 99"}],
+		"session_crons":[]
+	}`), "cmd-1")
+
+	if !hw.InFlight("cmd-1") {
+		t.Fatal("expected shell background task to be in flight")
+	}
+	mu.Lock()
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 frame, got %d", len(sent))
+	}
+	if sent[0].AwaitingInput == nil || *sent[0].AwaitingInput {
+		t.Fatalf("expected awaitingInput=false, got %v", sent[0].AwaitingInput)
+	}
+	if sent[0].BackgroundWork == nil || !*sent[0].BackgroundWork {
+		t.Fatalf("expected backgroundWork=true, got %v", sent[0].BackgroundWork)
+	}
+	mu.Unlock()
+
+	// idle_prompt Notification must NOT cancel the grace or clear backgroundWork.
+	hw.Handle("Notification", mustRawMap(t, `{
+		"hook_event_name":"Notification",
+		"session_id":"s1",
+		"notification_type":"idle_prompt"
+	}`), "cmd-1")
+
+	if !hw.InFlight("cmd-1") {
+		t.Fatal("expected backgroundWork to survive idle_prompt")
+	}
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(sent)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 3 {
+		t.Fatalf("expected 3 frames (Stop, Notification, grace Stop), got %d", len(sent))
+	}
+	expired := sent[2]
+	if V(expired.HookEvent) != "Stop" {
+		t.Fatalf("expected grace hookEvent=Stop, got %s", V(expired.HookEvent))
+	}
+	if expired.AwaitingInput == nil || !*expired.AwaitingInput {
+		t.Fatalf("expected grace awaitingInput=true, got %v", expired.AwaitingInput)
+	}
+	if expired.BackgroundWork == nil || *expired.BackgroundWork {
+		t.Fatalf("expected shell grace to clear backgroundWork=false, got %v", expired.BackgroundWork)
+	}
+	if hw.InFlight("cmd-1") {
+		t.Fatal("expected shell grace expiry to clear InFlight")
+	}
+	if len(forwarded) != 2 {
+		t.Fatalf("expected grace expiry NOT to notify activity listener, got %v", forwarded)
+	}
+}
+
+func TestHookWebhookWorkGraceKeepsBackgroundWork(t *testing.T) {
+	var mu sync.Mutex
+	var sent []AgentActivity
+	hw := NewHookWebhook(HookWebhookOptions{
+		BackgroundShellGrace: 200 * time.Millisecond,
+		BackgroundWorkGrace:  25 * time.Millisecond,
+		Send: func(m Message) {
+			mu.Lock()
+			sent = append(sent, m.(AgentActivity))
+			mu.Unlock()
+		},
+	})
+	defer hw.Close()
+
+	hw.Handle("Stop", mustRawMap(t, `{
+		"hook_event_name":"Stop",
+		"session_id":"s2",
+		"background_tasks":[{"type":"subagent"}],
+		"session_crons":[]
+	}`), "cmd-2")
+
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(sent)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 2 {
+		t.Fatalf("expected 2 frames, got %d", len(sent))
+	}
+	if sent[1].AwaitingInput == nil || !*sent[1].AwaitingInput {
+		t.Fatalf("expected awaitingInput=true, got %v", sent[1].AwaitingInput)
+	}
+	if sent[1].BackgroundWork == nil || !*sent[1].BackgroundWork {
+		t.Fatalf("expected background work grace to KEEP backgroundWork=true, got %v", sent[1].BackgroundWork)
+	}
+	if !hw.InFlight("cmd-2") {
+		t.Fatal("expected subagent background work to remain InFlight after work grace")
+	}
+}
+
+func TestHookWebhookIdlePromptDoesNotHoldStopButPermissionPromptDoes(t *testing.T) {
+	var sent []AgentActivity
+	var forwarded []string
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send:       func(m Message) { sent = append(sent, m.(AgentActivity)) },
+		OnActivity: func(_, state string) { forwarded = append(forwarded, state) },
+	})
+	defer hw.Close()
+
+	// idle_prompt -> WAITING with awaitingInput == nil
+	hw.Handle("Notification", mustRawMap(t, `{"hook_event_name":"Notification","notification_type":"idle_prompt"}`), "cmd-idle")
+	if sent[0].AwaitingInput != nil {
+		t.Fatalf("expected idle_prompt awaitingInput=nil, got %v", *sent[0].AwaitingInput)
+	}
+	// Stop after idle_prompt must NOT be held!
+	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}`), "cmd-idle")
+	if len(sent) != 2 {
+		t.Fatalf("expected Stop after idle_prompt to emit frame, got %d frames", len(sent))
+	}
+	if V(sent[1].State) != StateIdle || sent[1].AwaitingInput == nil || !*sent[1].AwaitingInput {
+		t.Fatalf("expected IDLE awaitingInput=true, got state=%s awaiting=%v", V(sent[1].State), sent[1].AwaitingInput)
+	}
+
+	// permission_prompt -> WAITING with awaitingInput == true
+	hw.Handle("Notification", mustRawMap(t, `{"hook_event_name":"Notification","notification_type":"permission_prompt"}`), "cmd-perm")
+	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}`), "cmd-perm")
+	if len(sent) != 3 {
+		t.Fatalf("expected Stop during permission_prompt to be held (no frame), got %d frames", len(sent))
+	}
+	if forwarded[len(forwarded)-1] != StateWaiting {
+		t.Fatalf("expected held Stop to forward WAITING, got %s", forwarded[len(forwarded)-1])
+	}
+}
+
+func TestHookWebhookDaemonStopEndVerdictAndReplay(t *testing.T) {
+	var sent []AgentActivity
+	daemonStopped := map[string]bool{"cmd-yield": true}
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send:            func(m Message) { sent = append(sent, m.(AgentActivity)) },
+		StoppedByDaemon: func(id string) bool { return daemonStopped[id] },
+	})
+	defer hw.Close()
+
+	hw.Handle("SessionStart", mustRawMap(t, `{"hook_event_name":"SessionStart","session_id":"s-live"}`), "cmd-live")
+	hw.Handle("SessionEnd", mustRawMap(t, `{"hook_event_name":"SessionEnd"}`), "cmd-yield")
+	hw.Handle("SessionEnd", mustRawMap(t, `{"hook_event_name":"SessionEnd"}`), "cmd-user")
+
+	if sent[1].AwaitingInput != nil {
+		t.Fatalf("expected daemon-stopped SessionEnd awaitingInput=nil, got %v", *sent[1].AwaitingInput)
+	}
+	if sent[2].AwaitingInput == nil || !*sent[2].AwaitingInput {
+		t.Fatalf("expected normal SessionEnd awaitingInput=true, got %v", sent[2].AwaitingInput)
+	}
+
+	sent = nil
+	hw.ReportCurrent()
+	if len(sent) != 1 || V(sent[0].CommandID) != "cmd-live" {
+		t.Fatalf("expected replay of cmd-live only, got %+v", sent)
+	}
+
+	hw.Killed("cmd-live", EventOomKilled, SIGKILLExit, "killed")
+	if len(sent) != 2 || V(sent[1].State) != StateEnded || sent[1].ExitCode == nil || *sent[1].ExitCode != 137 {
+		t.Fatalf("unexpected kill frame: %+v", sent[1])
+	}
+	sent = nil
+	hw.ReportCurrent()
+	if len(sent) != 0 {
+		t.Fatalf("expected killed command evicted from replay, got %d", len(sent))
+	}
+}

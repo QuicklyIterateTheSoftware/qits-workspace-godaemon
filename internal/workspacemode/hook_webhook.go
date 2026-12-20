@@ -1,0 +1,512 @@
+package workspacemode
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"sync"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
+)
+
+// Hook webhook defaults matching Java's HookWebhook.
+const HooksPath = httpapi.HooksPath
+
+type graceEntry struct {
+	timer *time.Timer
+}
+
+type stopVerdict struct {
+	awaitingNow           *bool
+	grace                 time.Duration
+	clearsInFlightOnExpir bool
+}
+
+// HookWebhook receives coding-agent lifecycle hook POSTs on loopback
+// (POST /hooks/claude-code?commandId=<id>), tracks per-command activity state,
+// awaitingInput, backgroundWork, and grace timers, and relays AgentActivity
+// frames over the control socket.
+//
+// 1:1 port of Java's HookWebhook.
+type HookWebhook struct {
+	port                 int
+	send                 func(Message)
+	onActivity           func(commandID, state string)
+	backgroundShellGrace time.Duration
+	backgroundWorkGrace  time.Duration
+	stoppedByDaemon      func(commandID string) bool
+	now                  func() time.Time
+	logger               *slog.Logger
+
+	mu                  sync.Mutex
+	lastByCommand       map[string]AgentActivity
+	graceTimers         map[string]*graceEntry
+	backgroundByCommand map[string]struct{}
+	closed              bool
+
+	server *httpapi.Server
+}
+
+// HookWebhookOptions configures optional overrides for HookWebhook.
+type HookWebhookOptions struct {
+	Port                 int
+	Send                 func(Message)
+	OnActivity           func(commandID, state string)
+	BackgroundShellGrace time.Duration
+	BackgroundWorkGrace  time.Duration
+	StoppedByDaemon      func(commandID string) bool
+	Now                  func() time.Time
+	Logger               *slog.Logger
+}
+
+// NewHookWebhook constructs a HookWebhook using opts.
+func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
+	port := opts.Port
+	if port == 0 {
+		port = httpapi.DefaultHooksPort
+	}
+	shellGrace := opts.BackgroundShellGrace
+	if shellGrace <= 0 {
+		shellGrace = DefaultBackgroundShellGrace
+	}
+	workGrace := opts.BackgroundWorkGrace
+	if workGrace <= 0 {
+		workGrace = DefaultBackgroundWorkGrace
+	}
+	send := opts.Send
+	if send == nil {
+		send = func(Message) {}
+	}
+	stopped := opts.StoppedByDaemon
+	if stopped == nil {
+		stopped = func(string) bool { return false }
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &HookWebhook{
+		port:                 port,
+		send:                 send,
+		onActivity:           opts.OnActivity,
+		backgroundShellGrace: shellGrace,
+		backgroundWorkGrace:  workGrace,
+		stoppedByDaemon:      stopped,
+		now:                  now,
+		logger:               logger,
+		lastByCommand:       make(map[string]AgentActivity),
+		graceTimers:         make(map[string]*graceEntry),
+		backgroundByCommand: make(map[string]struct{}),
+	}
+}
+
+// Start binds and starts the loopback hook HTTP server.
+func (h *HookWebhook) Start() error {
+	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port}, func(commandID string, body []byte) {
+		h.HandleRaw(commandID, body)
+	})
+	if err != nil {
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.server = srv
+	h.mu.Unlock()
+	h.logger.Info("workspace-daemon hook webhook listening", "addr", srv.Addr())
+	return nil
+}
+
+// Port returns the bound TCP port, or 0 if not yet started.
+func (h *HookWebhook) Port() int {
+	h.mu.Lock()
+	srv := h.server
+	h.mu.Unlock()
+	if srv == nil {
+		return 0
+	}
+	return srv.Port()
+}
+
+// HandleRaw parses a raw JSON hook webhook body and dispatches it to Handle.
+func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
+	body := map[string]json.RawMessage{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			h.logger.Debug("workspace-daemon dropped an undecodable hook payload", "err", err)
+			return
+		}
+		if body == nil {
+			body = map[string]json.RawMessage{}
+		}
+	}
+	h.Handle(rawJSONString(body, "hook_event_name"), body, commandID)
+}
+
+// Handle maps one hook event payload to an AgentActivity frame and relays it.
+func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) {
+	state := mapHookState(hookEvent)
+	if state == "" || isJavaBlank(commandID) {
+		return
+	}
+
+	var toSend *AgentActivity
+	var forwardState string
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	if hookEvent != "Notification" {
+		h.cancelGraceLocked(commandID)
+	}
+	isStop := hookEvent == "Stop"
+	var verdict stopVerdict
+	if isStop {
+		verdict = h.computeStopVerdict(body)
+		if verdict.grace > 0 {
+			h.backgroundByCommand[commandID] = struct{}{}
+		} else {
+			delete(h.backgroundByCommand, commandID)
+		}
+	} else if hookEvent == "UserPromptSubmit" || state == StateEnded {
+		delete(h.backgroundByCommand, commandID)
+	}
+
+	// Hold Stop only while stored state is WAITING *and* awaitingInput is explicitly true
+	// (permission_prompt / elicitation_dialog). An idle_prompt Notification carries nil
+	// awaitingInput and must NOT hold a subsequent Stop (qits-1511).
+	current, hasCurrent := h.lastByCommand[commandID]
+	if isStop && hasCurrent &&
+		V(current.State) == StateWaiting &&
+		current.AwaitingInput != nil && *current.AwaitingInput {
+		forwardState = V(current.State)
+		if verdict.grace > 0 {
+			h.armGraceLocked(commandID, verdict.grace, verdict.clearsInFlightOnExpir)
+		}
+		h.mu.Unlock()
+		h.forward(commandID, forwardState)
+		return
+	}
+
+	var awaiting *bool
+	if isStop {
+		awaiting = verdict.awaitingNow
+	} else {
+		awaiting = h.awaitingInputFor(hookEvent, body, commandID)
+	}
+	_, bg := h.backgroundByCommand[commandID]
+	activity := AgentActivity{
+		CommandID:      S(commandID),
+		SessionID:      optJSONString(body, "session_id"),
+		State:          S(state),
+		HookEvent:      S(hookEvent),
+		Source:         optJSONString(body, "source"),
+		TranscriptPath: optJSONString(body, "transcript_path"),
+		At:             h.now().UnixMilli(),
+		AwaitingInput:  awaiting,
+		BackgroundWork: boolPtr(bg),
+	}
+	if state == StateEnded {
+		delete(h.lastByCommand, commandID)
+	} else {
+		h.lastByCommand[commandID] = activity
+	}
+	toSend = &activity
+	forwardState = state
+	if verdict.grace > 0 {
+		h.armGraceLocked(commandID, verdict.grace, verdict.clearsInFlightOnExpir)
+	}
+	h.mu.Unlock()
+
+	h.send(*toSend)
+	h.forward(commandID, forwardState)
+}
+
+// Killed relays the terminal end of an agent that died without firing a hook.
+func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message string) {
+	if isJavaBlank(commandID) {
+		return
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.cancelGraceLocked(commandID)
+	delete(h.backgroundByCommand, commandID)
+	last, hadLast := h.lastByCommand[commandID]
+	delete(h.lastByCommand, commandID)
+	var sessionID, transcriptPath *string
+	if hadLast {
+		sessionID = last.SessionID
+		transcriptPath = last.TranscriptPath
+	}
+	ec := exitCode
+	msg := message
+	_, bg := h.backgroundByCommand[commandID]
+	activity := AgentActivity{
+		CommandID:      S(commandID),
+		SessionID:      sessionID,
+		State:          S(StateEnded),
+		HookEvent:      S(hookEvent),
+		TranscriptPath: transcriptPath,
+		At:             h.now().UnixMilli(),
+		ExitCode:       &ec,
+		Message:        &msg,
+		AwaitingInput:  h.endVerdict(commandID),
+		BackgroundWork: boolPtr(bg),
+	}
+	h.mu.Unlock()
+
+	h.send(activity)
+	h.forward(commandID, StateEnded)
+}
+
+// InFlight reports whether commandID's harness has work in flight according to its hooks.
+func (h *HookWebhook) InFlight(commandID string) bool {
+	if commandID == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, bg := h.backgroundByCommand[commandID]; bg {
+		return true
+	}
+	last, ok := h.lastByCommand[commandID]
+	if !ok {
+		return false
+	}
+	return V(last.State) == StateBusy || (last.AwaitingInput != nil && !*last.AwaitingInput)
+}
+
+// ReportCurrent replays the last known AgentActivity for every still-tracked command.
+func (h *HookWebhook) ReportCurrent() {
+	h.mu.Lock()
+	snapshot := make([]AgentActivity, 0, len(h.lastByCommand))
+	for _, act := range h.lastByCommand {
+		snapshot = append(snapshot, act)
+	}
+	h.mu.Unlock()
+	for _, act := range snapshot {
+		h.send(act)
+	}
+}
+
+// Close cancels all pending grace timers and shuts down the HTTP server if started.
+func (h *HookWebhook) Close() {
+	h.mu.Lock()
+	h.closed = true
+	for id := range h.graceTimers {
+		h.cancelGraceLocked(id)
+	}
+	srv := h.server
+	h.server = nil
+	h.mu.Unlock()
+	if srv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Close(ctx)
+	}
+}
+
+func (h *HookWebhook) armGraceLocked(commandID string, grace time.Duration, clearOnExpiry bool) {
+	if grace < time.Millisecond {
+		grace = time.Millisecond
+	}
+	entry := &graceEntry{}
+	entry.timer = time.AfterFunc(grace, func() {
+		h.graceExpired(commandID, entry, clearOnExpiry)
+	})
+	h.graceTimers[commandID] = entry
+}
+
+func (h *HookWebhook) cancelGraceLocked(commandID string) {
+	entry, ok := h.graceTimers[commandID]
+	if !ok {
+		return
+	}
+	delete(h.graceTimers, commandID)
+	if entry.timer != nil {
+		entry.timer.Stop()
+	}
+}
+
+func (h *HookWebhook) graceExpired(commandID string, entry *graceEntry, clearOnExpiry bool) {
+	h.mu.Lock()
+	if h.closed || h.graceTimers[commandID] != entry {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.graceTimers, commandID)
+	if clearOnExpiry {
+		delete(h.backgroundByCommand, commandID)
+	}
+	last, ok := h.lastByCommand[commandID]
+	if !ok || (last.AwaitingInput != nil && *last.AwaitingInput) {
+		h.mu.Unlock()
+		return
+	}
+	_, bg := h.backgroundByCommand[commandID]
+	waiting := AgentActivity{
+		CommandID:      last.CommandID,
+		SessionID:      last.SessionID,
+		State:          last.State,
+		HookEvent:      S("Stop"),
+		Source:         last.Source,
+		TranscriptPath: last.TranscriptPath,
+		At:             h.now().UnixMilli(),
+		AwaitingInput:  boolPtr(true),
+		BackgroundWork: boolPtr(bg),
+	}
+	h.lastByCommand[commandID] = waiting
+	h.mu.Unlock()
+
+	h.send(waiting)
+}
+
+func (h *HookWebhook) forward(commandID, state string) {
+	if h.onActivity == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			h.logger.Warn("workspace-daemon activity listener panicked", "commandId", commandID, "panic", r)
+		}
+	}()
+	h.onActivity(commandID, state)
+}
+
+func mapHookState(hookEvent string) string {
+	switch hookEvent {
+	case "SessionStart":
+		return StateIdle
+	case "UserPromptSubmit":
+		return StateBusy
+	case "Stop":
+		return StateIdle
+	case "Notification":
+		return StateWaiting
+	case "SessionEnd":
+		return StateEnded
+	default:
+		return ""
+	}
+}
+
+func (h *HookWebhook) awaitingInputFor(hookEvent string, body map[string]json.RawMessage, commandID string) *bool {
+	switch hookEvent {
+	case "Stop":
+		return h.computeStopVerdict(body).awaitingNow
+	case "Notification":
+		return awaitingInputForNotification(body)
+	case "UserPromptSubmit":
+		return boolPtr(false)
+	case "SessionEnd":
+		return h.endVerdict(commandID)
+	case "SessionStart":
+		return nil
+	default:
+		return nil
+	}
+}
+
+func (h *HookWebhook) endVerdict(commandID string) *bool {
+	if h.stoppedByDaemon != nil && h.stoppedByDaemon(commandID) {
+		return nil
+	}
+	return boolPtr(true)
+}
+
+func (h *HookWebhook) computeStopVerdict(body map[string]json.RawMessage) stopVerdict {
+	tasks, tasksOK := rawJSONArray(body, "background_tasks")
+	crons, cronsOK := rawJSONArray(body, "session_crons")
+	if !tasksOK || !cronsOK {
+		return stopVerdict{}
+	}
+	if len(tasks) == 0 && len(crons) == 0 {
+		return stopVerdict{awaitingNow: boolPtr(true)}
+	}
+	onlyShells := len(crons) == 0
+	if onlyShells {
+		for _, item := range tasks {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(item, &obj); err != nil || obj == nil {
+				onlyShells = false
+				break
+			}
+			if rawJSONString(obj, "type") != "shell" {
+				onlyShells = false
+				break
+			}
+		}
+	}
+	if onlyShells {
+		return stopVerdict{
+			awaitingNow:           boolPtr(false),
+			grace:                 h.backgroundShellGrace,
+			clearsInFlightOnExpir: true,
+		}
+	}
+	return stopVerdict{
+		awaitingNow:           boolPtr(false),
+		grace:                 h.backgroundWorkGrace,
+		clearsInFlightOnExpir: false,
+	}
+}
+
+func awaitingInputForNotification(body map[string]json.RawMessage) *bool {
+	t := rawJSONString(body, "notification_type")
+	if t == "permission_prompt" || t == "elicitation_dialog" {
+		return boolPtr(true)
+	}
+	return nil
+}
+
+func rawJSONString(body map[string]json.RawMessage, key string) string {
+	raw, ok := body[key]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func optJSONString(body map[string]json.RawMessage, key string) *string {
+	raw, ok := body[key]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil
+	}
+	return &s
+}
+
+func rawJSONArray(body map[string]json.RawMessage, key string) ([]json.RawMessage, bool) {
+	raw, ok := body[key]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var arr []json.RawMessage
+	if err := json.Unmarshal(raw, &arr); err != nil || arr == nil {
+		return nil, false
+	}
+	return arr, true
+}
+
+func boolPtr(b bool) *bool {
+	v := b
+	return &v
+}

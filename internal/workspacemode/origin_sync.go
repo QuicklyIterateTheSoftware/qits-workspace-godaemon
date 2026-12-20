@@ -1,0 +1,865 @@
+package workspacemode
+
+import (
+	"bufio"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// AgentCredentialEnv is the sole env var read from an agent's environment for git pushes.
+const AgentCredentialEnv = "QITS_TOKEN"
+
+// OriginSync warning and per-head failure backoff defaults.
+const (
+	OriginWarnInterval          = 10 * time.Minute
+	OriginFailureBackoffInitial = 30 * time.Second
+	OriginFailureBackoffMax     = 10 * time.Minute
+)
+
+// PushOutcome classifies the result of one branch push attempt.
+type PushOutcome int
+
+const (
+	PushOutcomePushed PushOutcome = iota
+	PushOutcomeDiverged
+	PushOutcomeFailed
+	PushOutcomeRetryLater
+)
+
+func (o PushOutcome) String() string {
+	switch o {
+	case PushOutcomePushed:
+		return "PUSHED"
+	case PushOutcomeDiverged:
+		return "DIVERGED"
+	case PushOutcomeFailed:
+		return "FAILED"
+	case PushOutcomeRetryLater:
+		return "RETRY_LATER"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+type pushRejection int
+
+const (
+	rejectionNonFastForward pushRejection = iota
+	rejectionTransient
+	rejectionFatal
+)
+
+// WorktreeInfo represents one entry from `git worktree list --porcelain`.
+type WorktreeInfo struct {
+	Path   string
+	Head   string
+	Branch string
+}
+
+// PushResult holds the outcome and redacted diagnostic message for one push.
+type PushResult struct {
+	Outcome PushOutcome
+	Message string
+}
+
+type syncTarget struct {
+	dir       string
+	path      string
+	name      string
+	originURL string
+	origins   []string
+	where     string
+}
+
+type failingHead struct {
+	head     string
+	failures int
+	retryAt  time.Time
+}
+
+type syncWarning struct {
+	fingerprint string
+	at          time.Time
+	count       int
+}
+
+// OriginSync keeps the base clone and agent branches synchronized with origin
+// using TWO independent goroutines so a stalled fetch never blocks pushes (qits-2365).
+//
+// 1:1 port of Java's OriginSync.
+type OriginSync struct {
+	worktrees        *AgentWorktrees
+	agentEnvironment func(agentID string) (map[string]string, bool)
+	emit             func(Message)
+	autoPush         bool
+	fetchInterval    time.Duration
+	pushPoll         time.Duration
+	coalesce         time.Duration
+	maxAttempts      int
+	backoffInitial   time.Duration
+	backoffMax       time.Duration
+	now              func() time.Time
+	gitTimeout       time.Duration
+	logger           *slog.Logger
+
+	standingMu    sync.RWMutex
+	standingAgent func() string
+
+	fetchWake chan struct{}
+	pushWake  chan struct{}
+	stopCh    chan struct{}
+	closed    atomic.Bool
+	wg        sync.WaitGroup
+
+	fetchPending atomic.Bool
+	pushPending  atomic.Bool
+
+	stateMu  sync.Mutex
+	handled  map[string]string
+	failing  map[string]failingHead
+	warnings map[string]syncWarning
+	warned   map[string]struct{}
+}
+
+// OriginSyncConfig configures OriginSync.
+type OriginSyncConfig struct {
+	Worktrees        *AgentWorktrees
+	AgentEnvironment func(agentID string) (map[string]string, bool)
+	Emit             func(Message)
+	AutoPush         bool
+	FetchInterval    time.Duration
+	PushPoll         time.Duration
+	Coalesce         time.Duration
+	MaxAttempts      int
+	BackoffInitial   time.Duration
+	BackoffMax       time.Duration
+	GitTimeout       time.Duration
+	Now              func() time.Time
+	Logger           *slog.Logger
+}
+
+// NewOriginSync constructs an OriginSync instance.
+func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
+	emit := cfg.Emit
+	if emit == nil {
+		emit = func(Message) {}
+	}
+	agentEnv := cfg.AgentEnvironment
+	if agentEnv == nil {
+		agentEnv = func(string) (map[string]string, bool) { return nil, false }
+	}
+	coalesce := max(time.Duration(0), cfg.Coalesce)
+	maxAttempts := max(1, cfg.MaxAttempts)
+	backoffInit := max(time.Duration(0), cfg.BackoffInitial)
+	backoffMax := max(backoffInit, cfg.BackoffMax)
+	gitTimeout := cfg.GitTimeout
+	if gitTimeout <= 0 {
+		gitTimeout = DefaultGitExecTimeout
+	}
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &OriginSync{
+		worktrees:        cfg.Worktrees,
+		agentEnvironment: agentEnv,
+		emit:             emit,
+		autoPush:         cfg.AutoPush,
+		fetchInterval:    cfg.FetchInterval,
+		pushPoll:         cfg.PushPoll,
+		coalesce:         coalesce,
+		maxAttempts:      maxAttempts,
+		backoffInitial:   backoffInit,
+		backoffMax:       backoffMax,
+		gitTimeout:       gitTimeout,
+		now:              now,
+		logger:           logger,
+		fetchWake:        make(chan struct{}, 1),
+		pushWake:         make(chan struct{}, 1),
+		stopCh:           make(chan struct{}),
+		handled:          make(map[string]string),
+		failing:          make(map[string]failingHead),
+		warnings:         make(map[string]syncWarning),
+		warned:           make(map[string]struct{}),
+	}
+}
+
+// SetStandingAgent wires a lookup returning the active standing agent id (or "").
+func (s *OriginSync) SetStandingAgent(fn func() string) {
+	s.standingMu.Lock()
+	s.standingAgent = fn
+	s.standingMu.Unlock()
+}
+
+func (s *OriginSync) getStandingAgent() string {
+	s.standingMu.RLock()
+	fn := s.standingAgent
+	s.standingMu.RUnlock()
+	if fn == nil {
+		return ""
+	}
+	return fn()
+}
+
+// Start launches the independent fetch and auto-push background goroutines.
+func (s *OriginSync) Start() {
+	s.wg.Add(1)
+	go s.fetchLoop()
+	if s.autoPush {
+		s.wg.Add(1)
+		go s.pushLoop()
+	}
+}
+
+func (s *OriginSync) fetchLoop() {
+	defer s.wg.Done()
+	var ticker *time.Ticker
+	var tickCh <-chan time.Time
+	if s.fetchInterval > 0 {
+		ticker = time.NewTicker(s.fetchInterval)
+		defer ticker.Stop()
+		tickCh = ticker.C
+	}
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-tickCh:
+			s.guarded("fetch", func() { _ = s.FetchAll() })
+		case <-s.fetchWake:
+			s.fetchPending.Store(false)
+			s.guarded("fetch", func() { _ = s.FetchAll() })
+		}
+	}
+}
+
+func (s *OriginSync) pushLoop() {
+	defer s.wg.Done()
+	var ticker *time.Ticker
+	var tickCh <-chan time.Time
+	if s.pushPoll > 0 {
+		ticker = time.NewTicker(s.pushPoll)
+		defer ticker.Stop()
+		tickCh = ticker.C
+	}
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-tickCh:
+			s.guarded("push", func() { _ = s.PushCycle() })
+		case <-s.pushWake:
+			if s.coalesce > 0 {
+				t := time.NewTimer(s.coalesce)
+				select {
+				case <-s.stopCh:
+					t.Stop()
+					return
+				case <-t.C:
+				}
+			}
+			s.pushPending.Store(false)
+			s.guarded("push", func() { _ = s.PushCycle() })
+		}
+	}
+}
+
+// RequestFetch coalesces and triggers an immediate fetch on the fetch goroutine.
+func (s *OriginSync) RequestFetch() {
+	if s.closed.Load() {
+		return
+	}
+	if s.fetchPending.CompareAndSwap(false, true) {
+		select {
+		case s.fetchWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Nudge coalesces and triggers an auto-push cycle after Coalesce delay.
+func (s *OriginSync) Nudge() {
+	if !s.autoPush || s.closed.Load() {
+		return
+	}
+	if s.pushPending.CompareAndSwap(false, true) {
+		select {
+		case s.pushWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Close stops both goroutines and waits for them to return.
+func (s *OriginSync) Close() {
+	if s.closed.CompareAndSwap(false, true) {
+		close(s.stopCh)
+	}
+	s.wg.Wait()
+}
+
+func (s *OriginSync) guarded(what string, work func()) {
+	if s.closed.Load() {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			s.warn("cycle:"+what, fmt.Sprint(r), fmt.Sprintf("Origin %s cycle panicked: %v", what, r))
+		}
+	}()
+	work()
+}
+
+// FetchAll runs `git fetch --prune origin` (branches + refs/origin-tags/*) in the
+// base clone, every submodule, and every agent-local submodule checkout.
+func (s *OriginSync) FetchAll() int {
+	var targets []syncTarget
+	for _, repo := range s.worktrees.Repositories() {
+		targets = append(targets, s.repoTarget(repo))
+	}
+	for _, agentID := range s.worktrees.AgentIDs() {
+		targets = append(targets, s.agentLocalTargets(agentID)...)
+	}
+	failures := 0
+	for _, target := range targets {
+		if tampered := GitConfigViolationsMulti(target.dir, target.origins); len(tampered) > 0 {
+			failures++
+			s.warn("fetch:"+target.where, fmt.Sprint(tampered),
+				fmt.Sprintf("Not fetching %s: its config carries %v", target.where, tampered))
+			continue
+		}
+		s.cleared("fetch:" + target.where)
+		fetched := GitNetworkTimeout(target.dir, WorkspaceCredential(), s.gitTimeout,
+			"fetch", "--prune", "--quiet", "origin",
+			"+refs/heads/*:refs/remotes/origin/*",
+			OriginTagsRefspec)
+		if fetched.OK() {
+			s.cleared("fetch-failed:" + target.where)
+			if s.getStandingAgent() != "" && s.isBaseRepoTarget(target) {
+				s.fastForwardIfCleanDefaultBranch(target)
+			}
+		} else {
+			failures++
+			if s.closed.Load() {
+				continue
+			}
+			msg := RedactURLUserInfo(fetched.Message())
+			s.warn("fetch-failed:"+target.where, msg,
+				fmt.Sprintf("Fetching %s failed: %s", target.where, msg))
+		}
+	}
+	return failures
+}
+
+// PushCycle inspects all worktrees and agent-local checkouts and pushes every
+// non-default branch with commits not yet on origin, using each agent's own credential.
+func (s *OriginSync) PushCycle() []AgentBranchPushed {
+	var pushed []AgentBranchPushed
+	if !s.autoPush {
+		return pushed
+	}
+	agentsRoot, _ := filepath.Abs(s.worktrees.AgentsRoot())
+	baseAbs, _ := filepath.Abs(s.worktrees.Base())
+	baseParent := filepath.Dir(baseAbs)
+	itemWorktreesRoot := filepath.Join(baseParent, "worktrees")
+	standingID := s.getStandingAgent()
+	repos := s.worktrees.Repositories()
+
+	for _, repo := range repos {
+		repository := s.worktrees.DirOf(repo)
+		for _, wt := range ListWorktrees(repository) {
+			p, _ := filepath.Abs(wt.Path)
+			if wt.Branch == "" || wt.Branch == repo.DefaultBranch {
+				continue
+			}
+			if p != agentsRoot && strings.HasPrefix(p, agentsRoot+string(filepath.Separator)) {
+				rel, err := filepath.Rel(agentsRoot, p)
+				if err != nil {
+					continue
+				}
+				agentID := strings.Split(rel, string(filepath.Separator))[0]
+				if !ValidAgentID(agentID) || !s.worktrees.Contained(agentID) || p != s.expectedWorktree(agentID, repo) {
+					continue
+				}
+				if done := s.pushIfNew(s.repoTarget(repo), agentID, wt.Branch, wt.Head); done != nil {
+					pushed = append(pushed, *done)
+					s.emit(*done)
+				}
+			} else if standingID != "" && p != itemWorktreesRoot &&
+				strings.HasPrefix(p, itemWorktreesRoot+string(filepath.Separator)) {
+				rel, err := filepath.Rel(itemWorktreesRoot, p)
+				if err != nil {
+					continue
+				}
+				parts := strings.Split(rel, string(filepath.Separator))
+				if len(parts) == 2 && !isSymlink(p) {
+					if done := s.pushIfNew(s.repoTarget(repo), standingID, wt.Branch, wt.Head); done != nil {
+						pushed = append(pushed, *done)
+						s.emit(*done)
+					}
+				}
+			}
+		}
+	}
+
+	wrapperDefault := ""
+	if len(repos) > 0 {
+		wrapperDefault = repos[0].DefaultBranch
+	}
+	for _, agentID := range s.worktrees.AgentIDs() {
+		for _, local := range s.agentLocalTargets(agentID) {
+			branch := Git(local.dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+			head := Git(local.dir, "rev-parse", "--verify", "--quiet", "HEAD")
+			if !branch.OK() || !head.OK() || branch.Line() == "" ||
+				branch.Line() == wrapperDefault ||
+				branch.Line() == DefaultBranchOf(local.dir) {
+				continue
+			}
+			if done := s.pushIfNew(local, agentID, branch.Line(), head.Line()); done != nil {
+				pushed = append(pushed, *done)
+				s.emit(*done)
+			}
+		}
+	}
+	return pushed
+}
+
+func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) *AgentBranchPushed {
+	key := agentID + "\x00" + target.path + "\x00" + branch
+	s.stateMu.Lock()
+	if s.handled[key] == head {
+		s.stateMu.Unlock()
+		return nil
+	}
+	if f, ok := s.failing[key]; ok && f.head == head && s.now().Before(f.retryAt) {
+		s.stateMu.Unlock()
+		return nil
+	}
+	s.stateMu.Unlock()
+
+	ahead := Git(target.dir, NotOnOriginArgsFor(head)...)
+	if ahead.OK() && ahead.Line() == "0" {
+		s.stateMu.Lock()
+		s.handled[key] = head
+		s.stateMu.Unlock()
+		return nil
+	}
+
+	env, ok := s.agentEnvironment(agentID)
+	token := ""
+	if ok {
+		token = env[AgentCredentialEnv]
+	}
+	if isJavaBlank(token) {
+		s.logger.Debug("not pushing branch: agent credential unknown", "branch", branch, "agentId", agentID)
+		return nil
+	}
+	if tampered := GitConfigViolationsMulti(target.dir, target.origins); len(tampered) > 0 {
+		s.warn("push:"+target.where, fmt.Sprint(tampered),
+			fmt.Sprintf("Not pushing in %s: its config carries %v", target.where, tampered))
+		return nil
+	}
+	s.cleared("push:" + target.where)
+
+	res := s.Push(target.dir, map[string]string{AgentCredentialEnv: token}, branch)
+	if s.closed.Load() {
+		return nil
+	}
+	subject := fmt.Sprintf("push-failed:%s:%s:%s", agentID, target.where, branch)
+	switch res.Outcome {
+	case PushOutcomePushed, PushOutcomeDiverged:
+		s.stateMu.Lock()
+		s.handled[key] = head
+		delete(s.failing, key)
+		s.stateMu.Unlock()
+		s.cleared(subject)
+	case PushOutcomeFailed, PushOutcomeRetryLater:
+		s.stateMu.Lock()
+		f := s.failing[key]
+		failures := 1
+		if f.head == head {
+			failures = f.failures + 1
+		}
+		wait := failureBackoff(failures)
+		s.failing[key] = failingHead{head: head, failures: failures, retryAt: s.now().Add(wait)}
+		s.stateMu.Unlock()
+		kind := "transient"
+		if res.Outcome == PushOutcomeFailed {
+			kind = "refused"
+		}
+		s.warn(subject, res.Outcome.String()+" "+res.Message,
+			fmt.Sprintf("Pushing %s in %s for agent %s failed (%s, %d in a row; next try in %d s): %s",
+				branch, target.where, agentID, kind, failures, int(wait.Seconds()), res.Message))
+	}
+	if res.Outcome == PushOutcomePushed {
+		return &AgentBranchPushed{
+			AgentID:    S(agentID),
+			Repository: S(target.name),
+			Branch:     S(branch),
+			SHA:        S(head),
+		}
+	}
+	return nil
+}
+
+// Push pushes a single branch with transient retry and never force-pushes diverged branches.
+func (s *OriginSync) Push(repository string, credential map[string]string, branch string) PushResult {
+	backoff := s.backoffInitial
+	refspec := "refs/heads/" + branch + ":refs/heads/" + branch
+	msg := "not attempted: the origin sync is closing"
+	for attempt := 1; attempt <= s.maxAttempts && !s.closed.Load(); attempt++ {
+		res := GitNetworkTimeout(repository, credential, s.gitTimeout, "push", "origin", refspec)
+		if res.OK() {
+			return PushResult{Outcome: PushOutcomePushed}
+		}
+		msg = RedactURLUserInfo(res.Message())
+		if res.TimedOut() {
+			return PushResult{Outcome: PushOutcomeRetryLater, Message: msg}
+		}
+		switch classifyPushRejection(res.Message()) {
+		case rejectionNonFastForward:
+			s.logger.Info("not pushing diverged branch", "branch", branch, "err", msg)
+			return PushResult{Outcome: PushOutcomeDiverged, Message: msg}
+		case rejectionFatal:
+			return PushResult{Outcome: PushOutcomeFailed, Message: msg}
+		case rejectionTransient:
+			if attempt < s.maxAttempts && backoff > 0 {
+				t := time.NewTimer(backoff)
+				select {
+				case <-s.stopCh:
+					t.Stop()
+					return PushResult{Outcome: PushOutcomeRetryLater, Message: msg}
+				case <-t.C:
+				}
+				backoff = min(s.backoffMax, backoff*2)
+			}
+		}
+	}
+	return PushResult{Outcome: PushOutcomeRetryLater, Message: msg}
+}
+
+func (s *OriginSync) repoTarget(repo Repo) syncTarget {
+	var origins []string
+	if repo.OriginURL != "" {
+		origins = []string{repo.OriginURL}
+	}
+	where := repo.Path
+	if where == "" {
+		where = "the wrapper"
+	}
+	return syncTarget{
+		dir:       s.worktrees.DirOf(repo),
+		path:      repo.Path,
+		name:      repo.Name,
+		originURL: repo.OriginURL,
+		origins:   origins,
+		where:     where,
+	}
+}
+
+func (s *OriginSync) agentLocalTargets(agentID string) []syncTarget {
+	if !ValidAgentID(agentID) || !s.worktrees.Exists(agentID) {
+		return nil
+	}
+	repos := s.worktrees.Repositories()
+	if len(repos) == 0 || repos[0].OriginURL == "" {
+		return nil
+	}
+	wrapperURL := repos[0].OriginURL
+	rawWrapper, err := s.worktrees.WrapperDir(agentID)
+	if err != nil {
+		return nil
+	}
+	wrapper, err := filepath.EvalSymlinks(rawWrapper)
+	if err != nil {
+		return nil
+	}
+	gitDir, ok := realGitDir(wrapper)
+	if !ok {
+		return nil
+	}
+	baseWorktrees, err := filepath.EvalSymlinks(filepath.Join(s.worktrees.Base(), ".git", "worktrees"))
+	if err != nil || filepath.Dir(gitDir) != baseWorktrees {
+		return nil
+	}
+	modules := filepath.Join(gitDir, "modules")
+	basePaths := make(map[string]struct{}, len(repos))
+	for _, r := range repos {
+		basePaths[r.Path] = struct{}{}
+	}
+	var found []syncTarget
+	s.walkAgentLocal(agentID, wrapper, modules, basePaths, "", wrapperURL, 0, &found)
+	return found
+}
+
+func (s *OriginSync) walkAgentLocal(
+	agentID, wrapper, modules string,
+	basePaths map[string]struct{},
+	parent, parentURL string,
+	depth int,
+	found *[]syncTarget,
+) {
+	if depth >= MaxSubmoduleDepth {
+		return
+	}
+	parentDir := wrapper
+	if parent != "" {
+		parentDir = filepath.Join(wrapper, parent)
+	}
+	gitmodules := filepath.Join(parentDir, ".gitmodules")
+	listed := Git(wrapper, "config", "--file", gitmodules, "--get-regexp", `^submodule\..*\.path$`)
+	if !listed.OK() {
+		return
+	}
+	var accepted []syncTarget
+	for _, sub := range ParseSubmodules(listed.Stdout) {
+		if !IsConfinedSubmodulePath(sub.Path) {
+			continue
+		}
+		relPath := sub.Path
+		if parent != "" {
+			relPath = parent + "/" + sub.Path
+		}
+		dir := filepath.Join(wrapper, relPath)
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		if _, isBase := basePaths[relPath]; isBase && (s.inBaseModules(dir) || !gitDirUnder(dir, modules)) {
+			continue
+		}
+		where := relPath + " (agent " + agentID + ")"
+		urlOut := Git(wrapper, "config", "--file", gitmodules, "submodule."+sub.Name+".url")
+		var expected string
+		var ok bool
+		if urlOut.OK() {
+			expected, ok = ResolveSubmoduleURL(urlOut.Line(), parentURL)
+		}
+		if !ok {
+			s.warn("local:"+where, "unresolvable",
+				"Not syncing "+where+": its .gitmodules url is unresolvable")
+			continue
+		}
+		if !ownCheckout(dir, filepath.Join(wrapper, relPath), modules) {
+			s.warn("local:"+where, "not its own",
+				"Not syncing "+where+": its checkout is not where this agent's git put it")
+			continue
+		}
+		s.cleared("local:" + where)
+		accepted = append(accepted, syncTarget{
+			dir:       dir,
+			path:      relPath,
+			name:      Basename(expected),
+			originURL: expected,
+			origins:   acceptedOrigins(expected),
+			where:     where,
+		})
+	}
+	for _, t := range accepted {
+		*found = append(*found, t)
+		s.walkAgentLocal(agentID, wrapper, modules, basePaths, t.path, t.originURL, depth+1, found)
+	}
+}
+
+func acceptedOrigins(expected string) []string {
+	if strings.HasSuffix(expected, ".git") && len(expected) > len(".git") {
+		return []string{expected, strings.TrimSuffix(expected, ".git")}
+	}
+	return []string{expected}
+}
+
+func ownCheckout(dir, expected, modules string) bool {
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil || realDir != expected {
+		return false
+	}
+	return gitDirUnder(dir, modules)
+}
+
+func (s *OriginSync) inBaseModules(dir string) bool {
+	dotGit := filepath.Join(dir, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(dotGit)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	scanner := bufio.NewScanner(f)
+	if !scanner.Scan() {
+		return false
+	}
+	first := scanner.Text()
+	if !strings.HasPrefix(first, "gitdir:") {
+		return false
+	}
+	gitDir := strings.TrimSpace(strings.TrimPrefix(first, "gitdir:"))
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(dir, gitDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	baseModules, _ := filepath.Abs(filepath.Join(s.worktrees.Base(), ".git", "modules"))
+	if strings.HasPrefix(gitDir, baseModules+string(filepath.Separator)) || gitDir == baseModules {
+		return true
+	}
+	if realBase, err := filepath.EvalSymlinks(baseModules); err == nil {
+		return strings.HasPrefix(gitDir, realBase+string(filepath.Separator)) || gitDir == realBase
+	}
+	return false
+}
+
+func gitDirUnder(dir, modules string) bool {
+	gd, ok := realGitDir(dir)
+	return ok && gd != modules && strings.HasPrefix(gd, modules+string(filepath.Separator))
+}
+
+func realGitDir(dir string) (string, bool) {
+	out := Git(dir, "rev-parse", "--absolute-git-dir")
+	if !out.OK() || out.Line() == "" {
+		return "", false
+	}
+	real, err := filepath.EvalSymlinks(out.Line())
+	if err != nil {
+		return "", false
+	}
+	return real, true
+}
+
+// ListWorktrees parses `git worktree list --porcelain` for repository.
+func ListWorktrees(repository string) []WorktreeInfo {
+	out := Git(repository, "worktree", "list", "--porcelain")
+	if !out.OK() {
+		return nil
+	}
+	var list []WorktreeInfo
+	var path, head, branch string
+	for _, line := range strings.Split(out.Stdout+"\n", "\n") {
+		if line == "" {
+			if path != "" {
+				list = append(list, WorktreeInfo{Path: path, Head: head, Branch: branch})
+			}
+			path, head, branch = "", "", ""
+		} else if strings.HasPrefix(line, "worktree ") {
+			path = strings.TrimPrefix(line, "worktree ")
+		} else if strings.HasPrefix(line, "HEAD ") {
+			head = strings.TrimPrefix(line, "HEAD ")
+		} else if strings.HasPrefix(line, "branch refs/heads/") {
+			branch = strings.TrimPrefix(line, "branch refs/heads/")
+		}
+	}
+	return list
+}
+
+var urlUserInfoPattern = regexp.MustCompile(`://[^/@\s]+@`)
+
+// RedactURLUserInfo masks userinfo credentials embedded in URLs before logging.
+func RedactURLUserInfo(msg string) string {
+	return urlUserInfoPattern.ReplaceAllString(msg, "://***@")
+}
+
+func classifyPushRejection(output string) pushRejection {
+	o := strings.ToLower(output)
+	if strings.Contains(o, "fetch first") ||
+		strings.Contains(o, "non-fast-forward") ||
+		strings.Contains(o, "[rejected]") {
+		return rejectionNonFastForward
+	}
+	if strings.Contains(o, "cannot lock ref") ||
+		strings.Contains(o, "failed to lock") ||
+		strings.Contains(o, "unable to create") ||
+		strings.Contains(o, "index.lock") ||
+		strings.Contains(o, "could not read from remote") ||
+		strings.Contains(o, "hung up") ||
+		strings.Contains(o, "connection") ||
+		strings.Contains(o, "timed out") {
+		return rejectionTransient
+	}
+	return rejectionFatal
+}
+
+func failureBackoff(failures int) time.Duration {
+	wait := OriginFailureBackoffInitial
+	for i := 1; i < failures && wait < OriginFailureBackoffMax; i++ {
+		wait *= 2
+	}
+	return min(OriginFailureBackoffMax, wait)
+}
+
+func (s *OriginSync) isBaseRepoTarget(target syncTarget) bool {
+	baseAbs, _ := filepath.Abs(s.worktrees.Base())
+	dirAbs, _ := filepath.Abs(target.dir)
+	return dirAbs == baseAbs || strings.HasPrefix(dirAbs, baseAbs+string(filepath.Separator))
+}
+
+func (s *OriginSync) fastForwardIfCleanDefaultBranch(target syncTarget) {
+	defaultBranch := DefaultBranchOf(target.dir)
+	if isJavaBlank(defaultBranch) {
+		return
+	}
+	branch := Git(target.dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if !branch.OK() || branch.Line() != defaultBranch {
+		return
+	}
+	status := Git(target.dir, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all")
+	if !status.OK() || !isJavaBlank(status.Stdout) {
+		return
+	}
+	if merged := Git(target.dir, "merge", "--ff-only", "--quiet", "origin/"+defaultBranch); !merged.OK() {
+		s.logger.Debug("could not fast-forward default branch",
+			"target", target.where, "branch", defaultBranch, "err", merged.Message())
+	}
+}
+
+func (s *OriginSync) expectedWorktree(agentID string, repo Repo) string {
+	wrapper, _ := s.worktrees.WrapperDir(agentID)
+	wrapper, _ = filepath.Abs(wrapper)
+	if repo.Wrapper() {
+		return wrapper
+	}
+	return filepath.Clean(filepath.Join(wrapper, repo.Path))
+}
+
+func (s *OriginSync) warn(subject, fingerprint, message string) {
+	now := s.now()
+	var logNow bool
+	s.stateMu.Lock()
+	last, has := s.warnings[subject]
+	if !has || last.fingerprint != fingerprint || now.Sub(last.at) >= OriginWarnInterval {
+		count := 1
+		if has {
+			count = last.count + 1
+		}
+		s.warnings[subject] = syncWarning{fingerprint: fingerprint, at: now, count: count}
+		s.warned[subject] = struct{}{}
+		logNow = true
+	}
+	s.stateMu.Unlock()
+	if logNow {
+		s.logger.Warn(message)
+	}
+}
+
+func (s *OriginSync) cleared(subject string) {
+	s.stateMu.Lock()
+	delete(s.warnings, subject)
+	s.stateMu.Unlock()
+}
+
+// WarningCount returns how many warnings subject has emitted since last cleared.
+func (s *OriginSync) WarningCount(subject string) int {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	return s.warnings[subject].count
+}

@@ -1,0 +1,14 @@
+archetype: go-service
+
+artifacts:
+  # Shadow bring-up image (qits-4214). Switches to qits/workspace at cutover once all consumer pacts
+  # verify green under former-providers below.
+  - { type: docker, name: qits/workspace-godaemon, sbom: .sbom/sbom.json }
+
+contracts:
+  application: qits-workspace-godaemon
+  provider: qits-workspace-godaemon
+  former-providers:
+    - qits-workspace-daemon
+    - qits-projects-daemon
+  golden-masters: { from: golden-masters/, packages: [maven, npm, go] }

@@ -1,0 +1,129 @@
+package projectmode
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func credsJSON(expiresAtMs int64, accessToken string) string {
+	return fmt.Sprintf(`{"claudeAiOauth":{"accessToken":%q,"expiresAt":%d}}`, accessToken, expiresAtMs)
+}
+
+func TestClaudeTokenPreflightHelpers(t *testing.T) {
+	cmd := TokenPreflightCommand()
+	if slices.Contains(cmd, "--bare") {
+		t.Fatalf("preflight command must not pass --bare: %v", cmd)
+	}
+	if cmd[0] != "claude" || !slices.Contains(cmd, "--no-session-persistence") {
+		t.Fatalf("unexpected preflight command: %v", cmd)
+	}
+
+	if got := ClaudeCredentialsFile("/claude-home", "/custom/cfg"); got != filepath.Join("/custom/cfg", ".credentials.json") {
+		t.Fatalf("ClaudeCredentialsFile with config dir = %q", got)
+	}
+	if got := ClaudeCredentialsFile("/claude-home", ""); got != filepath.Join("/claude-home", ".claude", ".credentials.json") {
+		t.Fatalf("ClaudeCredentialsFile with mount = %q", got)
+	}
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC).UnixMilli()
+	if !ClaudeTokenNeedsRefresh("", false, now) {
+		t.Fatal("missing file must need refresh")
+	}
+	if !ClaudeTokenNeedsRefresh("{bad json", true, now) {
+		t.Fatal("invalid json must need refresh")
+	}
+	if !ClaudeTokenNeedsRefresh(`{"claudeAiOauth":{}}`, true, now) {
+		t.Fatal("missing expiresAt must need refresh")
+	}
+	if !ClaudeTokenNeedsRefresh(credsJSON(now+int64(TokenRefreshMargin/time.Millisecond), "secret"), true, now) {
+		t.Fatal("token at exact 5-minute margin must need refresh")
+	}
+	if ClaudeTokenNeedsRefresh(credsJSON(now+int64(TokenRefreshMargin/time.Millisecond)+1, "secret"), true, now) {
+		t.Fatal("token past 5-minute margin must be fresh")
+	}
+}
+
+func TestClaudeTokenPreflightEnsureFreshOutcomes(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	nowMs := now.UnixMilli()
+	const secretToken = "sk-ant-oat01-super-secret-value"
+
+	// Fresh: runner is never called.
+	ran := false
+	pf := NewClaudeTokenPreflight(
+		func() (string, bool) { return credsJSON(nowMs+10*60*1000, secretToken), true },
+		func(context.Context, []string, string, map[string]string, time.Duration) TokenExecResult {
+			ran = true
+			return TokenExecResult{}
+		},
+		"/workspace",
+		map[string]string{"HOME": "/claude-home"},
+		func() time.Time { return now },
+		nil,
+	)
+	if got := pf.EnsureFresh(context.Background()); got != TokenFresh || ran {
+		t.Fatalf("expected FRESH without running, got %s ran=%v", got, ran)
+	}
+
+	// Stale -> refreshed after running claude.
+	reads := 0
+	var logs []string
+	pf = NewClaudeTokenPreflight(
+		func() (string, bool) {
+			reads++
+			if reads == 1 {
+				return credsJSON(nowMs+60*1000, secretToken), true
+			}
+			return credsJSON(nowMs+60*60*1000, secretToken), true
+		},
+		func(_ context.Context, argv []string, cwd string, env map[string]string, timeout time.Duration) TokenExecResult {
+			if slices.Contains(argv, "--bare") || cwd != "/workspace" || env["HOME"] != "/claude-home" || timeout != TokenRefreshTimeout {
+				t.Errorf("unexpected runner args: argv=%v cwd=%q env=%v timeout=%v", argv, cwd, env, timeout)
+			}
+			return TokenExecResult{ExitCode: 0}
+		},
+		"/workspace",
+		map[string]string{"HOME": "/claude-home"},
+		func() time.Time { return now },
+		func(level, msg string) { logs = append(logs, level+":"+msg) },
+	)
+	if got := pf.EnsureFresh(context.Background()); got != TokenRefreshed {
+		t.Fatalf("expected REFRESHED, got %s", got)
+	}
+	if len(logs) != 1 || !strings.HasPrefix(logs[0], "INFO:") || strings.Contains(logs[0], secretToken) {
+		t.Fatalf("unexpected logs (must not leak token): %v", logs)
+	}
+
+	// Stale -> runner error / timeout / non-zero all yield FAILED without leaking token.
+	for name, res := range map[string]TokenExecResult{
+		"exit1":   {ExitCode: 1},
+		"timeout": {TimedOut: true},
+		"err":     {Err: errors.New("boom")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs = nil
+			pf := NewClaudeTokenPreflight(
+				func() (string, bool) { return credsJSON(nowMs-1000, secretToken), true },
+				func(context.Context, []string, string, map[string]string, time.Duration) TokenExecResult {
+					return res
+				},
+				"/workspace",
+				nil,
+				func() time.Time { return now },
+				func(level, msg string) { logs = append(logs, level+":"+msg) },
+			)
+			if got := pf.EnsureFresh(context.Background()); got != TokenFailed {
+				t.Fatalf("expected FAILED, got %s", got)
+			}
+			if len(logs) != 1 || !strings.HasPrefix(logs[0], "WARN:") || strings.Contains(logs[0], secretToken) {
+				t.Fatalf("unexpected logs: %v", logs)
+			}
+		})
+	}
+}

@@ -1,0 +1,428 @@
+package workspacemode
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Provisioner constants mirroring Java's Provisioner.
+const (
+	ProvisionWorkspaceDir              = "/workspace"
+	ProvisionBaseDir                   = "/workspace/base"
+	MaxSubmoduleDepth                  = 10
+	UnusableCheckoutPrefix             = "the existing checkout at "
+	PartialCloneFilter                 = "--filter=blob:none"
+	DefaultLowSpeedLimitBytesPerSecond = 1000
+	DefaultLowSpeedTimeSeconds         = 300
+	provisionReadBufferSize            = 4096
+	provisionCaptureTimeout            = 30 * time.Second
+)
+
+// LowSpeedLimitBytesPerSecond and LowSpeedTimeSeconds configure GIT_HTTP_LOW_SPEED_*
+// for streaming clones and GitNetwork calls.
+var (
+	LowSpeedLimitBytesPerSecond atomic.Int64
+	LowSpeedTimeSeconds         atomic.Int64
+)
+
+func init() {
+	LowSpeedLimitBytesPerSecond.Store(DefaultLowSpeedLimitBytesPerSecond)
+	LowSpeedTimeSeconds.Store(DefaultLowSpeedTimeSeconds)
+}
+
+// ProvisionEnv carries the identity and coordinates for self-provisioning.
+type ProvisionEnv struct {
+	WorkspaceID string
+	RepoID      string
+	ProjectID   string
+	RepoName    string
+	GitBaseURL  string
+}
+
+// Submodule represents a parsed .gitmodules entry.
+type Submodule struct {
+	Name string
+	Path string
+}
+
+// Provision clones and submodule-materializes ProvisionBaseDir, emitting streamed output
+// and exactly one terminal Provisioned or ProvisionFailed message.
+func Provision(env ProvisionEnv, emit func(Message)) bool {
+	return ProvisionDir(ProvisionBaseDir, env, emit)
+}
+
+// ProvisionDir clones and submodule-materializes workspaceDir using env.
+// It never panics; failures emit ProvisionFailed and return false.
+func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			emit(ProvisionFailed{
+				WorkspaceID: S(env.WorkspaceID),
+				Message:     S(fmt.Sprintf("self-provision error: %v", r)),
+			})
+			ok = false
+		}
+	}()
+	gitBase := GitBase(env, emit)
+	if gitBase == "" {
+		emit(ProvisionFailed{
+			WorkspaceID: S(env.WorkspaceID),
+			Message: S("no git host: qits.workspace-daemon.git-base-url" +
+				" (QITS_WORKSPACE_DAEMON_GIT_BASE_URL) is unset"),
+		})
+		return false
+	}
+	if failure := provisionRoot(workspaceDir, gitBase, env, emit); failure != "" {
+		emit(ProvisionFailed{
+			WorkspaceID: S(env.WorkspaceID),
+			Message:     S(failure),
+		})
+		return false
+	}
+	emit(Provisioned{
+		WorkspaceID: S(env.WorkspaceID),
+		Head:        S(repoHead(workspaceDir)),
+	})
+	return true
+}
+
+func provisionRoot(workspaceDir, gitBase string, env ProvisionEnv, emit func(Message)) string {
+	gitPath := filepath.Join(workspaceDir, ".git")
+	if _, err := os.Stat(gitPath); err == nil {
+		emit(DaemonLog{
+			Level:   S("INFO"),
+			Message: S(workspaceDir + " already checked out — skipping root clone, re-checking submodules."),
+		})
+		tampered := GitConfigViolationsUnder(gitPath)
+		if len(tampered) > 0 {
+			emit(DaemonLog{
+				Level:   S("WARN"),
+				Message: S(fmt.Sprintf("the base clone's git config carries settings the daemon never writes, so it is not re-checked: %v", tampered)),
+			})
+			return ""
+		}
+		if captureGit(HeadCommitArgv(workspaceDir)).exit != 0 {
+			return UnusableCheckoutPrefix +
+				workspaceDir +
+				" is not a usable checkout: it has no HEAD commit, the trace of a clone that was cut off"
+		}
+		if !AlignExistingCheckoutOrigin(workspaceDir, gitBase, env, emit) {
+			return "could not align the existing checkout with its project-scoped origin"
+		}
+		captureGit(CompleteFetchesArgv(workspaceDir))
+		materializeSubmodules(gitBase, env, workspaceDir, 0, emit)
+		return ""
+	}
+
+	rootURL := RootURL(gitBase, env)
+	emit(DaemonLog{
+		Level:   S("INFO"),
+		Message: S("self-cloning " + rootURL + " into " + workspaceDir),
+	})
+	cloneExit := RunStreaming(CloneArgv(rootURL, workspaceDir), emit)
+	if cloneExit != 0 {
+		return fmt.Sprintf("git clone exited %d (%s)", cloneExit, rootURL)
+	}
+	captureGit(CompleteFetchesArgv(workspaceDir))
+	materializeSubmodules(gitBase, env, workspaceDir, 0, emit)
+	return ""
+}
+
+// CloneArgv builds the partial clone command line with --progress.
+func CloneArgv(url, directory string) []string {
+	return []string{"git", "clone", "--progress", PartialCloneFilter, url, directory}
+}
+
+// SubmoduleUpdateArgv builds the submodule update command line with --progress and partial clone.
+func SubmoduleUpdateArgv(rel, path string) []string {
+	return []string{"git", "-C", rel, "submodule", "update", "--init", "--progress", PartialCloneFilter, "--", path}
+}
+
+// HeadCommitArgv checks whether repository's HEAD resolves to a commit.
+func HeadCommitArgv(repository string) []string {
+	return []string{"git", "-C", repository, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"}
+}
+
+// CompleteFetchesArgv unsets remote.origin.partialclonefilter so later fetches download blobs.
+func CompleteFetchesArgv(repository string) []string {
+	return []string{"git", "-C", repository, "config", "--unset-all", "remote.origin.partialclonefilter"}
+}
+
+// GitBase returns the trimmed configured git base URL, or "" with a WARN DaemonLog if unset.
+func GitBase(env ProvisionEnv, emit func(Message)) string {
+	if strings.TrimSpace(env.GitBaseURL) != "" {
+		return TrimTrailingSlash(strings.TrimSpace(env.GitBaseURL))
+	}
+	emit(DaemonLog{
+		Level: S("WARN"),
+		Message: S("No qits.workspace-daemon.git-base-url injected — refusing to self-clone. The git host" +
+			" is qits-githost and its address is not derivable from the control socket's" +
+			" (qits-workspaces'); whoever creates this container has to state it."),
+	})
+	return ""
+}
+
+// TrimTrailingSlash strips trailing '/' characters while preserving a single "/".
+func TrimTrailingSlash(base string) string {
+	out := base
+	for len(out) > 1 && strings.HasSuffix(out, "/") {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// NameAddressed reports whether both ProjectID and RepoName are present.
+func NameAddressed(env ProvisionEnv) bool {
+	return !isJavaBlank(env.ProjectID) && !isJavaBlank(env.RepoName)
+}
+
+// RootURL returns <gitBase>/<projectId>/<repoName> when NameAddressed, else <gitBase>/<repoId>.
+func RootURL(gitBase string, env ProvisionEnv) string {
+	if NameAddressed(env) {
+		return gitBase + "/" + env.ProjectID + "/" + env.RepoName
+	}
+	return gitBase + "/" + env.RepoID
+}
+
+// SiblingURL rewrites a submodule URL to the sibling repository under the checkout's own scheme.
+func SiblingURL(gitBase string, env ProvisionEnv, submoduleURL string) string {
+	sibling := Basename(submoduleURL)
+	if NameAddressed(env) {
+		return gitBase + "/" + env.ProjectID + "/" + sibling
+	}
+	return gitBase + "/" + sibling
+}
+
+// ResolveSubmoduleURL resolves a relative submodule URL against parentUrl using git's rules.
+func ResolveSubmoduleURL(rawURL, parentURL string) (string, bool) {
+	if isJavaBlank(rawURL) {
+		return "", false
+	}
+	rel := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") {
+		return rel, true
+	}
+	if isJavaBlank(parentURL) {
+		return "", false
+	}
+	remote := TrimTrailingSlash(strings.TrimSpace(parentURL))
+	for {
+		if strings.HasPrefix(rel, "./") {
+			rel = rel[2:]
+		} else if strings.HasPrefix(rel, "../") {
+			slash := strings.LastIndexByte(remote, '/')
+			if slash <= 0 || strings.HasSuffix(remote[:slash], "/") {
+				return "", false
+			}
+			remote = remote[:slash]
+			rel = rel[3:]
+		} else {
+			break
+		}
+	}
+	if rel == "" || strings.HasSuffix(remote, ":") {
+		return "", false
+	}
+	return remote + "/" + rel, true
+}
+
+// AlignExistingCheckoutOrigin retargets a preserved checkout's origin to the project-scoped URL
+// and recursively syncs submodules.
+func AlignExistingCheckoutOrigin(workspaceDir, gitBase string, env ProvisionEnv, emit func(Message)) bool {
+	if !NameAddressed(env) {
+		return true
+	}
+	scopedOrigin := RootURL(gitBase, env)
+	if RunStreaming([]string{"git", "-C", workspaceDir, "remote", "set-url", "origin", scopedOrigin}, emit) != 0 {
+		return false
+	}
+	return RunStreaming([]string{"git", "-C", workspaceDir, "submodule", "sync", "--recursive"}, emit) == 0
+}
+
+func materializeSubmodules(gitBase string, env ProvisionEnv, rel string, depth int, emit func(Message)) {
+	if depth >= MaxSubmoduleDepth {
+		return
+	}
+	gitmodules := rel + "/.gitmodules"
+	listed := captureGit([]string{"git", "config", "--file", gitmodules, "--get-regexp", `^submodule\..*\.path$`})
+	if listed.exit != 0 || isJavaBlank(listed.stdout) {
+		return
+	}
+	var present []Submodule
+	for _, sub := range ParseSubmodules(listed.stdout) {
+		if captureGit([]string{"git", "-C", rel, "ls-files", "--error-unmatch", "--", sub.Path}).exit != 0 {
+			continue
+		}
+		committedURL := captureGit([]string{"git", "config", "--file", gitmodules, "--get", "submodule." + sub.Name + ".url"})
+		url := ""
+		if committedURL.exit == 0 {
+			url = strings.TrimSpace(committedURL.stdout)
+		}
+		if url != "" {
+			RunStreaming([]string{"git", "-C", rel, "config", "submodule." + sub.Name + ".url", SiblingURL(gitBase, env, url)}, emit)
+		}
+		updateExit := RunStreaming(SubmoduleUpdateArgv(rel, sub.Path), emit)
+		if updateExit != 0 {
+			emit(DaemonLog{
+				Level:   S("WARN"),
+				Message: S(fmt.Sprintf("skipping submodule '%s' at %s (update exited %d)", sub.Name, rel+"/"+sub.Path, updateExit)),
+			})
+			continue
+		}
+		captureGit(CompleteFetchesArgv(rel + "/" + sub.Path))
+		present = append(present, sub)
+	}
+	for _, sub := range present {
+		materializeSubmodules(gitBase, env, rel+"/"+sub.Path, depth+1, emit)
+	}
+}
+
+// ParseSubmodules parses `git config --get-regexp` output lines of the form
+// `submodule.<name>.path <path>`.
+func ParseSubmodules(output string) []Submodule {
+	var out []Submodule
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		space := strings.IndexByte(line, ' ')
+		if space < 0 {
+			continue
+		}
+		key := line[:space]
+		path := strings.TrimSpace(line[space+1:])
+		if !strings.HasPrefix(key, "submodule.") || !strings.HasSuffix(key, ".path") || path == "" {
+			continue
+		}
+		name := key[len("submodule.") : len(key)-len(".path")]
+		if name != "" {
+			out = append(out, Submodule{Name: name, Path: path})
+		}
+	}
+	return out
+}
+
+// Basename extracts the addressable repository name from a submodule URL.
+func Basename(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	for len(u) > 1 && strings.HasSuffix(u, "/") {
+		u = u[:len(u)-1]
+	}
+	if slash := strings.LastIndexByte(u, '/'); slash >= 0 {
+		u = u[slash+1:]
+	}
+	if colon := strings.LastIndexByte(u, ':'); colon >= 0 {
+		u = u[colon+1:]
+	}
+	return strings.TrimSuffix(u, ".git")
+}
+
+func repoHead(workspaceDir string) string {
+	rev := captureGit([]string{"git", "-C", workspaceDir, "rev-parse", "HEAD"})
+	if rev.exit == 0 {
+		return strings.TrimSpace(rev.stdout)
+	}
+	return ""
+}
+
+// RunStreaming executes argv with git safety flags, scrubbed environment plus workspace
+// credential, and GIT_HTTP_LOW_SPEED_* limits, streaming stdout/stderr as CommandChunk frames.
+func RunStreaming(argv []string, emit func(Message)) int {
+	safeArgv := safeGitArgv(argv)
+	if len(safeArgv) == 0 {
+		return 127
+	}
+	cmd := exec.Command(safeArgv[0], safeArgv[1:]...)
+	if info, err := os.Stat(ProvisionWorkspaceDir); err == nil && info.IsDir() {
+		cmd.Dir = ProvisionWorkspaceDir
+	}
+	env := GitEnvironment(envSliceToMap(os.Environ()), WorkspaceCredential())
+	env["GIT_HTTP_LOW_SPEED_LIMIT"] = strconv.Itoa(int(LowSpeedLimitBytesPerSecond.Load()))
+	env["GIT_HTTP_LOW_SPEED_TIME"] = strconv.Itoa(int(LowSpeedTimeSeconds.Load()))
+	cmd.Env = envMapToSlice(env)
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		emit(CommandChunk{CorrelationID: S(ProvisionCorrelationID), Stream: StreamStderr, Text: S(err.Error())})
+		return 127
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		emit(CommandChunk{CorrelationID: S(ProvisionCorrelationID), Stream: StreamStderr, Text: S(err.Error())})
+		return 127
+	}
+	if err := cmd.Start(); err != nil {
+		emit(CommandChunk{CorrelationID: S(ProvisionCorrelationID), Stream: StreamStderr, Text: S(err.Error())})
+		return 127
+	}
+
+	var wg sync.WaitGroup
+	var emitMu sync.Mutex
+	pump := func(stream io.ReadCloser, channel string) {
+		defer wg.Done()
+		defer stream.Close()
+		buf := make([]byte, provisionReadBufferSize)
+		for {
+			n, readErr := stream.Read(buf)
+			if n > 0 {
+				text := string(buf[:n])
+				emitMu.Lock()
+				emit(CommandChunk{
+					CorrelationID: S(ProvisionCorrelationID),
+					Stream:        channel,
+					Text:          S(text),
+				})
+				emitMu.Unlock()
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}
+	wg.Add(1)
+	go pump(stderrPipe, StreamStderr)
+	wg.Add(1)
+	pump(stdoutPipe, StreamStdout)
+	err = cmd.Wait()
+	wg.Wait()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return exitErr.ExitCode()
+		}
+		return 127
+	}
+	return 0
+}
+
+type capturedGit struct {
+	exit   int
+	stdout string
+}
+
+func safeGitArgv(argv []string) []string {
+	if len(argv) == 0 || argv[0] != "git" {
+		return argv
+	}
+	out := make([]string, 0, len(argv)+len(gitSafetyArgs))
+	out = append(out, "git")
+	out = append(out, gitSafetyArgs...)
+	out = append(out, argv[1:]...)
+	return out
+}
+
+func captureGit(argv []string) capturedGit {
+	if len(argv) == 0 || argv[0] != "git" {
+		return capturedGit{exit: -1}
+	}
+	out := GitRun(ProvisionWorkspaceDir, WorkspaceCredential(), provisionCaptureTimeout, argv[1:]...)
+	return capturedGit{exit: out.Exit, stdout: out.Stdout}
+}

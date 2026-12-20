@@ -1,0 +1,1807 @@
+package workspacemode
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+)
+
+// Constants matching Java's AgentRuntime.
+const (
+	AgentMetadataFile        = "agent.json"
+	AgentMarketplaceSuffix   = "@claude-plugins-official"
+	AgentIDEnvVar            = "QITS_AGENT_ID"
+	WorkIDEnvVar             = "QITS_WORK_ID"
+	WorktreeCheckoutEnvVar = "QITS_WORKTREE_CHECKOUT"
+	WorktreeWrapperEnvVar  = "QITS_WORKTREE_WRAPPER"
+	runCommandBufSize      = 4096
+)
+
+var (
+	runtimeSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	escByte                 = []byte{0x1b}
+)
+
+// AgentStartRequest is the input for POST /agent-worktrees.
+type AgentStartRequest struct {
+	AgentID       string
+	WorkID        string
+	EntityID      string
+	WrapperBranch string
+	Harness       codingagents.AgentType
+	SessionID     string
+	Env           map[string]string
+	Instruction   string
+	Surface       codingagents.AgentSurface
+	Mode          codingagents.AgentLaunchMode
+	Entity        *codingagents.EntityFacts
+	AgentConfig   *AgentConfig
+	Restorable    bool
+	Standing      bool
+}
+
+// AgentStarted is the result of POST /agent-worktrees.
+type AgentStarted struct {
+	AgentID   string
+	Path      string
+	CommandID string
+	Launched  bool
+	Resumed   bool
+	SessionID *string
+}
+
+// AgentTurnResult is the result of POST /agent-worktrees/{agentId}/turn.
+type AgentTurnResult struct {
+	Delivered bool
+	CommandID string
+	Kind      string
+	Restarted bool
+}
+
+// AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
+type AgentView struct {
+	AgentID        string
+	WorkID         *string
+	WrapperBranch  *string
+	Path           string
+	HarnessRunning bool
+	CommandID      *string
+	SessionID      *string
+	Repositories   []RepoState
+}
+
+// AgentSeat holds everything needed to construct a per-agent AgentLaunchService.
+type AgentSeat struct {
+	AgentID       string
+	WorkID        string
+	EntityID      string
+	WrapperBranch string
+	Directory     string
+	Entity        *codingagents.EntityFacts
+	Commands      codingagents.AgentCommands
+	Credential    string
+}
+
+// InterruptOutcome is the outcome of POST /agent-worktrees/{agentId}/interrupt.
+type InterruptOutcome int
+
+const (
+	InterruptOutcomeInterrupted InterruptOutcome = iota
+	InterruptOutcomeNoHarness
+	InterruptOutcomeNotTerminal
+	InterruptOutcomeNotStarted
+)
+
+// PluginCache is the narrow interface AgentRuntime uses from AgentPluginService.
+type PluginCache interface {
+	InstalledIDs() (map[string]struct{}, error)
+	Install(pluginID string) error
+}
+
+// LaunchServiceFactory builds a per-agent AgentLaunchService.
+type LaunchServiceFactory func(seat AgentSeat) *codingagents.AgentLaunchService
+
+// SessionMissingError indicates a restorable start whose session files are absent (409).
+type SessionMissingError struct {
+	SessionID string
+}
+
+func (e *SessionMissingError) Error() string {
+	return "No files for session " + e.SessionID + " here; restore them and start again"
+}
+
+// UnknownAgentError indicates an agent is not started or has no worktree here (404).
+type UnknownAgentError struct {
+	AgentID string
+}
+
+func (e *UnknownAgentError) Error() string {
+	return "Agent " + e.AgentID + " is not started in this workspace; POST agent-worktrees starts it"
+}
+
+type runtimeAgent struct {
+	agentID       string
+	workID        string
+	entityID      string
+	wrapperBranch string
+	harness       codingagents.AgentType
+	sessionID     string
+	env           map[string]string
+	surface       codingagents.AgentSurface
+	mode          codingagents.AgentLaunchMode
+	standing      bool
+	commandID     string
+	directory     string
+	launch        *codingagents.AgentLaunchService
+	configDir     string
+	restoreAsked  string
+}
+
+type agentMetadata struct {
+	AgentID       string  `json:"agentId"`
+	WorkID        *string `json:"workId"`
+	EntityID      *string `json:"entityId"`
+	WrapperBranch *string `json:"wrapperBranch"`
+	Harness       *string `json:"harness"`
+	SessionID     *string `json:"sessionId"`
+	Standing      bool    `json:"standing,omitempty"`
+}
+
+// AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
+// session restoration, terminal turn gating, and config checkouts.
+//
+// 1:1 port of Java's AgentRuntime.
+type AgentRuntime struct {
+	worktrees     *AgentWorktrees
+	store         *commands.CommandStore
+	registry      *commands.CommandRegistry
+	commands      codingagents.AgentCommands
+	factory       LaunchServiceFactory
+	claudeMount   string
+	sessionFiles  *SessionFiles
+	terminalTurns *TerminalTurnGate
+	configs       *AgentConfigCheckout
+	plugins       PluginCache
+	inFlight      func(commandID string) bool
+	logger        *slog.Logger
+
+	mu            sync.Mutex
+	agents        map[string]*runtimeAgent
+	stopped       map[string]*KillWatchOwner
+	daemonStops   map[string]struct{}
+	commandAgents map[string]string
+}
+
+// AgentRuntimeConfig configures AgentRuntime.
+type AgentRuntimeConfig struct {
+	Worktrees    *AgentWorktrees
+	Store        *commands.CommandStore
+	Registry     *commands.CommandRegistry
+	Commands     codingagents.AgentCommands
+	Factory      LaunchServiceFactory
+	ClaudeMount  string
+	ReadyTimeout time.Duration
+	InFlight     func(commandID string) bool
+	Configs      *AgentConfigCheckout
+	Plugins      PluginCache
+	Logger       *slog.Logger
+}
+
+// NewAgentRuntime constructs an AgentRuntime.
+func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
+	readyTimeout := cfg.ReadyTimeout
+	if readyTimeout <= 0 {
+		readyTimeout = DefaultAgentReadyTimeout
+	}
+	inFlight := cfg.InFlight
+	if inFlight == nil {
+		inFlight = func(string) bool { return false }
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &AgentRuntime{
+		worktrees:     cfg.Worktrees,
+		store:         cfg.Store,
+		registry:      cfg.Registry,
+		commands:      cfg.Commands,
+		factory:       cfg.Factory,
+		claudeMount:   cfg.ClaudeMount,
+		sessionFiles:  NewSessionFiles(cfg.ClaudeMount),
+		terminalTurns: NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
+		configs:       cfg.Configs,
+		plugins:       cfg.Plugins,
+		inFlight:      inFlight,
+		logger:        logger,
+		agents:        make(map[string]*runtimeAgent),
+		stopped:       make(map[string]*KillWatchOwner),
+		daemonStops:   make(map[string]struct{}),
+		commandAgents: make(map[string]string),
+	}
+}
+
+// Close shuts down the terminal turn gate timers.
+func (r *AgentRuntime) Close() {
+	if r.terminalTurns != nil {
+		r.terminalTurns.Close()
+	}
+}
+
+// Start creates the agent's worktree if missing and starts its harness unless already running.
+func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !req.Standing && isJavaBlank(req.WorkID) {
+		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "workId is required")
+	}
+	if !isJavaBlank(req.SessionID) && !runtimeSessionIDPattern.MatchString(req.SessionID) {
+		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "Invalid sessionId")
+	}
+
+	var directory string
+	if req.Standing {
+		directory = r.worktrees.Base()
+		agentDir, err := r.worktrees.AgentDir(req.AgentID)
+		if err != nil {
+			return AgentStarted{}, err
+		}
+		if err := os.MkdirAll(agentDir, 0o755); err != nil {
+			return AgentStarted{}, err
+		}
+	} else {
+		var err error
+		directory, err = r.worktrees.Ensure(req.AgentID, req.WrapperBranch)
+		if err != nil {
+			return AgentStarted{}, err
+		}
+	}
+
+	agent, ok := r.agents[req.AgentID]
+	if !ok {
+		agent = &runtimeAgent{
+			agentID: req.AgentID,
+			surface: codingagents.AgentSurfaceTicketDispatch,
+			mode:    codingagents.AgentLaunchModeChat,
+			env:     map[string]string{},
+		}
+		r.agents[req.AgentID] = agent
+	}
+	stored, hasStored := r.readMetadata(req.AgentID)
+	agent.standing = req.Standing
+	agent.workID = req.WorkID
+	agent.entityID = req.EntityID
+	agent.wrapperBranch = req.WrapperBranch
+	agent.directory = directory
+	prevCred := agentCredential(agent.env)
+	if req.Env == nil {
+		agent.env = map[string]string{}
+	} else {
+		agent.env = maps.Clone(req.Env)
+	}
+	if req.Surface != "" {
+		agent.surface = req.Surface
+	} else if req.Standing {
+		agent.surface = codingagents.AgentSurfaceProjectAgent
+	}
+	if req.Mode != "" {
+		agent.mode = req.Mode
+	}
+	if req.Harness != "" {
+		agent.harness = req.Harness
+	} else if agent.harness == "" && hasStored && stored.Harness != nil {
+		if parsed, ok := codingagents.ParseAgentType(*stored.Harness); ok {
+			agent.harness = parsed
+		}
+	}
+	if !isJavaBlank(req.SessionID) {
+		agent.sessionID = req.SessionID
+	} else if agent.sessionID == "" && hasStored && stored.SessionID != nil {
+		agent.sessionID = *stored.SessionID
+	}
+
+	if agent.launch == nil || (agentCredential(agent.env) != prevCred && r.runningLocked(agent) == nil) {
+		agent.launch = r.factory(r.seatFor(agent, req.Entity))
+	}
+	if req.Entity != nil {
+		agent.launch.SetEntity(*req.Entity)
+	}
+	if !req.Standing && req.AgentConfig != nil && r.configs != nil &&
+		(agent.harness == "" || agent.harness == codingagents.AgentTypeClaude) {
+		agent.configDir = r.ensureConfigDir(agent, req)
+	}
+	r.writeMetadata(agent)
+
+	if cmd := r.runningLocked(agent); cmd != nil {
+		return AgentStarted{
+			AgentID:   agent.agentID,
+			Path:      directory,
+			CommandID: cmd.ID,
+			Launched:  false,
+			Resumed:   false,
+			SessionID: optStrPtr(agent.sessionID),
+		}, nil
+	}
+	if req.Restorable && r.restoreWanted(agent) {
+		agent.restoreAsked = agent.sessionID
+		r.logger.Info("no files for session; asking host to restore copy",
+			"agentId", agent.agentID, "sessionId", agent.sessionID, "claudeMount", r.claudeMount)
+		return AgentStarted{}, &SessionMissingError{SessionID: agent.sessionID}
+	}
+	return r.launchLocked(agent, req.Instruction)
+}
+
+func (r *AgentRuntime) restoreWanted(agent *runtimeAgent) bool {
+	if agent.sessionID == "" || agent.harness == codingagents.AgentTypeKimi {
+		return false
+	}
+	if _, ok := r.sessionFiles.MainFile(agent.directory, agent.sessionID); !ok {
+		return false
+	}
+	return !r.SessionFilesExist(agent.harness, agent.directory, agent.sessionID)
+}
+
+// RestoreSessionFile writes one chunk of a session file via SessionFiles.
+func (r *AgentRuntime) RestoreSessionFile(
+	agentID, sessionID, file string,
+	offset int64,
+	data string,
+	last bool,
+) (SessionFileWritten, error) {
+	r.mu.Lock()
+	agent, err := r.knownLocked(agentID)
+	if err != nil {
+		r.mu.Unlock()
+		return SessionFileWritten{}, err
+	}
+	if sessionID == "" || sessionID != agent.sessionID {
+		r.mu.Unlock()
+		return SessionFileWritten{}, newAgentWorktreeError(http.StatusConflict,
+			"Session "+sessionID+" is not the session agent "+agentID+" starts")
+	}
+	if r.runningLocked(agent) != nil {
+		r.mu.Unlock()
+		return SessionFileWritten{}, newAgentWorktreeError(http.StatusConflict,
+			"Agent "+agentID+"'s harness is running; its session is not restored under it")
+	}
+	dir := agent.directory
+	written, werr := r.sessionFiles.Write(dir, sessionID, file, offset, data, last)
+	r.mu.Unlock()
+	if werr != nil {
+		var mismatch *OffsetMismatchError
+		if errors.As(werr, &mismatch) {
+			return SessionFileWritten{}, werr
+		}
+		return SessionFileWritten{}, newAgentWorktreeError(http.StatusBadRequest, werr.Error())
+	}
+	if written.Restored {
+		r.logger.Info("restored session file from host",
+			"agentId", agentID, "file", file, "sessionId", sessionID, "bytes", written.Size)
+	}
+	return written, nil
+}
+
+// Yield stops the agent's running harness while keeping worktrees, branches, and session.
+func (r *AgentRuntime) Yield(agentID string) (bool, error) {
+	r.mu.Lock()
+	agent, err := r.knownLocked(agentID)
+	if err != nil {
+		r.mu.Unlock()
+		return false, err
+	}
+	cmd := r.runningLocked(agent)
+	if cmd == nil {
+		r.mu.Unlock()
+		return false, nil
+	}
+	r.markStoppingLocked(cmd.ID, &KillWatchOwner{AgentID: agentID, StoppedBy: "yield"})
+	r.mu.Unlock()
+	r.registry.Terminate(cmd.ID)
+	return true, nil
+}
+
+// Interrupt writes a bare ESC byte into a running TERMINAL harness's PTY.
+func (r *AgentRuntime) Interrupt(agentID string) (InterruptOutcome, error) {
+	r.mu.Lock()
+	agent, err := r.knownLocked(agentID)
+	if err != nil {
+		r.mu.Unlock()
+		return InterruptOutcomeNoHarness, err
+	}
+	cmd := r.runningLocked(agent)
+	r.mu.Unlock()
+	if cmd == nil {
+		return InterruptOutcomeNoHarness, nil
+	}
+	if cmd.Kind != commands.CommandKindTerminal {
+		return InterruptOutcomeNotTerminal, nil
+	}
+	if !r.terminalTurns.IsStarted(cmd.ID) {
+		return InterruptOutcomeNotStarted, nil
+	}
+	if r.registry.Input(cmd.ID, escByte) {
+		return InterruptOutcomeInterrupted, nil
+	}
+	return InterruptOutcomeNoHarness, nil
+}
+
+// Turn delivers text to the agent, restarting its harness if stopped.
+func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	agent, err := r.knownLocked(agentID)
+	if err != nil {
+		return AgentTurnResult{}, err
+	}
+	if cmd := r.runningLocked(agent); cmd != nil {
+		var delivered bool
+		if cmd.Kind == commands.CommandKindChat {
+			delivered = r.registry.ChatSend(cmd.ID, text)
+		} else {
+			delivered = r.terminalTurns.Type(cmd.ID, text)
+		}
+		if delivered {
+			return AgentTurnResult{
+				Delivered: true,
+				CommandID: cmd.ID,
+				Kind:      string(cmd.Kind),
+				Restarted: false,
+			}, nil
+		}
+	}
+	started, err := r.launchLocked(agent, text)
+	if err != nil {
+		return AgentTurnResult{}, err
+	}
+	kind := ""
+	if cmd, ok := r.store.Find(started.CommandID); ok {
+		kind = string(cmd.Kind)
+	}
+	return AgentTurnResult{
+		Delivered: true,
+		CommandID: started.CommandID,
+		Kind:      kind,
+		Restarted: true,
+	}, nil
+}
+
+// SetEntity replaces the agent's entity facts and renames live sessions.
+func (r *AgentRuntime) SetEntity(agentID string, facts codingagents.EntityFacts) (int, error) {
+	r.mu.Lock()
+	agent, err := r.knownLocked(agentID)
+	r.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return agent.launch.SetEntity(facts), nil
+}
+
+// SetBlocked updates the agent's blocked flag and blockSource and renames live sessions.
+func (r *AgentRuntime) SetBlocked(agentID string, blocked bool, blockSource string) (int, error) {
+	r.mu.Lock()
+	agent, err := r.knownLocked(agentID)
+	r.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	return agent.launch.SetBlockedWithSource(blocked, blockSource), nil
+}
+
+// Entity returns the agent's current entity facts.
+func (r *AgentRuntime) Entity(agentID string) (codingagents.EntityFacts, error) {
+	r.mu.Lock()
+	agent, err := r.knownLocked(agentID)
+	r.mu.Unlock()
+	if err != nil {
+		return codingagents.EntityFactsNone, err
+	}
+	return agent.launch.Entity(), nil
+}
+
+// CleanupCheck returns git leftover state plus whether the harness is busy.
+func (r *AgentRuntime) CleanupCheck(agentID string) (CleanupCheck, error) {
+	if err := r.requireExists(agentID); err != nil {
+		return CleanupCheck{}, err
+	}
+	if r.IsStanding(agentID) {
+		return CleanupCheck{
+			Dirty:     []string{},
+			Unpushed:  []Leftover{},
+			InRelease: []Leftover{},
+			Busy:      r.isBusy(agentID),
+		}, nil
+	}
+	check := r.worktrees.CleanupCheck(agentID)
+	if r.configs != nil && r.configs.Dirty(agentID) {
+		dirty := make([]string, len(check.Dirty), len(check.Dirty)+1)
+		copy(dirty, check.Dirty)
+		dirty = append(dirty, AgentConfigRepository)
+		check.Dirty = dirty
+	}
+	return check.WithBusy(r.isBusy(agentID)), nil
+}
+
+// Remove stops the agent's harness and deletes its worktrees and local branches
+// unless uncommitted/unpushed work or a busy harness refuses it (and !force).
+// Returns (refusalCheck, true, nil) when refused with 409.
+func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.requireExists(agentID); err != nil {
+		return nil, err
+	}
+	standing := r.isStandingLocked(agentID)
+	if !standing && r.configs != nil {
+		r.configs.Sync(agentID)
+	}
+	if !force {
+		var check CleanupCheck
+		if standing {
+			check = CleanupCheck{
+				Dirty:     []string{},
+				Unpushed:  []Leftover{},
+				InRelease: []Leftover{},
+				Busy:      r.isBusyLocked(agentID),
+			}
+		} else {
+			check = r.worktrees.CleanupCheck(agentID)
+			if r.configs != nil && r.configs.Dirty(agentID) {
+				check.Dirty = append(check.Dirty, AgentConfigRepository)
+			}
+			check = check.WithBusy(r.isBusyLocked(agentID))
+		}
+		if !check.Clean() || check.Busy {
+			return &check, nil
+		}
+	}
+	if agent, ok := r.agents[agentID]; ok {
+		if cmd := r.runningLocked(agent); cmd != nil {
+			r.markStoppingLocked(cmd.ID, &KillWatchOwner{AgentID: agentID, StoppedBy: "remove"})
+			r.registry.Terminate(cmd.ID)
+		}
+	}
+	if standing {
+		if err := r.worktrees.RemoveAgentDirOnly(agentID); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := r.worktrees.Remove(agentID); err != nil {
+			return nil, err
+		}
+		if r.configs != nil {
+			r.configs.Remove(agentID)
+		}
+	}
+	delete(r.agents, agentID)
+	for cmdID, ownerID := range r.commandAgents {
+		if ownerID == agentID {
+			delete(r.commandAgents, cmdID)
+		}
+	}
+	return nil, nil
+}
+
+// List returns views for every agent with a worktree or standing record on disk.
+func (r *AgentRuntime) List() []AgentView {
+	out := []AgentView{}
+	for _, agentID := range r.worktrees.AgentIDs() {
+		if !r.worktrees.Exists(agentID) && !r.standingExists(agentID) {
+			continue
+		}
+		if v, err := r.View(agentID); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// View returns the live view for one agent.
+func (r *AgentRuntime) View(agentID string) (AgentView, error) {
+	if err := r.requireExists(agentID); err != nil {
+		return AgentView{}, err
+	}
+	r.mu.Lock()
+	agent := r.agents[agentID]
+	var workID, wrapperBranch, cmdID, sessionID *string
+	var running bool
+	if agent != nil {
+		workID = optStrPtr(agent.workID)
+		wrapperBranch = optStrPtr(agent.wrapperBranch)
+		cmdID = optStrPtr(agent.commandID)
+		sessionID = optStrPtr(agent.sessionID)
+		running = r.runningLocked(agent) != nil
+	} else if stored, ok := r.readMetadata(agentID); ok {
+		workID = stored.WorkID
+		wrapperBranch = stored.WrapperBranch
+		sessionID = stored.SessionID
+	}
+	standing := r.isStandingLocked(agentID)
+	r.mu.Unlock()
+
+	var path string
+	var repos []RepoState
+	if standing {
+		path = r.worktrees.Base()
+		repos = []RepoState{}
+	} else {
+		path, _ = r.worktrees.WrapperDir(agentID)
+		repos = r.worktrees.Status(agentID)
+	}
+	return AgentView{
+		AgentID:        agentID,
+		WorkID:         workID,
+		WrapperBranch:  wrapperBranch,
+		Path:           path,
+		HarnessRunning: running,
+		CommandID:      cmdID,
+		SessionID:      sessionID,
+		Repositories:   repos,
+	}, nil
+}
+
+// StandingAgentID returns the active standing agent id, or "".
+func (r *AgentRuntime) StandingAgentID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, a := range r.agents {
+		if a.standing {
+			return id
+		}
+	}
+	return ""
+}
+
+// IsStanding reports whether agentID is a standing project agent rooted at base.
+func (r *AgentRuntime) IsStanding(agentID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.isStandingLocked(agentID)
+}
+
+func (r *AgentRuntime) isStandingLocked(agentID string) bool {
+	if a, ok := r.agents[agentID]; ok {
+		return a.standing
+	}
+	return r.standingExists(agentID)
+}
+
+func (r *AgentRuntime) standingExists(agentID string) bool {
+	if !ValidAgentID(agentID) {
+		return false
+	}
+	stored, ok := r.readMetadata(agentID)
+	return ok && stored.Standing
+}
+
+// ConfigTree returns the agent's qits-agent-config checkout directory, if any.
+func (r *AgentRuntime) ConfigTree(agentID string) (string, bool) {
+	if r.configs == nil || !r.worktrees.Exists(agentID) {
+		return "", false
+	}
+	return r.configs.Tree(agentID)
+}
+
+// SyncConfigLater schedules a background commit+push of the agent's config checkout.
+func (r *AgentRuntime) SyncConfigLater(agentID string) {
+	if r.configs != nil {
+		r.configs.SyncLater(agentID)
+	}
+}
+
+// StoppedByDaemon reports whether this runtime initiated a yield/remove stop for commandID.
+func (r *AgentRuntime) StoppedByDaemon(commandID string) bool {
+	if commandID == "" {
+		return false
+	}
+	r.mu.Lock()
+	_, ok := r.daemonStops[commandID]
+	r.mu.Unlock()
+	return ok
+}
+
+// ExitOwner returns (and consumes) the KillWatchOwner for commandID.
+func (r *AgentRuntime) ExitOwner(commandID string) *KillWatchOwner {
+	if commandID == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if stop, ok := r.stopped[commandID]; ok {
+		delete(r.stopped, commandID)
+		return stop
+	}
+	agentID := r.commandAgents[commandID]
+	if agentID == "" {
+		return nil
+	}
+	return &KillWatchOwner{AgentID: agentID}
+}
+
+// AgentOf returns the agent id owning commandID, or "".
+func (r *AgentRuntime) AgentOf(commandID string) string {
+	if commandID == "" {
+		return ""
+	}
+	r.mu.Lock()
+	id := r.commandAgents[commandID]
+	r.mu.Unlock()
+	return id
+}
+
+// Environment returns a copy of the agent's in-memory env map while known.
+func (r *AgentRuntime) Environment(agentID string) (map[string]string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	agent, ok := r.agents[agentID]
+	if !ok {
+		return nil, false
+	}
+	return maps.Clone(agent.env), true
+}
+
+// Tag attaches agentId to an AgentActivity frame, releases held terminal turns on
+// SessionStart, forgets them on ENDED, and keeps the agent's sessionId current.
+func (r *AgentRuntime) Tag(msg Message) Message {
+	activity, ok := msg.(AgentActivity)
+	if !ok || activity.AgentID != nil {
+		return msg
+	}
+	commandID := V(activity.CommandID)
+	r.mu.Lock()
+	agentID := r.commandAgents[commandID]
+	if agentID == "" {
+		r.mu.Unlock()
+		return msg
+	}
+	if V(activity.HookEvent) == "SessionStart" {
+		r.terminalTurns.Started(commandID)
+	} else if V(activity.State) == StateEnded {
+		r.terminalTurns.Forget(commandID)
+	}
+	agent := r.agents[agentID]
+	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&
+		*activity.SessionID != agent.sessionID {
+		agent.sessionID = *activity.SessionID
+		r.writeMetadata(agent)
+	}
+	r.mu.Unlock()
+	activity.AgentID = S(agentID)
+	return activity
+}
+
+// OnActivity forwards a stored activity state to the agent's launch service and
+// schedules config sync on IDLE.
+func (r *AgentRuntime) OnActivity(commandID, state string) {
+	r.mu.Lock()
+	agentID := r.commandAgents[commandID]
+	var launch *codingagents.AgentLaunchService
+	if agentID != "" {
+		if agent := r.agents[agentID]; agent != nil {
+			launch = agent.launch
+		}
+	}
+	r.mu.Unlock()
+	if launch != nil {
+		launch.OnActivity(commandID, state)
+	}
+	if agentID != "" && state == StateIdle {
+		r.SyncConfigLater(agentID)
+	}
+}
+
+// SessionFilesExist reports whether session files exist on claudeMount for harness.
+func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directory, session string) bool {
+	if isJavaBlank(r.claudeMount) || !sessionFileSafePattern.MatchString(session) {
+		return false
+	}
+	if harness == codingagents.AgentTypeKimi {
+		sessionsDir := filepath.Join(r.claudeMount, ".kimi-code", "sessions")
+		info, err := os.Stat(sessionsDir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		found := false
+		_ = filepath.WalkDir(sessionsDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			rel, _ := filepath.Rel(sessionsDir, path)
+			if rel != "." && strings.Count(rel, string(filepath.Separator)) >= 2 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() && d.Name() == session {
+				found = true
+				return filepath.SkipAll
+			}
+			return nil
+		})
+		return found
+	}
+	mainPath, ok := r.sessionFiles.MainFile(directory, session)
+	if !ok {
+		return false
+	}
+	info, err := os.Stat(mainPath)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentStarted, error) {
+	session := agent.sessionID
+	resume := session != "" && r.SessionFilesExist(agent.harness, agent.directory, session)
+	if session != "" && !resume {
+		reason := "no copy from the host"
+		if session == agent.restoreAsked {
+			reason = "the host's restore did not complete"
+		}
+		r.logger.Info("starting new session (files missing)",
+			"agentId", agent.agentID, "sessionId", session, "claudeMount", r.claudeMount, "reason", reason)
+	} else if resume && session == agent.restoreAsked {
+		r.logger.Info("resuming session from host copy",
+			"agentId", agent.agentID, "sessionId", session)
+	}
+	agent.restoreAsked = ""
+
+	resumeID := ""
+	if resume {
+		resumeID = session
+	}
+	req := codingagents.AgentLaunchRequest{
+		Scope:           codingagents.AgentMcpScopeRepository,
+		Surface:         agent.surface,
+		Mode:            agent.mode,
+		InitialContext:  opening,
+		ResumeSessionID: resumeID,
+		AgentType:       agent.harness,
+		AgentConfigDir:  agent.configDir,
+	}
+	// Release r.mu while calling into AgentLaunchService: the seatFor closures
+	// (environment, ownedSession, harness, launched) re-acquire r.mu.
+	launch := agent.launch
+	dir := agent.directory
+	agentID := agent.agentID
+	r.mu.Unlock()
+	cmd, err := launch.Launch(req)
+	r.mu.Lock()
+	if err != nil {
+		return AgentStarted{}, err
+	}
+	agent.commandID = cmd.ID
+	r.commandAgents[cmd.ID] = agentID
+	if parsed, ok := codingagents.ParseAgentType(cmd.AgentType); ok {
+		agent.harness = parsed
+	}
+	if cur := cmd.CurrentSession(); cur != nil && cur.SessionID != "" {
+		agent.sessionID = cur.SessionID
+	}
+	r.writeMetadata(agent)
+	return AgentStarted{
+		AgentID:   agentID,
+		Path:      dir,
+		CommandID: cmd.ID,
+		Launched:  true,
+		Resumed:   resume,
+		SessionID: optStrPtr(agent.sessionID),
+	}, nil
+}
+
+func (r *AgentRuntime) seatFor(agent *runtimeAgent, entity *codingagents.EntityFacts) AgentSeat {
+	scoped := &AgentScopedCommands{
+		delegate:         r.commands,
+		workingDirectory: agent.directory,
+		environment: func() map[string]string {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return harnessEnvironment(agent, r.worktrees.WrapperName())
+		},
+		ownedSession: func() string {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return agent.sessionID
+		},
+		harness: func() string {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return string(agent.harness)
+		},
+		launched: func(commandID string, _ *commands.Command) {
+			if commandID == "" {
+				return
+			}
+			r.mu.Lock()
+			r.commandAgents[commandID] = agent.agentID
+			r.mu.Unlock()
+		},
+		typed: r.terminalTurns.Type,
+	}
+	return AgentSeat{
+		AgentID:       agent.agentID,
+		WorkID:        agent.workID,
+		EntityID:      agent.entityID,
+		WrapperBranch: agent.wrapperBranch,
+		Directory:     agent.directory,
+		Entity:        entity,
+		Commands:      scoped,
+		Credential:    agentCredential(agent.env),
+	}
+}
+
+func harnessEnvironment(agent *runtimeAgent, wrapperName string) map[string]string {
+	env := maps.Clone(agent.env)
+	if env == nil {
+		env = make(map[string]string)
+	}
+	env[AgentIDEnvVar] = agent.agentID
+	if !isJavaBlank(agent.workID) {
+		env[WorkIDEnvVar] = agent.workID
+	}
+	if agent.standing {
+		if _, ok := env[WorktreeCheckoutEnvVar]; !ok {
+			env[WorktreeCheckoutEnvVar] = agent.directory
+		}
+		if _, ok := env[WorktreeWrapperEnvVar]; !ok {
+			env[WorktreeWrapperEnvVar] = wrapperName
+		}
+	}
+	return env
+}
+
+func (r *AgentRuntime) ensureConfigDir(agent *runtimeAgent, req AgentStartRequest) string {
+	workRef := req.EntityID
+	if QualifiedWorkID(req.WorkID) {
+		workRef = req.WorkID
+	}
+	tree, ok := r.configs.Ensure(agent.agentID, agent.wrapperBranch, *req.AgentConfig, agent.env, workRef)
+	if !ok {
+		return ""
+	}
+	if r.plugins != nil {
+		r.installEnabledPlugins(agent.agentID, tree)
+	}
+	return tree
+}
+
+func (r *AgentRuntime) installEnabledPlugins(agentID, tree string) {
+	wanted := enabledPluginsInTree(tree)
+	if len(wanted) == 0 {
+		return
+	}
+	installed, err := r.plugins.InstalledIDs()
+	if err != nil {
+		r.logger.Warn("could not read installed plugins", "agentId", agentID, "err", err)
+		return
+	}
+	for _, key := range wanted {
+		if _, has := installed[key]; has {
+			continue
+		}
+		bare := strings.TrimSuffix(key, AgentMarketplaceSuffix)
+		if err := r.plugins.Install(bare); err != nil {
+			r.logger.Warn("could not install plugin", "agentId", agentID, "plugin", key, "err", err)
+		}
+	}
+}
+
+func enabledPluginsInTree(tree string) []string {
+	settingsPath := filepath.Join(tree, "settings.json")
+	info, err := os.Lstat(settingsPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return nil
+	}
+	var parsed struct {
+		EnabledPlugins map[string]bool `json:"enabledPlugins"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil
+	}
+	var out []string
+	for k, v := range parsed.EnabledPlugins {
+		if v && strings.HasSuffix(k, AgentMarketplaceSuffix) && len(k) > len(AgentMarketplaceSuffix) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (r *AgentRuntime) markStoppingLocked(commandID string, owner *KillWatchOwner) {
+	for id := range r.daemonStops {
+		if _, ok := r.store.Find(id); !ok {
+			delete(r.daemonStops, id)
+		}
+	}
+	r.daemonStops[commandID] = struct{}{}
+	r.stopped[commandID] = owner
+}
+
+func (r *AgentRuntime) runningLocked(agent *runtimeAgent) *commands.Command {
+	if agent.commandID == "" {
+		return nil
+	}
+	cmd, ok := r.store.Find(agent.commandID)
+	if !ok || !cmd.IsRunning() {
+		return nil
+	}
+	return &cmd
+}
+
+func (r *AgentRuntime) knownLocked(agentID string) (*runtimeAgent, error) {
+	agent := r.agents[agentID]
+	if agent == nil || agent.launch == nil {
+		return nil, &UnknownAgentError{AgentID: agentID}
+	}
+	return agent, nil
+}
+
+func (r *AgentRuntime) requireExists(agentID string) error {
+	if !r.worktrees.Exists(agentID) && !r.standingExists(agentID) {
+		return &UnknownAgentError{AgentID: agentID}
+	}
+	return nil
+}
+
+func (r *AgentRuntime) isBusy(agentID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.isBusyLocked(agentID)
+}
+
+func (r *AgentRuntime) isBusyLocked(agentID string) bool {
+	agent := r.agents[agentID]
+	if agent == nil {
+		return false
+	}
+	cmd := r.runningLocked(agent)
+	return cmd != nil && r.inFlight(cmd.ID)
+}
+
+func (r *AgentRuntime) readMetadata(agentID string) (agentMetadata, bool) {
+	dir, err := r.worktrees.AgentDir(agentID)
+	if err != nil {
+		return agentMetadata{}, false
+	}
+	p := filepath.Join(dir, AgentMetadataFile)
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return agentMetadata{}, false
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return agentMetadata{}, false
+	}
+	var m agentMetadata
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return agentMetadata{}, false
+	}
+	return m, true
+}
+
+func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
+	dir, err := r.worktrees.AgentDir(agent.agentID)
+	if err != nil {
+		return
+	}
+	var harness *string
+	if agent.harness != "" {
+		harness = S(string(agent.harness))
+	}
+	meta := agentMetadata{
+		AgentID:       agent.agentID,
+		WorkID:        optStrPtr(agent.workID),
+		EntityID:      optStrPtr(agent.entityID),
+		WrapperBranch: optStrPtr(agent.wrapperBranch),
+		Harness:       harness,
+		SessionID:     optStrPtr(agent.sessionID),
+		Standing:      agent.standing,
+	}
+	raw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, AgentMetadataFile+".tmp")
+	target := filepath.Join(dir, AgentMetadataFile)
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		r.logger.Warn("could not write agent metadata", "agentId", agent.agentID, "err", err)
+		return
+	}
+	_, werr := f.Write(raw)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		r.logger.Warn("could not rename agent metadata", "agentId", agent.agentID, "err", err)
+	}
+}
+
+func agentCredential(env map[string]string) string {
+	if env == nil {
+		return ""
+	}
+	tok := env[AgentCredentialEnv]
+	if isJavaBlank(tok) {
+		return ""
+	}
+	return tok
+}
+
+func optStrPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	cp := s
+	return &cp
+}
+
+// --- TerminalTurnGate ---
+
+type heldTurns struct {
+	turns    []string
+	fallback *time.Timer
+}
+
+// TerminalTurnGate holds typed turns for an interactive harness until its first
+// SessionStart hook (or timeout), then types them in order on a background goroutine.
+type TerminalTurnGate struct {
+	typist  func(commandID, text string) bool
+	timeout time.Duration
+	logger  *slog.Logger
+
+	mu      sync.Mutex
+	started map[string]struct{}
+	held    map[string]*heldTurns
+	closed  bool
+}
+
+// NewTerminalTurnGate constructs a TerminalTurnGate.
+func NewTerminalTurnGate(typist func(commandID, text string) bool, timeout time.Duration, logger *slog.Logger) *TerminalTurnGate {
+	if timeout <= 0 {
+		timeout = DefaultAgentReadyTimeout
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &TerminalTurnGate{
+		typist:  typist,
+		timeout: timeout,
+		logger:  logger,
+		started: make(map[string]struct{}),
+		held:    make(map[string]*heldTurns),
+	}
+}
+
+// Type delivers text immediately once commandID has started, otherwise holds it.
+func (g *TerminalTurnGate) Type(commandID, text string) bool {
+	g.mu.Lock()
+	if _, ok := g.started[commandID]; ok {
+		typist := g.typist
+		g.mu.Unlock()
+		return typist(commandID, text)
+	}
+	h, ok := g.held[commandID]
+	if !ok {
+		h = &heldTurns{}
+		g.held[commandID] = h
+		d := max(time.Millisecond, g.timeout)
+		h.fallback = time.AfterFunc(d, func() { g.timedOut(commandID, h) })
+	}
+	h.turns = append(h.turns, text)
+	g.mu.Unlock()
+	return true
+}
+
+// Started marks commandID ready and flushes held turns in order off the caller's goroutine.
+func (g *TerminalTurnGate) Started(commandID string) {
+	if commandID == "" {
+		return
+	}
+	g.mu.Lock()
+	_, already := g.started[commandID]
+	closed := g.closed
+	g.mu.Unlock()
+	if already || closed {
+		return
+	}
+	go g.flush(commandID)
+}
+
+// Forget drops held turns and started state for an ended command.
+func (g *TerminalTurnGate) Forget(commandID string) {
+	if commandID == "" {
+		return
+	}
+	g.mu.Lock()
+	delete(g.started, commandID)
+	h := g.held[commandID]
+	delete(g.held, commandID)
+	g.mu.Unlock()
+	if h != nil {
+		if h.fallback != nil {
+			h.fallback.Stop()
+		}
+		g.logger.Warn("command ended before harness started; dropped held turns",
+			"commandId", commandID, "count", len(h.turns))
+	}
+}
+
+// IsStarted reports whether commandID has seen SessionStart (or timed out).
+func (g *TerminalTurnGate) IsStarted(commandID string) bool {
+	g.mu.Lock()
+	_, ok := g.started[commandID]
+	g.mu.Unlock()
+	return ok
+}
+
+// Close cancels all fallback timers.
+func (g *TerminalTurnGate) Close() {
+	g.mu.Lock()
+	g.closed = true
+	for id, h := range g.held {
+		if h.fallback != nil {
+			h.fallback.Stop()
+		}
+		delete(g.held, id)
+	}
+	g.mu.Unlock()
+}
+
+func (g *TerminalTurnGate) timedOut(commandID string, expected *heldTurns) {
+	g.mu.Lock()
+	if g.closed || g.held[commandID] != expected {
+		g.mu.Unlock()
+		return
+	}
+	count := len(expected.turns)
+	g.mu.Unlock()
+	g.logger.Warn("no SessionStart received within timeout; typing held turns anyway",
+		"commandId", commandID, "timeout", g.timeout, "count", count)
+	g.flush(commandID)
+}
+
+func (g *TerminalTurnGate) flush(commandID string) {
+	g.mu.Lock()
+	g.started[commandID] = struct{}{}
+	h := g.held[commandID]
+	delete(g.held, commandID)
+	typist := g.typist
+	g.mu.Unlock()
+	if h == nil {
+		return
+	}
+	if h.fallback != nil {
+		h.fallback.Stop()
+	}
+	for _, text := range h.turns {
+		if !typist(commandID, text) {
+			g.logger.Warn("command stopped before held turn could be typed", "commandId", commandID)
+			return
+		}
+	}
+}
+
+// --- AgentScopedCommands ---
+
+// AgentScopedCommands wraps a shared codingagents.AgentCommands to scope a launch
+// to one agent's working directory, scrubbed env overlay, egress proxy userinfo,
+// and remembered session id.
+type AgentScopedCommands struct {
+	delegate         codingagents.AgentCommands
+	workingDirectory string
+	environment      func() map[string]string
+	ownedSession     func() string
+	harness          func() string
+	launched         func(commandID string, cmd *commands.Command)
+	typed            func(commandID, text string) bool
+}
+
+var _ codingagents.AgentCommands = (*AgentScopedCommands)(nil)
+
+func (a *AgentScopedCommands) inWorkingDirectory(script string) string {
+	return "cd -- '" + strings.ReplaceAll(a.workingDirectory, "'", `'\''`) + "' || exit 1\n" + script
+}
+
+func (a *AgentScopedCommands) environmentFor(launch map[string]string) map[string]string {
+	merged := make(map[string]string)
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok && IsSecretEnv(k) {
+			merged[k] = ""
+		}
+	}
+	for _, name := range GitSecrets {
+		merged[name] = ""
+	}
+	if a.environment != nil {
+		maps.Copy(merged, a.environment())
+	}
+	maps.Copy(merged, launch)
+	proxy := merged["QITS_EGRESS_PROXY"]
+	if isJavaBlank(proxy) {
+		proxy = os.Getenv("QITS_EGRESS_PROXY")
+	}
+	token := merged["QITS_TOKEN"]
+	if !isJavaBlank(proxy) && !isJavaBlank(token) {
+		url := "http://agent:" + encodeRFC3986(strings.TrimSpace(token)) + "@" + strings.TrimSpace(proxy)
+		merged["HTTPS_PROXY"] = url
+		merged["https_proxy"] = url
+		merged["HTTP_PROXY"] = url
+		merged["http_proxy"] = url
+	}
+	return merged
+}
+
+func encodeRFC3986(value string) string {
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+func (a *AgentScopedCommands) LaunchAgent(
+	name, script string,
+	interactive bool,
+	environment map[string]string,
+	commandID string,
+	agentSession *commands.AgentSessionRef,
+	onExit commands.CommandExitListener,
+	agent commands.AgentLaunchMetadata,
+) (commands.Command, error) {
+	if commandID != "" && a.launched != nil {
+		a.launched(commandID, nil)
+	}
+	cmd, err := a.delegate.LaunchAgent(
+		name, a.inWorkingDirectory(script), interactive, a.environmentFor(environment),
+		commandID, agentSession, onExit, agent,
+	)
+	if err == nil && a.launched != nil {
+		a.launched(cmd.ID, &cmd)
+	}
+	return cmd, err
+}
+
+func (a *AgentScopedCommands) LaunchChat(
+	name, script string,
+	environment map[string]string,
+	commandID string,
+	agentSession *commands.AgentSessionRef,
+	onExit commands.CommandExitListener,
+	protocolFactory commands.ChatProtocolFactory,
+	agent commands.AgentLaunchMetadata,
+) (commands.Command, error) {
+	if commandID != "" && a.launched != nil {
+		a.launched(commandID, nil)
+	}
+	cmd, err := a.delegate.LaunchChat(
+		name, a.inWorkingDirectory(script), a.environmentFor(environment),
+		commandID, agentSession, onExit, protocolFactory, agent,
+	)
+	if err == nil && a.launched != nil {
+		a.launched(cmd.ID, &cmd)
+	}
+	return cmd, err
+}
+
+func (a *AgentScopedCommands) ChatSend(commandID, text string) bool {
+	return a.delegate.ChatSend(commandID, text)
+}
+
+func (a *AgentScopedCommands) ChatRename(commandID, name string) bool {
+	return a.delegate.ChatRename(commandID, name)
+}
+
+func (a *AgentScopedCommands) SendKeystrokes(commandID, text string) bool {
+	return a.typed(commandID, text)
+}
+
+func (a *AgentScopedCommands) HasDraft(commandID string) bool {
+	return a.delegate.HasDraft(commandID)
+}
+
+func (a *AgentScopedCommands) SendKeystrokesUnlessDraft(commandID, text string) commands.GuardedInput {
+	return a.delegate.SendKeystrokesUnlessDraft(commandID, text)
+}
+
+func (a *AgentScopedCommands) ReportAgentSession(commandID, sessionID, transcriptPath string) error {
+	return a.delegate.ReportAgentSession(commandID, sessionID, transcriptPath)
+}
+
+func (a *AgentScopedCommands) OwnsSession(sessionID string) bool {
+	if a.delegate.OwnsSession(sessionID) {
+		return true
+	}
+	return sessionID != "" && a.ownedSession != nil && sessionID == a.ownedSession()
+}
+
+func (a *AgentScopedCommands) AgentTypeForSession(sessionID string) (string, bool) {
+	if t, ok := a.delegate.AgentTypeForSession(sessionID); ok {
+		return t, true
+	}
+	if sessionID != "" && a.ownedSession != nil && sessionID == a.ownedSession() && a.harness != nil {
+		if h := a.harness(); h != "" {
+			return h, true
+		}
+	}
+	return "", false
+}
+
+// --- DaemonWorkspaceContext ---
+
+// DaemonWorkspaceContext supplies repo/workspace/branch/commit context to commands and agents.
+type DaemonWorkspaceContext struct {
+	repoID      string
+	workspaceID string
+	branchFn    func() string
+	commitFn    func() string
+}
+
+var _ commands.CheckoutContext = (*DaemonWorkspaceContext)(nil)
+
+// NewDaemonWorkspaceContext creates a DaemonWorkspaceContext.
+func NewDaemonWorkspaceContext(repoID, workspaceID string, branchFn, commitFn func() string) *DaemonWorkspaceContext {
+	if branchFn == nil {
+		branchFn = func() string { return "" }
+	}
+	if commitFn == nil {
+		commitFn = func() string { return "" }
+	}
+	return &DaemonWorkspaceContext{
+		repoID:      repoID,
+		workspaceID: workspaceID,
+		branchFn:    branchFn,
+		commitFn:    commitFn,
+	}
+}
+
+func (c *DaemonWorkspaceContext) RepoID() string      { return c.repoID }
+func (c *DaemonWorkspaceContext) WorkspaceID() string { return c.workspaceID }
+func (c *DaemonWorkspaceContext) Branch() string      { return c.branchFn() }
+func (c *DaemonWorkspaceContext) CommitHash() string  { return c.commitFn() }
+
+// --- DaemonAgentDefaults ---
+
+// DaemonAgentDefaults implements codingagents.AgentDefaults backed by ConfigHolder.
+type DaemonAgentDefaults struct {
+	configFn         func() DaemonQitsConfig
+	daemonDefault    codingagents.AgentType
+	activityTracking bool
+	refinementModel  string
+	surfaces         *codingagents.AgentSurfaceConfigurations
+	ambientFacts     map[string]string
+	entityID         string
+	entityBlocked    bool
+	entityTitle      string
+	entityStatus     string
+	platformDomain   string
+	workLinkProjects *codingagents.WorkLinkProjects
+}
+
+var _ codingagents.AgentDefaults = (*DaemonAgentDefaults)(nil)
+
+// AmbientFactsOf builds the prompt-template ambient facts map matching Java's DaemonAgentDefaults.
+func AmbientFactsOf(projectID, repoName, repoID, workspaceID, branch string) map[string]string {
+	facts := make(map[string]string)
+	putFact(facts, "project", projectID)
+	if isJavaBlank(repoName) {
+		putFact(facts, "repository", repoID)
+	} else {
+		putFact(facts, "repository", repoName)
+	}
+	putFact(facts, "workspace", workspaceID)
+	putFact(facts, "epic", slugAfter(branch, "epic/"))
+	putFact(facts, "ticket", slugAfter(branch, "ticket/"))
+	return facts
+}
+
+func slugAfter(branch, prefix string) string {
+	if isJavaBlank(branch) || !strings.HasPrefix(branch, prefix) || len(branch) == len(prefix) {
+		return ""
+	}
+	return branch[len(prefix):]
+}
+
+func putFact(facts map[string]string, key, value string) {
+	if !isJavaBlank(value) {
+		facts[key] = strings.TrimSpace(value)
+	}
+}
+
+func (d *DaemonAgentDefaults) declared() *AgentSection {
+	if d.configFn == nil {
+		return nil
+	}
+	return d.configFn().Agent
+}
+
+func (d *DaemonAgentDefaults) DefaultAgentType() codingagents.AgentType {
+	if sec := d.declared(); sec != nil && sec.DefaultType != nil {
+		if parsed, ok := codingagents.ParseAgentType(*sec.DefaultType); ok {
+			return parsed
+		}
+	}
+	if d.daemonDefault == "" {
+		return codingagents.AgentTypeClaude
+	}
+	return d.daemonDefault
+}
+
+func (d *DaemonAgentDefaults) ActivityTrackingEnabled() bool {
+	if sec := d.declared(); sec != nil && sec.ActivityTracking != nil {
+		return *sec.ActivityTracking
+	}
+	return d.activityTracking
+}
+
+func (d *DaemonAgentDefaults) RefinementModel() string {
+	if sec := d.declared(); sec != nil && sec.RefinementModel != nil && !isJavaBlank(*sec.RefinementModel) {
+		return *sec.RefinementModel
+	}
+	return d.refinementModel
+}
+
+func (d *DaemonAgentDefaults) Resolve(requested codingagents.AgentType) codingagents.AgentType {
+	if requested != "" {
+		return requested
+	}
+	return d.DefaultAgentType()
+}
+
+func (d *DaemonAgentDefaults) SurfaceConfigurations() *codingagents.AgentSurfaceConfigurations {
+	if d.surfaces == nil {
+		return codingagents.ShippedSurfaceConfigurations()
+	}
+	return d.surfaces
+}
+
+func (d *DaemonAgentDefaults) AmbientFacts() map[string]string {
+	return maps.Clone(d.ambientFacts)
+}
+
+func (d *DaemonAgentDefaults) EntityID() string      { return d.entityID }
+func (d *DaemonAgentDefaults) EntityBlocked() bool   { return d.entityBlocked }
+func (d *DaemonAgentDefaults) EntityTitle() string   { return d.entityTitle }
+func (d *DaemonAgentDefaults) EntityStatus() string  { return d.entityStatus }
+func (d *DaemonAgentDefaults) PlatformDomain() string { return d.platformDomain }
+func (d *DaemonAgentDefaults) WorkLinksEnabled() bool {
+	return !isJavaBlank(d.platformDomain)
+}
+
+func (d *DaemonAgentDefaults) WorkLinkProjects() []string {
+	seen := make(map[string]struct{})
+	for _, s := range codingagents.DefaultWorkLinkProjects(d.entityID) {
+		seen[s] = struct{}{}
+	}
+	if d.workLinkProjects != nil {
+		for _, s := range d.workLinkProjects.Slugs() {
+			seen[s] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for s := range seen {
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- WorkspaceMCPServers -> codingagents.AgentMcpServers adapter ---
+
+type agentMCPServersAdapter struct {
+	inner *WorkspaceMCPServers
+}
+
+var _ codingagents.AgentMcpServers = agentMCPServersAdapter{}
+
+func (a agentMCPServersAdapter) ServersFor(scope codingagents.AgentMcpScope) []codingagents.ScopedMcp {
+	raw := a.inner.ServersFor(MCPScope(scope))
+	out := make([]codingagents.ScopedMcp, 0, len(raw))
+	for _, s := range raw {
+		out = append(out, codingagents.ScopedMcp{
+			Key:          s.Key,
+			URL:          s.URL,
+			AllowedTools: slices.Clone(s.Tools),
+			Headers:      maps.Clone(s.Headers),
+		})
+	}
+	return out
+}
+
+func (a agentMCPServersAdapter) ServerFor(key string, scope codingagents.AgentMcpScope) (codingagents.ScopedMcp, bool) {
+	for _, s := range a.ServersFor(scope) {
+		if s.Key == key {
+			return s, true
+		}
+	}
+	return codingagents.ScopedMcp{}, false
+}
+
+func (a agentMCPServersAdapter) LocalServers() []codingagents.LocalMcp {
+	raw := a.inner.LocalServers()
+	out := make([]codingagents.LocalMcp, 0, len(raw))
+	for _, l := range raw {
+		out = append(out, codingagents.LocalMcp{
+			Key:          l.Key,
+			Command:      l.Command,
+			AllowedTools: slices.Clone(l.Tools),
+		})
+	}
+	return out
+}
+
+func (a agentMCPServersAdapter) PlatformHeaders() map[string]string {
+	return a.inner.PlatformHeaders()
+}
+
+// --- PluginCache adapter ---
+
+type pluginServiceCache struct {
+	svc *codingagents.AgentPluginService
+}
+
+func (c pluginServiceCache) InstalledIDs() (map[string]struct{}, error) {
+	list, err := c.svc.ListInstalled()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]struct{}, len(list))
+	for _, p := range list {
+		out[p.PluginID] = struct{}{}
+	}
+	return out, nil
+}
+
+func (c pluginServiceCache) Install(pluginID string) error {
+	_, err := c.svc.Install(pluginID)
+	return err
+}
+
+// --- AgentConfigurationFile materialization ---
+
+// MaterializeAgentConfigFile writes document to targetPath when both are supplied,
+// returns ("", nil) when neither is supplied, and errors when only one is supplied.
+func MaterializeAgentConfigFile(document, targetPath string) (string, error) {
+	doc := strings.TrimSpace(document)
+	target := strings.TrimSpace(targetPath)
+	if doc == "" && target == "" {
+		return "", nil
+	}
+	if doc == "" {
+		return "", fmt.Errorf(
+			"%s names %s but %s is empty. The two are one arrangement: send both or neither.",
+			EnvAgentConfigurationPath, target, EnvAgentConfiguration)
+	}
+	if target == "" {
+		return "", fmt.Errorf(
+			"%s carries a document but %s says nowhere to put it. Send both or neither.",
+			EnvAgentConfiguration, EnvAgentConfigurationPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return "", fmt.Errorf("could not write the agent configuration document to %s: %w", target, err)
+	}
+	if err := os.WriteFile(target, []byte(doc), 0o644); err != nil {
+		return "", fmt.Errorf("could not write the agent configuration document to %s: %w", target, err)
+	}
+	return target, nil
+}
+
+// --- RunCommand executor ---
+
+// ExecuteRunCommand executes a control-socket RunCommand frame, streaming STDOUT/STDERR
+// CommandChunks and always terminating with a CommandExit frame.
+func ExecuteRunCommand(req RunCommand, emit func(Message)) {
+	corrID := req.CorrelationID
+	if len(req.Argv) == 0 {
+		emit(CommandChunk{CorrelationID: corrID, Stream: StreamStderr, Text: S("empty argv")})
+		emit(CommandExit{CorrelationID: corrID, ExitCode: 127})
+		return
+	}
+	cmd := exec.Command(req.Argv[0], req.Argv[1:]...)
+	if cwd := V(req.Cwd); !isJavaBlank(cwd) {
+		cmd.Dir = cwd
+	}
+	if len(req.Env) > 0 {
+		env := envSliceToMap(os.Environ())
+		for _, e := range req.Env {
+			if e.Name != "" && e.Value != nil {
+				env[e.Name] = *e.Value
+			}
+		}
+		cmd.Env = envMapToSlice(env)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		emit(CommandChunk{CorrelationID: corrID, Stream: StreamStderr, Text: S(err.Error())})
+		emit(CommandExit{CorrelationID: corrID, ExitCode: 127})
+		return
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		emit(CommandChunk{CorrelationID: corrID, Stream: StreamStderr, Text: S(err.Error())})
+		emit(CommandExit{CorrelationID: corrID, ExitCode: 127})
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		emit(CommandChunk{CorrelationID: corrID, Stream: StreamStderr, Text: S(err.Error())})
+		emit(CommandExit{CorrelationID: corrID, ExitCode: 127})
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pumpStream(stderr, corrID, StreamStderr, emit)
+	}()
+	pumpStream(stdout, corrID, StreamStdout, emit)
+	err = cmd.Wait()
+	wg.Wait()
+
+	exitCode := 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				exitCode = 128 + int(ws.Signal())
+			} else {
+				exitCode = exitErr.ExitCode()
+			}
+		} else {
+			exitCode = 127
+		}
+	}
+	emit(CommandExit{CorrelationID: corrID, ExitCode: exitCode})
+}
+
+func pumpStream(r io.ReadCloser, corrID *string, stream string, emit func(Message)) {
+	defer func() { _ = r.Close() }()
+	buf := make([]byte, runCommandBufSize)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			emit(CommandChunk{CorrelationID: corrID, Stream: stream, Text: S(string(buf[:n]))})
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// noActions is the empty ActionResolver (actions were removed in qits-1152).
+type noActions struct{}
+
+func (noActions) Resolve(string) (commands.ResolvedAction, bool) { return commands.ResolvedAction{}, false }
+func (noActions) Actions() []commands.ResolvedAction             { return nil }
