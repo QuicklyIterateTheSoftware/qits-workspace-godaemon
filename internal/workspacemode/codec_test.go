@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const goserviceTestdataDir = "../../../qits-workspaces-goservice/internal/daemonproto/testdata"
+const goserviceTestdataDir = "testdata"
 
 func loadFixtures(t *testing.T, dir, ext string) map[string][]byte {
 	t.Helper()

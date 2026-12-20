@@ -1,0 +1,1 @@
+{"type":"agentActivity","commandId":"cmd-1","sessionId":"sess-1","state":"ENDED","hookEvent":"OomKilled","source":"daemon","transcriptPath":"/claude-home/projects/x/sess-1.jsonl","at":1765100000123,"exitCode":137,"message":"killed by the OOM killer","awaitingInput":false,"agentId":"0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b","backgroundWork":true}

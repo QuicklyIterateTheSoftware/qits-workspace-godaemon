@@ -1,0 +1,1 @@
+{"type":"clientLog","level":"INFO","message":"line1\nline2\t\"quoted\" \\ back/slash <tag> & 'apos' ü € 😀 \u0000 \u0001 \b \f \r \u001F       ﻿"}

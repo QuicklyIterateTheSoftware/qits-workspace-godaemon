@@ -371,7 +371,7 @@ func TestUnknownLazinessStrategyReturns500(t *testing.T) {
 }
 
 func TestGoldenMasterFileListingAndContentJSON(t *testing.T) {
-	const base = "/home/wohlben/code/qits-qits/components/qits-workspaces/qits-workspace-daemon/golden-masters/a-workspace-daemon-with-an-agent-whose-worktree-holds-files"
+	const base = "../../golden-masters/a-workspace-daemon-with-an-agent-whose-worktree-holds-files"
 	wantListing, err := os.ReadFile(filepath.Join(base, "listFiles.json"))
 	if err != nil {
 		t.Skipf("golden master unavailable: %v", err)

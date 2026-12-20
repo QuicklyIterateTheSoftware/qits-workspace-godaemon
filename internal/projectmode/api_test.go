@@ -19,7 +19,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
-const goldenMastersDir = "/home/wohlben/code/qits-qits/components/qits-projects/qits-projects-daemon/golden-masters"
+const goldenMastersDir = "../../golden-masters"
 
 func readGolden(t *testing.T, rel string) map[string]any {
 	t.Helper()

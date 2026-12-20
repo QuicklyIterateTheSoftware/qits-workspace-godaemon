@@ -222,7 +222,7 @@ func TestDetectionServiceCacheAndInvalidateAndEscapingPeek(t *testing.T) {
 }
 
 func TestGoldenMasterDetectJSON(t *testing.T) {
-	const goldenPath = "/home/wohlben/code/qits-qits/components/qits-workspaces/qits-workspace-daemon/golden-masters/a-workspace-daemon-with-an-agent-whose-worktree-holds-files/detect.json"
+	const goldenPath = "../../golden-masters/a-workspace-daemon-with-an-agent-whose-worktree-holds-files/detect.json"
 	want, err := os.ReadFile(goldenPath)
 	if err != nil {
 		t.Skipf("golden master unavailable: %v", err)

@@ -86,7 +86,7 @@ func TestComponentMapEmptyAndCaching(t *testing.T) {
 }
 
 func TestGoldenMasterComponentMapJSON(t *testing.T) {
-	const goldenPath = "/home/wohlben/code/qits-qits/components/qits-workspaces/qits-workspace-daemon/golden-masters/a-workspace-daemon-with-an-agent-whose-worktree-holds-an-angular-component/componentMap.json"
+	const goldenPath = "../../golden-masters/a-workspace-daemon-with-an-agent-whose-worktree-holds-an-angular-component/componentMap.json"
 	want, err := os.ReadFile(goldenPath)
 	if err != nil {
 		t.Skipf("golden master unavailable: %v", err)

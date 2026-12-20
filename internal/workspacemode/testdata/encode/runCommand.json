@@ -1,0 +1,1 @@
+{"type":"runCommand","correlationId":"c-1","argv":["git","status","--porcelain"],"cwd":"/workspace","env":{"ZED":"1","ALPHA":"line1\nline2\t\"quoted\" \\ back/slash <tag> & 'apos' ü € 😀 \u0000 \u0001 \b \f \r \u001F       ﻿","MID":""}}
