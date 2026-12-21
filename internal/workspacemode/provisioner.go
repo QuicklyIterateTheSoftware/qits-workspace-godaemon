@@ -248,6 +248,41 @@ func AlignExistingCheckoutOrigin(workspaceDir, gitBase string, env ProvisionEnv,
 }
 
 func materializeSubmodules(gitBase string, env ProvisionEnv, rel string, depth int, emit func(Message)) {
+	materializeSubmodulesWhere(gitBase, env, rel, depth, func(Submodule) bool { return true }, emit)
+}
+
+// MaterializeMissingSubmodules initialises each submodule declared in rel's .gitmodules
+// that has no checkout yet, and its nested submodules. It leaves initialised ones alone.
+// It returns how many it initialised and how many it could not.
+func MaterializeMissingSubmodules(gitBase string, env ProvisionEnv, rel string, emit func(Message)) (initialised, failed int) {
+	checkedOut := func(path string) bool {
+		_, err := os.Lstat(filepath.Join(rel, path, ".git"))
+		return err == nil
+	}
+	var missing []string
+	materializeSubmodulesWhere(gitBase, env, rel, 0, func(sub Submodule) bool {
+		if checkedOut(sub.Path) {
+			return false
+		}
+		missing = append(missing, sub.Path)
+		return true
+	}, func(m Message) {
+		if l, ok := m.(DaemonLog); ok && V(l.Level) == "WARN" {
+			failed++
+		}
+		emit(m)
+	})
+	for _, path := range missing {
+		if checkedOut(path) {
+			initialised++
+		}
+	}
+	return initialised, failed
+}
+
+// materializeSubmodulesWhere updates the declared submodules that pick selects at the
+// top level, then every submodule nested below them.
+func materializeSubmodulesWhere(gitBase string, env ProvisionEnv, rel string, depth int, pick func(Submodule) bool, emit func(Message)) {
 	if depth >= MaxSubmoduleDepth {
 		return
 	}
@@ -258,6 +293,9 @@ func materializeSubmodules(gitBase string, env ProvisionEnv, rel string, depth i
 	}
 	var present []Submodule
 	for _, sub := range ParseSubmodules(listed.stdout) {
+		if !pick(sub) {
+			continue
+		}
 		if captureGit([]string{"git", "-C", rel, "ls-files", "--error-unmatch", "--", sub.Path}).exit != 0 {
 			continue
 		}

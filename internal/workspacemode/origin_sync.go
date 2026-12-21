@@ -108,6 +108,7 @@ type OriginSync struct {
 	now              func() time.Time
 	gitTimeout       time.Duration
 	logger           *slog.Logger
+	provisionEnv     ProvisionEnv
 
 	standingMu    sync.RWMutex
 	standingAgent func() string
@@ -143,6 +144,8 @@ type OriginSyncConfig struct {
 	GitTimeout       time.Duration
 	Now              func() time.Time
 	Logger           *slog.Logger
+	// ProvisionEnv lets a sync initialise submodules that origin adds after provisioning.
+	ProvisionEnv ProvisionEnv
 }
 
 // NewOriginSync constructs an OriginSync instance.
@@ -185,6 +188,7 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 		gitTimeout:       gitTimeout,
 		now:              now,
 		logger:           logger,
+		provisionEnv:     cfg.ProvisionEnv,
 		fetchWake:        make(chan struct{}, 1),
 		pushWake:         make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
@@ -819,6 +823,40 @@ func (s *OriginSync) fastForwardIfCleanDefaultBranch(target syncTarget) {
 	if merged := Git(target.dir, "merge", "--ff-only", "--quiet", "origin/"+defaultBranch); !merged.OK() {
 		s.logger.Debug("could not fast-forward default branch",
 			"target", target.where, "branch", defaultBranch, "err", merged.Message())
+		return
+	}
+	s.initNewSubmodules(target)
+}
+
+// initNewSubmodules initialises submodules that origin added after provisioning (qits-4346).
+// It uses the provisioner's own steps and never touches an initialised submodule.
+// It runs on every tick: with nothing missing it costs one git config read.
+// A failure is a warning; the next tick tries again.
+func (s *OriginSync) initNewSubmodules(target syncTarget) {
+	gitBase := TrimTrailingSlash(strings.TrimSpace(s.provisionEnv.GitBaseURL))
+	if gitBase == "" {
+		return
+	}
+	dir, err := filepath.Abs(target.dir)
+	if err != nil {
+		return
+	}
+	var problems []string
+	initialised, failed := MaterializeMissingSubmodules(gitBase, s.provisionEnv, dir, func(m Message) {
+		if l, ok := m.(DaemonLog); ok && V(l.Level) == "WARN" {
+			problems = append(problems, V(l.Message))
+		}
+	})
+	subject := "submodules:" + target.where
+	if failed > 0 {
+		s.warn(subject, strings.Join(problems, "; "),
+			fmt.Sprintf("Could not initialise new submodules in %s: %s", target.where, strings.Join(problems, "; ")))
+	} else {
+		s.cleared(subject)
+	}
+	if initialised > 0 {
+		s.worktrees.Refresh()
+		s.worktrees.InstallGuards()
 	}
 }
 

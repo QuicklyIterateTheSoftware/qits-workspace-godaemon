@@ -384,6 +384,7 @@ func (r *Runtime) startWorkspace() {
 		BackoffInitial: time.Duration(r.cfg.AutoPushBackoffInitialMS) * time.Millisecond,
 		BackoffMax:     time.Duration(r.cfg.AutoPushBackoffMaxMS) * time.Millisecond,
 		Logger:         r.logger,
+		ProvisionEnv:   r.cfg.ProvisionEnv(),
 	})
 	sync.SetStandingAgent(func() string {
 		r.mu.RLock()
