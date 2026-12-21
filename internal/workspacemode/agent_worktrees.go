@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // OriginTagsRefspec keeps origin tags under refs/origin-tags/* so local tags
@@ -97,8 +98,8 @@ type AgentWorktrees struct {
 	wrapperName string
 	logger      *slog.Logger
 
-	mu           sync.Mutex
-	repositories []Repo
+	mu   sync.Mutex
+	list *repositoryList
 }
 
 // NewAgentWorktrees constructs an AgentWorktrees manager rooted at base and agentsRoot.
@@ -108,6 +109,13 @@ func NewAgentWorktrees(base, agentsRoot, wrapperName string) *AgentWorktrees {
 		agentsRoot:  agentsRoot,
 		wrapperName: wrapperName,
 		logger:      slog.Default(),
+		list: &repositoryList{
+			base:        base,
+			agentsRoot:  agentsRoot,
+			wrapperName: wrapperName,
+			now:         time.Now,
+			logger:      slog.Default(),
+		},
 	}
 }
 
@@ -117,6 +125,7 @@ func (w *AgentWorktrees) SetLogger(logger *slog.Logger) {
 		w.mu.Lock()
 		w.logger = logger
 		w.mu.Unlock()
+		w.list.setLogger(logger)
 	}
 }
 
@@ -204,75 +213,15 @@ func (w *AgentWorktrees) AgentIDs() []string {
 	return out
 }
 
-// Repositories returns the cached list of base-clone repositories (wrapper first).
+// Repositories returns the base clone's repositories, wrapper first. The list follows the
+// submodules that are initialised on disk, whoever initialised them.
 func (w *AgentWorktrees) Repositories() []Repo {
-	w.mu.Lock()
-	if w.repositories != nil {
-		out := make([]Repo, len(w.repositories))
-		copy(out, w.repositories)
-		w.mu.Unlock()
-		return out
-	}
-	w.mu.Unlock()
-
-	repos := w.readRepositories()
-
-	w.mu.Lock()
-	w.repositories = repos
-	out := make([]Repo, len(repos))
-	copy(out, repos)
-	w.mu.Unlock()
-	return out
+	return w.list.get()
 }
 
-// Refresh clears the cached repository list.
+// Refresh drops the repository list and the origins recorded in it.
 func (w *AgentWorktrees) Refresh() {
-	w.mu.Lock()
-	w.repositories = nil
-	w.mu.Unlock()
-}
-
-func (w *AgentWorktrees) readRepositories() []Repo {
-	out := []Repo{{
-		Path:          "",
-		Name:          w.wrapperName,
-		DefaultBranch: DefaultBranchOf(w.base),
-		OriginURL:     repoOriginURL(w.base),
-	}}
-	status := Git(w.base, "submodule", "status", "--recursive")
-	var paths []string
-	for _, raw := range strings.Split(status.Stdout, "\n") {
-		if isJavaBlank(raw) || raw[0] == '-' {
-			continue
-		}
-		parts := strings.Split(strings.TrimSpace(raw[1:]), " ")
-		if len(parts) >= 2 && IsConfinedSubmodulePath(parts[1]) {
-			paths = append(paths, parts[1])
-		}
-	}
-	sort.Slice(paths, func(i, j int) bool {
-		di := strings.Count(paths[i], "/")
-		dj := strings.Count(paths[j], "/")
-		if di != dj {
-			return di < dj
-		}
-		return paths[i] < paths[j]
-	})
-	for _, p := range paths {
-		dir := filepath.Join(w.base, p)
-		url := repoOriginURL(dir)
-		name := p
-		if url != "" {
-			name = Basename(url)
-		}
-		out = append(out, Repo{
-			Path:          p,
-			Name:          name,
-			DefaultBranch: DefaultBranchOf(dir),
-			OriginURL:     url,
-		})
-	}
-	return out
+	w.list.refresh()
 }
 
 func repoOriginURL(repo string) string {
@@ -306,11 +255,10 @@ func DefaultBranchOf(repo string) string {
 	return "main"
 }
 
-// InstallGuards installs the commit guard hook in the base clone and every submodule.
+// InstallGuards installs the commit guard hook in the base clone and every submodule, and
+// in each submodule that shows up later.
 func (w *AgentWorktrees) InstallGuards() {
-	for _, repo := range w.Repositories() {
-		InstallCommitGuard(w.DirOf(repo), repo.DefaultBranch, w.agentsRoot, w.wrapperName)
-	}
+	w.list.installGuards()
 }
 
 // DirOf returns the base clone directory for repo.
@@ -332,7 +280,7 @@ func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
 	if err := w.requireBranch(wrapperBranch); err != nil {
 		return "", err
 	}
-	repos := w.repositoriesLocked()
+	repos := w.Repositories()
 	wrapper := repos[0]
 	if wrapperBranch == wrapper.DefaultBranch {
 		return "", newAgentWorktreeError(http.StatusBadRequest,
@@ -358,15 +306,6 @@ func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
 		w.addSubmodule(dir, repo)
 	}
 	return dir, nil
-}
-
-func (w *AgentWorktrees) repositoriesLocked() []Repo {
-	if w.repositories == nil {
-		w.repositories = w.readRepositories()
-	}
-	out := make([]Repo, len(w.repositories))
-	copy(out, w.repositories)
-	return out
 }
 
 func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
@@ -593,7 +532,7 @@ func (w *AgentWorktrees) Remove(agentID string) error {
 		return err
 	}
 	dir := filepath.Join(agentDir, w.wrapperName)
-	repos := w.repositoriesLocked()
+	repos := w.Repositories()
 	sort.Slice(repos, func(i, j int) bool {
 		di := 0
 		if repos[i].Path != "" {

@@ -855,7 +855,6 @@ func (s *OriginSync) initNewSubmodules(target syncTarget) {
 		s.cleared(subject)
 	}
 	if initialised > 0 {
-		s.worktrees.Refresh()
 		s.worktrees.InstallGuards()
 	}
 }
