@@ -730,14 +730,14 @@ type projectListActionsResponse struct {
 }
 
 type projectAgentSessionNodeJSON struct {
-	SessionID           string                        `json:"sessionId"`
-	FirstRecordedAt     string                        `json:"firstRecordedAt,omitempty"`
-	ForkedFromSessionID string                        `json:"forkedFromSessionId,omitempty"`
-	MessageCount        *int                          `json:"messageCount,omitempty"`
-	NewestCommandID     string                        `json:"newestCommandId,omitempty"`
-	SessionKey          string                        `json:"sessionKey,omitempty"`
+	SessionID           string                          `json:"sessionId"`
+	FirstRecordedAt     string                          `json:"firstRecordedAt,omitempty"`
+	ForkedFromSessionID string                          `json:"forkedFromSessionId,omitempty"`
+	MessageCount        *int                            `json:"messageCount,omitempty"`
+	NewestCommandID     string                          `json:"newestCommandId,omitempty"`
+	SessionKey          string                          `json:"sessionKey,omitempty"`
 	Subagents           []codingagents.AgentSubagentDTO `json:"subagents"`
-	Children            []projectAgentSessionNodeJSON `json:"children"`
+	Children            []projectAgentSessionNodeJSON   `json:"children"`
 }
 
 type projectListAgentSessionsResponse struct {
@@ -764,8 +764,9 @@ type turnJSON struct {
 	CommandID     string  `json:"commandId"`
 	KeptCommandID *string `json:"keptCommandId"`
 	TakenAt       *string `json:"takenAt"`
-	Queued        bool    `json:"queued"`
-	LastPromptAt  *string `json:"lastPromptAt"`
+	// Queued covers both the daemon's inbox queue and Claude Code's own input queue.
+	Queued       bool    `json:"queued"`
+	LastPromptAt *string `json:"lastPromptAt"`
 }
 
 type submitJSON struct {

@@ -54,8 +54,9 @@ type FrontDeskTurn struct {
 	CommandID     string
 	KeptCommandID *string
 	TakenAt       *string
-	Queued        bool
-	LastPromptAt  *string
+	// Queued: the turn still waits, in the daemon's inbox queue or in Claude Code's own input queue.
+	Queued       bool
+	LastPromptAt *string
 }
 
 // FrontDeskSubmit reports the outcome of writing one lone Enter into the kept session.
@@ -83,11 +84,11 @@ type Scheduler interface {
 
 // workerScheduler implements Scheduler using a single goroutine processing tasks in order.
 type workerScheduler struct {
-	mu      sync.Mutex
-	closed  bool
-	queue   chan func()
-	timers  map[*time.Timer]struct{}
-	doneCh  chan struct{}
+	mu     sync.Mutex
+	closed bool
+	queue  chan func()
+	timers map[*time.Timer]struct{}
+	doneCh chan struct{}
 }
 
 // NewWorkerScheduler creates a single-goroutine Scheduler matching SessionKeeper.Scheduler.worker.
@@ -370,7 +371,9 @@ func (in *FrontDeskInbox) FlushOne() {
 }
 
 // Turn reports whether a turn carrying marker reached commandID's transcript (or the kept
-// command's when commandID is blank) and whether one still waits untyped in the queue.
+// command's when commandID is blank) and whether one still waits: untyped in the daemon's
+// inbox queue, or in Claude Code's own input queue (queue-operation lines in the transcript).
+// A prompt that was taken is never reported waiting.
 func (in *FrontDeskInbox) Turn(marker, commandID string) (FrontDeskTurn, bool) {
 	kept, hasKept := in.target()
 	target := strings.TrimSpace(commandID)
@@ -392,6 +395,9 @@ func (in *FrontDeskInbox) Turn(marker, commandID string) (FrontDeskTurn, bool) {
 
 	lines := in.transcriptOf(target)
 	takenAt := PromptAt(lines, marker)
+	if takenAt == nil && !queued {
+		queued = HarnessQueued(lines, marker)
+	}
 	var keptPtr *string
 	var lastPromptAt *string
 	if hasKept {
@@ -407,7 +413,7 @@ func (in *FrontDeskInbox) Turn(marker, commandID string) (FrontDeskTurn, bool) {
 		CommandID:     target,
 		KeptCommandID: keptPtr,
 		TakenAt:       takenAt,
-		Queued:        queued,
+		Queued:        queued && takenAt == nil,
 		LastPromptAt:  lastPromptAt,
 	}, true
 }
@@ -576,15 +582,15 @@ func AnswerOf(commandID string, state *string, lines []string) FrontDeskAnswer {
 }
 
 // PromptAt returns the timestamp of the first real user prompt whose text contains marker.
+// A prompt Claude Code absorbed mid-turn (a queued_command attachment) counts as one.
 func PromptAt(lines []string, marker string) *string {
 	for _, line := range lines {
-		entry := parsePromptEntry(line)
-		if entry != nil && strings.Contains(promptText(entry), marker) {
-			if ts, ok := entry["timestamp"].(string); ok {
-				cp := ts
-				return &cp
+		text, ts, ok := parsePrompt(line)
+		if ok && strings.Contains(text, marker) {
+			if ts == "" {
+				return nil
 			}
-			return nil
+			return &ts
 		}
 	}
 	return nil
@@ -594,12 +600,9 @@ func PromptAt(lines []string, marker string) *string {
 func LastPromptAt(lines []string) *string {
 	var at *string
 	for _, line := range lines {
-		entry := parsePromptEntry(line)
-		if entry != nil {
-			if ts, ok := entry["timestamp"].(string); ok {
-				cp := ts
-				at = &cp
-			}
+		if _, ts, ok := parsePrompt(line); ok && ts != "" {
+			cp := ts
+			at = &cp
 		}
 	}
 	return at
@@ -608,12 +611,8 @@ func LastPromptAt(lines []string) *string {
 // PromptSince reports whether a real user prompt was recorded at or after sinceMs (epoch ms).
 func PromptSince(lines []string, sinceMs int64) bool {
 	for _, line := range lines {
-		entry := parsePromptEntry(line)
-		if entry == nil {
-			continue
-		}
-		ts, ok := entry["timestamp"].(string)
-		if !ok {
+		_, ts, ok := parsePrompt(line)
+		if !ok || ts == "" {
 			continue
 		}
 		t, err := time.Parse(time.RFC3339Nano, ts)
@@ -627,32 +626,106 @@ func PromptSince(lines []string, sinceMs int64) bool {
 	return false
 }
 
-func parsePromptEntry(line string) map[string]any {
+// parsePrompt recognises a main-chain prompt line: an ordinary user line, or the
+// queued_command attachment Claude Code writes when it takes a typed prompt mid-turn
+// (no user line is written then). It returns the prompt text and the line's timestamp
+// ("" when it has none).
+func parsePrompt(line string) (text, ts string, ok bool) {
 	entry := parseTranscriptLine(line)
 	if entry == nil || jsonBool(entry["isSidechain"]) || jsonBool(entry["isMeta"]) {
-		return nil
+		return "", "", false
 	}
-	if t, _ := entry["type"].(string); t != "user" {
-		return nil
+	ts, _ = entry["timestamp"].(string)
+	switch t, _ := entry["type"].(string); t {
+	case "user":
+		msg, _ := entry["message"].(map[string]any)
+		var content any
+		if msg != nil {
+			content = msg["content"]
+		}
+		if !isPromptContent(content) {
+			return "", "", false
+		}
+		return strings.Join(extractTextBlocks(content), "\n"), ts, true
+	case "attachment":
+		att, _ := entry["attachment"].(map[string]any)
+		if att == nil {
+			return "", "", false
+		}
+		if at, _ := att["type"].(string); at != "queued_command" {
+			return "", "", false
+		}
+		text := strings.Join(extractTextBlocks(att["prompt"]), "\n")
+		if strings.TrimSpace(text) == "" {
+			return "", "", false
+		}
+		if ts == "" {
+			ts, _ = att["timestamp"].(string)
+		}
+		return text, ts, true
 	}
-	msg, _ := entry["message"].(map[string]any)
-	var content any
-	if msg != nil {
-		content = msg["content"]
-	}
-	if !isPromptContent(content) {
-		return nil
-	}
-	return entry
+	return "", "", false
 }
 
-func promptText(entry map[string]any) string {
-	msg, _ := entry["message"].(map[string]any)
-	var content any
-	if msg != nil {
-		content = msg["content"]
+// HarnessQueued reports whether a prompt containing marker still waits in Claude Code's own
+// input queue: it replays the transcript's queue-operation lines over a FIFO list of contents
+// (enqueue appends, dequeue pops the head, remove drops the matching entry, popAll/clear empty
+// it) and looks for marker in what is left.
+func HarnessQueued(lines []string, marker string) bool {
+	if marker == "" {
+		return false
 	}
-	return strings.Join(extractTextBlocks(content), "\n")
+	var queue []string
+	drop := func(i int) { queue = append(queue[:i], queue[i+1:]...) }
+	for _, line := range lines {
+		entry := parseTranscriptLine(line)
+		if entry == nil {
+			continue
+		}
+		if t, _ := entry["type"].(string); t != "queue-operation" {
+			continue
+		}
+		op, _ := entry["operation"].(string)
+		content, _ := entry["content"].(string)
+		switch op {
+		case "enqueue":
+			queue = append(queue, content)
+		case "dequeue":
+			if len(queue) > 0 {
+				queue = queue[1:]
+			}
+		case "popAll", "clear":
+			queue = nil
+		case "remove":
+			if content == "" {
+				continue
+			}
+			idx := -1
+			for i, q := range queue {
+				if q == content {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				for i, q := range queue {
+					if strings.Contains(q, content) || strings.Contains(content, q) {
+						idx = i
+						break
+					}
+				}
+			}
+			if idx >= 0 {
+				drop(idx)
+			}
+		}
+	}
+	for _, q := range queue {
+		if strings.Contains(q, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func isPromptContent(content any) bool {

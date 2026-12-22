@@ -256,3 +256,112 @@ func TestTranscriptHelpersAndAnswerOf(t *testing.T) {
 		t.Fatalf("unexpected extractTextBlocks string: %v", got)
 	}
 }
+
+const (
+	qoEnqueue  = `{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-04T17:25:04.082Z","sessionId":"s","content":"first prompt MARK-A"}`
+	qoEnqueue2 = `{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-04T17:25:05.000Z","sessionId":"s","content":"second prompt MARK-B"}`
+	qoRemove   = `{"type":"queue-operation","operation":"remove","timestamp":"2026-12-04T17:25:06.772Z","sessionId":"s","content":"first prompt MARK-A","reason":"absorbed_mid_turn"}`
+	qoDequeue  = `{"type":"queue-operation","operation":"dequeue","timestamp":"2026-12-04T17:25:07.000Z","sessionId":"s"}`
+
+	qcString = `{"parentUuid":"p","isSidechain":false,"attachment":{"type":"queued_command","prompt":"first prompt MARK-A","source_uuid":"u","commandMode":"prompt","origin":{"kind":"human"},"timestamp":"2026-12-04T17:25:04.100Z","humanTurn":true},"type":"attachment","uuid":"x","timestamp":"2026-12-04T17:25:04.082Z"}`
+	qcBlocks = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":[{"type":"text","text":"block prompt MARK-C"}],"timestamp":"2026-12-04T17:26:00.000Z"},"type":"attachment","uuid":"y"}`
+	qcSide   = `{"isSidechain":true,"attachment":{"type":"queued_command","prompt":"side MARK-S"},"type":"attachment","timestamp":"2026-12-04T17:27:00.000Z"}`
+	qcBlank  = `{"attachment":{"type":"queued_command","prompt":"  "},"type":"attachment","timestamp":"2026-12-04T17:28:00.000Z"}`
+	qcOther  = `{"attachment":{"type":"hook_success","prompt":"MARK-O"},"type":"attachment","timestamp":"2026-12-04T17:29:00.000Z"}`
+)
+
+func TestQueuedCommandCountsAsPrompt(t *testing.T) {
+	str := func(s string) *string { return &s }
+	cases := []struct {
+		name   string
+		lines  []string
+		marker string
+		want   *string
+	}{
+		{"string prompt at line timestamp", []string{qcString}, "MARK-A", str("2026-12-04T17:25:04.082Z")},
+		{"block prompt falls back to attachment timestamp", []string{qcBlocks}, "MARK-C", str("2026-12-04T17:26:00.000Z")},
+		{"sidechain ignored", []string{qcSide}, "MARK-S", nil},
+		{"blank ignored", []string{qcBlank}, "", nil},
+		{"other attachment ignored", []string{qcOther}, "MARK-O", nil},
+		{"enqueue line alone is not taken", []string{qoEnqueue}, "MARK-A", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := PromptAt(c.lines, c.marker)
+			if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
+				t.Fatalf("PromptAt = %v, want %v", got, c.want)
+			}
+		})
+	}
+	if got := LastPromptAt([]string{qcString, qcBlocks, qcSide}); got == nil || *got != "2026-12-04T17:26:00.000Z" {
+		t.Fatalf("LastPromptAt = %v", got)
+	}
+	if LastPromptAt([]string{qcSide, qcBlank, qcOther}) != nil {
+		t.Fatalf("LastPromptAt should ignore sidechain, blank and other attachments")
+	}
+	since := time.Date(2026, 12, 4, 17, 25, 0, 0, time.UTC).UnixMilli()
+	if !PromptSince([]string{qcString}, since) {
+		t.Fatalf("PromptSince should count queued_command")
+	}
+	if PromptSince([]string{qcString}, since+60_000) || PromptSince([]string{qcSide}, since) {
+		t.Fatalf("PromptSince counted too much")
+	}
+}
+
+func TestHarnessQueued(t *testing.T) {
+	cases := []struct {
+		name   string
+		lines  []string
+		marker string
+		want   bool
+	}{
+		{"enqueue only", []string{qoEnqueue}, "MARK-A", true},
+		{"enqueue then remove", []string{qoEnqueue, qoRemove}, "MARK-A", false},
+		{"enqueue then dequeue", []string{qoEnqueue, qoDequeue}, "MARK-A", false},
+		{"two enqueues one dequeue: first gone", []string{qoEnqueue, qoEnqueue2, qoDequeue}, "MARK-A", false},
+		{"two enqueues one dequeue: second waits", []string{qoEnqueue, qoEnqueue2, qoDequeue}, "MARK-B", true},
+		{"remove of the second keeps the first", []string{qoEnqueue, qoEnqueue2, `{"type":"queue-operation","operation":"remove","content":"second prompt MARK-B"}`}, "MARK-A", true},
+		{"remove by containment", []string{qoEnqueue, `{"type":"queue-operation","operation":"remove","content":"first prompt MARK-A plus more"}`}, "MARK-A", false},
+		{"remove of unknown content does nothing", []string{qoEnqueue, `{"type":"queue-operation","operation":"remove","content":"unrelated"}`}, "MARK-A", true},
+		{"popAll empties", []string{qoEnqueue, `{"type":"queue-operation","operation":"popAll"}`}, "MARK-A", false},
+		{"unknown operation ignored", []string{qoEnqueue, `{"type":"queue-operation","operation":"frobnicate"}`}, "MARK-A", true},
+		{"dequeue on empty is harmless", []string{qoDequeue, qoEnqueue}, "MARK-A", true},
+		{"no marker", []string{qoEnqueue}, "", false},
+		{"other marker", []string{qoEnqueue}, "MARK-Z", false},
+		{"garbage lines", []string{"", "not json", qoEnqueue}, "MARK-A", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := HarnessQueued(c.lines, c.marker); got != c.want {
+				t.Fatalf("HarnessQueued = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestTurnQueuedFromHarnessTranscript(t *testing.T) {
+	transcript := []string{qoEnqueue}
+	inbox := NewFrontDeskInbox(
+		func() (string, bool) { return "fd-1", true },
+		newFakeDeskSession(),
+		func(string) []string { return transcript },
+		nil, nil,
+	)
+	turn, ok := inbox.Turn("MARK-A", "")
+	if !ok || !turn.Queued || turn.TakenAt != nil {
+		t.Fatalf("expected queued from harness queue, got %+v (%v)", turn, ok)
+	}
+	// Absorbed mid-turn: remove line plus the queued_command attachment; the stale
+	// enqueue must not keep it "waiting" and it is reported taken.
+	transcript = []string{qoEnqueue, qcString, qoRemove}
+	turn, _ = inbox.Turn("MARK-A", "")
+	if turn.Queued || turn.TakenAt == nil || *turn.TakenAt != "2026-12-04T17:25:04.082Z" {
+		t.Fatalf("expected taken and not queued, got %+v", turn)
+	}
+	// Taken wins even if the queue replay still lists it.
+	transcript = []string{qoEnqueue, qcString}
+	turn, _ = inbox.Turn("MARK-A", "")
+	if turn.Queued || turn.TakenAt == nil {
+		t.Fatalf("a taken prompt must not be reported waiting, got %+v", turn)
+	}
+}
