@@ -360,6 +360,8 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 				Launched:  started.Launched,
 				Resumed:   started.Resumed,
 				SessionID: started.SessionID,
+
+				InstructionState: started.InstructionState,
 			})
 		default:
 			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -466,7 +468,17 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			httpapi.WriteError(w, http.StatusBadRequest, "text is required")
 			return
 		}
-		res, err := agents.Turn(agentID, text)
+		messageID, ok := objNullableString(obj, "messageId")
+		if !ok {
+			httpapi.WriteError(w, http.StatusBadRequest, "messageId must be a string")
+			return
+		}
+		var res AgentTurnResult
+		if id := V(messageID); isJavaBlank(id) {
+			res, err = agents.Turn(agentID, text)
+		} else {
+			res, err = agents.Say(agentID, id, text)
+		}
 		if err != nil {
 			a.writeDomainError(w, path, err)
 			return
@@ -477,12 +489,18 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			CommandID string `json:"commandId,omitempty"`
 			Kind      string `json:"kind,omitempty"`
 			Held      bool   `json:"held,omitempty"`
+			State     string `json:"state,omitempty"`
+			TakenAt   string `json:"takenAt,omitempty"`
+			Reason    string `json:"reason,omitempty"`
 		}{
 			Delivered: res.Delivered,
 			Restarted: res.Restarted,
 			CommandID: res.CommandID,
 			Kind:      res.Kind,
 			Held:      res.Held,
+			State:     res.State,
+			TakenAt:   res.TakenAt,
+			Reason:    res.Reason,
 		})
 	case EntityPath:
 		if r.Method != http.MethodPost {
@@ -1004,6 +1022,8 @@ type agentWorktreeStartedJSON struct {
 	Launched  bool    `json:"launched"`
 	Resumed   bool    `json:"resumed"`
 	SessionID *string `json:"sessionId"`
+
+	InstructionState string `json:"instructionState,omitempty"`
 }
 
 type agentBranchJSON struct {
@@ -1205,6 +1225,10 @@ func parseStartRequest(body string) (AgentStartRequest, error) {
 	entityID, _ := objString(obj, "entityId")
 	sessionID, _ := objString(obj, "sessionId")
 	instruction, _ := objString(obj, "instruction")
+	instructionID, ok := objNullableString(obj, "instructionId")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("instructionId must be a string")
+	}
 
 	return AgentStartRequest{
 		AgentID:       agentID,
@@ -1222,6 +1246,7 @@ func parseStartRequest(body string) (AgentStartRequest, error) {
 		Restorable:    restorable,
 		Standing:      standing,
 		Adhoc:         adhoc,
+		InstructionID: V(instructionID),
 	}, nil
 }
 

@@ -58,6 +58,8 @@ type AgentStartRequest struct {
 	// Adhoc is an agent a person leads (qits-4756): a worktree of its own as a work agent has, but
 	// WorkID may be blank, now or for good.
 	Adhoc bool
+	// InstructionID makes Instruction a message with an id, as Say has it.
+	InstructionID string
 }
 
 // AgentStarted is the result of POST /agent-worktrees.
@@ -68,6 +70,8 @@ type AgentStarted struct {
 	Launched  bool
 	Resumed   bool
 	SessionID *string
+	// InstructionState is what became of an instruction with an id, else "".
+	InstructionState string
 }
 
 // AgentTurnResult is the result of POST /agent-worktrees/{agentId}/turn.
@@ -78,6 +82,11 @@ type AgentTurnResult struct {
 	Restarted bool
 	// Held: the turn waits until the person's input line is free; only an ad-hoc agent holds one.
 	Held bool
+
+	// For a message with an id only.
+	State   string
+	TakenAt string
+	Reason  string
 }
 
 // AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
@@ -179,6 +188,11 @@ type runtimeAgent struct {
 	restoreAsked  string
 	adhoc         bool
 	person        personTurns
+	hooks         map[string]*harnessHooks // by command
+	message       *agentMessage
+	lastTaken     string // the id of the last message that a session took, also on disk
+	lastTakenAt   string
+	unconfirmed   bool // it was logged that nothing confirms this harness's messages
 }
 
 type agentMetadata struct {
@@ -190,6 +204,8 @@ type agentMetadata struct {
 	SessionID     *string `json:"sessionId"`
 	Standing      bool    `json:"standing,omitempty"`
 	Adhoc         bool    `json:"adhoc,omitempty"`
+	LastTaken     string  `json:"lastTakenMessage,omitempty"`
+	LastTakenAt   string  `json:"lastTakenAt,omitempty"`
 }
 
 // AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
@@ -210,6 +226,8 @@ type AgentRuntime struct {
 	inFlight      func(commandID string) bool
 	logger        *slog.Logger
 	heldTurnRetry time.Duration
+
+	messagePatience time.Duration
 
 	mu            sync.Mutex
 	closed        bool
@@ -268,6 +286,9 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		inFlight:      inFlight,
 		logger:        logger,
 		heldTurnRetry: heldTurnRetry,
+
+		messagePatience: DefaultMessagePatience,
+
 		agents:        make(map[string]*runtimeAgent),
 		stopped:       make(map[string]*KillWatchOwner),
 		daemonStops:   make(map[string]struct{}),
@@ -328,6 +349,9 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 		r.agents[req.AgentID] = agent
 	}
 	stored, hasStored := r.readMetadata(req.AgentID)
+	if !ok {
+		agent.lastTaken, agent.lastTakenAt = stored.LastTaken, stored.LastTakenAt
+	}
 	agent.standing = req.Standing
 	agent.adhoc = req.Adhoc
 	agent.workID = req.WorkID
@@ -382,14 +406,26 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	}
 	r.writeMetadata(agent)
 
+	var said *agentMessage
+	if !isJavaBlank(req.InstructionID) && !isJavaBlank(req.Instruction) {
+		var known bool
+		if said, known = r.messageLocked(agent, req.InstructionID, req.Instruction); known {
+			r.lookLocked(agent, said)
+		}
+		if !known || (said.giving && r.runningLocked(agent) == nil) {
+			return AgentStarted{}, newAgentWorktreeError(http.StatusServiceUnavailable,
+				"The agent is being told something right now. Start it again.")
+		}
+	}
 	if cmd := r.runningLocked(agent); cmd != nil {
 		return AgentStarted{
-			AgentID:   agent.agentID,
-			Path:      directory,
-			CommandID: cmd.ID,
-			Launched:  false,
-			Resumed:   false,
-			SessionID: optStrPtr(agent.sessionID),
+			AgentID:          agent.agentID,
+			Path:             directory,
+			CommandID:        cmd.ID,
+			Launched:         false,
+			Resumed:          false,
+			SessionID:        optStrPtr(agent.sessionID),
+			InstructionState: said.stateOrNone(),
 		}, nil
 	}
 	if req.Restorable && r.restoreWanted(agent) {
@@ -398,7 +434,20 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 			"agentId", agent.agentID, "sessionId", agent.sessionID, "claudeMount", r.claudeMount)
 		return AgentStarted{}, &SessionMissingError{SessionID: agent.sessionID}
 	}
-	return r.launchLocked(agent, req.Instruction)
+	if said == nil {
+		return r.launchLocked(agent, req.Instruction, nil)
+	}
+	opening, carried := said.text, said
+	if said.state == MessageTaken {
+		opening, carried = "", nil
+	}
+	started, err := r.launchLocked(agent, opening, carried)
+	if err != nil {
+		return AgentStarted{}, err
+	}
+	agent.person.held = slices.DeleteFunc(agent.person.held, func(t *heldTurn) bool { return t == said.turn })
+	started.InstructionState = said.state
+	return started, nil
 }
 
 func (r *AgentRuntime) restoreWanted(agent *runtimeAgent) bool {
@@ -534,10 +583,11 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	}
 	// Turns a stopped harness left behind go first.
 	opening, after := text, len(agent.person.held) > 0
+	var said *agentMessage
 	if after {
-		opening = agent.person.held[0].text
+		opening, said = agent.person.held[0].text, agent.messageOfTurn(agent.person.held[0])
 	}
-	started, err := r.launchLocked(agent, opening)
+	started, err := r.launchLocked(agent, opening, said)
 	if err != nil {
 		return AgentTurnResult{}, err
 	}
@@ -862,8 +912,12 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.terminalTurns.Forget(commandID)
 	}
 	agent := r.agents[agentID]
+	fresh := agent != nil && agent.observeHook(commandID, activity)
 	if agent != nil && agent.adhoc {
 		r.observePersonLocked(agent, commandID, activity)
+	}
+	if fresh {
+		r.heardLocked(agent, commandID, activity)
 	}
 	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&
 		*activity.SessionID != agent.sessionID {
@@ -934,7 +988,9 @@ func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directo
 	return err == nil && info.Mode().IsRegular()
 }
 
-func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentStarted, error) {
+// launchLocked starts the agent's harness. said is the message with an id that opening is, or nil. It
+// releases r.mu meanwhile.
+func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
 	session := agent.sessionID
 	resume := session != "" && r.SessionFilesExist(agent.harness, agent.directory, session)
 	if session != "" && !resume {
@@ -975,9 +1031,16 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 	launch := agent.launch
 	dir := agent.directory
 	agentID := agent.agentID
+	if said != nil {
+		r.giveLocked(agent, said, "")
+		said.giving = true
+	}
 	r.mu.Unlock()
 	cmd, err := launch.Launch(req)
 	r.mu.Lock()
+	if said != nil {
+		said.giving = false
+	}
 	if err != nil {
 		return AgentStarted{}, err
 	}
@@ -990,6 +1053,9 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 		agent.sessionID = cur.SessionID
 	}
 	r.writeMetadata(agent)
+	if said != nil {
+		r.givenLocked(agent, said, cmd.ID)
+	}
 	r.retryHeldLocked(agent)
 	return AgentStarted{
 		AgentID:   agentID,
@@ -1214,6 +1280,8 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		SessionID:     optStrPtr(agent.sessionID),
 		Standing:      agent.standing,
 		Adhoc:         agent.adhoc,
+		LastTaken:     agent.lastTaken,
+		LastTakenAt:   agent.lastTakenAt,
 	}
 	raw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

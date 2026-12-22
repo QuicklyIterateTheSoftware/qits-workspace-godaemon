@@ -226,6 +226,9 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	if hookEvent == "UserPromptSubmit" {
 		activity.Prompt = rawJSONString(body, "prompt")
 	}
+	if hookEvent == "Notification" {
+		activity.Notification = rawJSONString(body, "notification_type")
+	}
 	if state == StateEnded {
 		delete(h.lastByCommand, commandID)
 	} else {
