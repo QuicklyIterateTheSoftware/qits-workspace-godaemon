@@ -23,14 +23,36 @@ const (
 	QitsEgressProxyEnv = "QITS_EGRESS_PROXY"
 
 	// MCPHeaderEnvPrefix prefixes launch env vars carrying MCP server header values.
-	MCPHeaderEnvPrefix = "QITS_MCP_HEADER_"
+	MCPHeaderEnvPrefix = secrets.MCPHeaderEnvPrefix
 
 	// WorkLinksHookCommand is the MessageDisplay hook command linking work keys.
 	WorkLinksHookCommand = "qits agents claude hook work-links"
 
 	// WorkItemsStatusLineCommand is the statusLine command listing session work items.
 	WorkItemsStatusLineCommand = "qits agents claude statusline work-items"
+
+	// EnvironmentGuardRefusal is what EnvironmentGuardHookCommand tells the agent
+	// when it refuses a command (qits-4720).
+	EnvironmentGuardRefusal = `qits-4720: listing the environment prints this agent's credentials ` +
+		`into its stored transcript; test one variable instead, e.g. [ -n "$QITS_TOKEN" ] && echo set`
 )
+
+// EnvironmentGuardHookCommand is the PreToolUse hook (matcher Bash) refusing
+// commands that list the whole environment (qits-4720): env/printenv with no
+// operands or only flags, bare set, export [-p], declare/typeset with only
+// flags, and reads of /proc/<x>/environ, at the start of the command or after
+// ; & | ( backtick < > or a newline. It is a self-contained POSIX sh script: it
+// pulls tool_input.command out of the hook JSON on stdin with sed (no jq,
+// undoing the JSON escapes that matter here, \u0026 \u003c \u003e included),
+// exits 2 with EnvironmentGuardRefusal on stderr, and 0 silently otherwise.
+var EnvironmentGuardHookCommand = `c=$(tr '\n' ' ' | sed -n -E 's/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p'` +
+	` | sed -e 's/\\\\/_/g' -e 's/\\[nr]/;/g' -e 's/\\t/ /g' -e 's/\\"/"/g'` +
+	` -e 's/\\u0026/\&/g' -e 's/\\u003[cC]/</g' -e 's/\\u003[eE]/>/g'); ` +
+	`if printf '%s\n' "$c" | grep -Eq '/proc/[^[:space:]]*environ' || ` +
+	`printf '%s\n' "$c" | tr ';&|()` + "`" + `<>' '\n\n\n\n\n\n\n\n' | grep -Eq ` +
+	`'^[[:space:]]*((sudo|exec|command|builtin|nohup|time)[[:space:]]+)*` +
+	`(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]]*)*|set|export([[:space:]]+-p)?|(declare|typeset)([[:space:]]+-[[:alpha:]]+)*)` +
+	`[[:space:]]*$'; then printf '%s\n' ` + shellQuote(EnvironmentGuardRefusal) + ` >&2; exit 2; fi; exit 0`
 
 // ProcessEnvFunc resolves fallback environment variables when absent/blank in
 // the launch overlay. Defaults to os.Getenv; replaceable in unit tests.
@@ -327,6 +349,7 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 	if settings == nil {
 		settings = newOrderedObject()
 	}
+	withEnvironmentGuard(settings)
 	if strings.TrimSpace(resolveClaudeEnv(a.environment, QitsEgressProxyEnv)) != "" {
 		settings.set("skipWebFetchPreflight", true)
 	}
@@ -393,17 +416,35 @@ func (a *ClaudeCodeAgent) activityHookSettings() (*orderedObject, error) {
 	return newOrderedObject().set("hooks", hooks), nil
 }
 
-func (a *ClaudeCodeAgent) withWorkLinks(settings *orderedObject) {
-	var hooks *orderedObject
+// settingsHooks returns settings' "hooks" object, creating it when absent.
+func settingsHooks(settings *orderedObject) *orderedObject {
 	if existing, ok := settings.get("hooks"); ok {
 		if h, ok := existing.(*orderedObject); ok {
-			hooks = h
+			return h
 		}
 	}
-	if hooks == nil {
-		hooks = newOrderedObject()
-		settings.set("hooks", hooks)
-	}
+	hooks := newOrderedObject()
+	settings.set("hooks", hooks)
+	return hooks
+}
+
+// withEnvironmentGuard installs EnvironmentGuardHookCommand as a PreToolUse
+// hook on Bash, for every Claude session whatever else it tracks (qits-4720).
+func withEnvironmentGuard(settings *orderedObject) {
+	settingsHooks(settings).set("PreToolUse", []*orderedObject{
+		newOrderedObject().
+			set("matcher", "Bash").
+			set("hooks", []*orderedObject{
+				newOrderedObject().
+					set("type", "command").
+					set("command", EnvironmentGuardHookCommand).
+					set("timeout", 5),
+			}),
+	})
+}
+
+func (a *ClaudeCodeAgent) withWorkLinks(settings *orderedObject) {
+	hooks := settingsHooks(settings)
 	hooks.set("MessageDisplay", []*orderedObject{
 		newOrderedObject().set("hooks", []*orderedObject{
 			newOrderedObject().

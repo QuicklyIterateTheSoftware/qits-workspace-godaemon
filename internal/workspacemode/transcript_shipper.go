@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 // TranscriptShipper defaults matching Java's TranscriptShipper.
@@ -136,6 +138,7 @@ type TranscriptShipper struct {
 	maxChunkBytes   int
 	pollBudgetBytes int64
 	logger          *slog.Logger
+	redactor        *redact.Redactor
 
 	mu           sync.Mutex
 	sessions     map[string]*transcriptSession
@@ -200,6 +203,14 @@ func (ts *TranscriptShipper) SetLogger(logger *slog.Logger) {
 		ts.logger = logger
 		ts.mu.Unlock()
 	}
+}
+
+// SetRedactor sets the redactor that masks credentials in shipped data
+// (qits-4720). Without one, platform tokens are still masked.
+func (ts *TranscriptShipper) SetRedactor(redactor *redact.Redactor) {
+	ts.mu.Lock()
+	ts.redactor = redactor
+	ts.mu.Unlock()
 }
 
 // Observe learns a session and its transcript path from a tagged AgentActivity frame.
@@ -359,11 +370,13 @@ func (ts *TranscriptShipper) shipFileLocked(
 		if slice == nil {
 			return true
 		}
+		slice = ts.holdBackPartialSecret(slice)
 		var agentID *string
 		if sess.agentID != "" {
 			agentID = S(sess.agentID)
 		}
-		data := decodeUTF8(slice, cursor, ts.logger)
+		// Redaction is length-preserving, so Offset and the cursor stay on raw bytes.
+		data := ts.redactor.String(decodeUTF8(slice, cursor, ts.logger))
 		chunk := TranscriptChunk{
 			AgentID:   agentID,
 			CommandID: S(sess.commandID),
@@ -415,6 +428,19 @@ func (ts *TranscriptShipper) nextSlice(path string, position, size int64) ([]byt
 		cut = ts.maxChunkBytes
 	}
 	return buf[:cut], nil
+}
+
+// holdBackPartialSecret shortens a slice cut mid-line so that a token or
+// secret straddling the cut ships whole (and masked) in the next chunk.
+func (ts *TranscriptShipper) holdBackPartialSecret(slice []byte) []byte {
+	if len(slice) == 0 || slice[len(slice)-1] == '\n' {
+		return slice
+	}
+	hold := ts.redactor.TrailingPartial(slice)
+	if hold <= 0 || hold >= len(slice) {
+		return slice
+	}
+	return slice[:len(slice)-hold]
 }
 
 func hasNewlineFrom(f *os.File, from, size int64) bool {

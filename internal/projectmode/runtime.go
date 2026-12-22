@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 // TaskPromptBootstrap is the project-specific bootstrap turn seeded on deliverTaskPrompt launches.
@@ -534,6 +535,8 @@ func (r *Runtime) wireCapabilities() {
 	}
 	store := commands.NewCommandStore()
 	logs := commands.NewCommandLogService(store, nil)
+	// The daemon's own environment holds the credentials its children must not echo (qits-4720).
+	logs.SetRedactor(redact.FromEnviron(os.Environ()))
 	nudge := func() {
 		r.api.CommandsChanged()
 		if strings.TrimSpace(r.cfg.ProjectID) != "" {

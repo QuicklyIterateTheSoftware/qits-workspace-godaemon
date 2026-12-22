@@ -2,7 +2,10 @@ package commands
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 const (
@@ -369,6 +372,7 @@ type PendingLogLine struct {
 type CommandLogService struct {
 	store      *CommandStore
 	classifier LogLineClassifier
+	redactor   atomic.Pointer[redact.Redactor]
 }
 
 // NewCommandLogService creates a CommandLogService backed by store. classifier may be nil.
@@ -379,7 +383,14 @@ func NewCommandLogService(store *CommandStore, classifier LogLineClassifier) *Co
 	}
 }
 
-// Append classifies (OUTPUT only) and appends one line to the command's buffer.
+// SetRedactor sets the redactor every stored line passes through (qits-4720).
+// Without one, platform tokens are still masked.
+func (s *CommandLogService) SetRedactor(redactor *redact.Redactor) {
+	s.redactor.Store(redactor)
+}
+
+// Append redacts credentials, classifies (OUTPUT only) and appends one line to
+// the command's buffer. Every channel enters a buffer here.
 func (s *CommandLogService) Append(
 	commandID string,
 	sequence int64,
@@ -387,6 +398,7 @@ func (s *CommandLogService) Append(
 	content string,
 	timestamp time.Time,
 ) {
+	content = s.redactor.Load().String(content)
 	var severity LogSeverity
 	if s.classifier != nil && channel == LogChannelOutput {
 		if sev, ok := s.classifier(content); ok {
