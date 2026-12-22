@@ -23,7 +23,7 @@ const (
 	QitsEgressProxyEnv = "QITS_EGRESS_PROXY"
 
 	// MCPHeaderEnvPrefix prefixes launch env vars carrying MCP server header values.
-	MCPHeaderEnvPrefix = "QITS_MCP_HEADER_"
+	MCPHeaderEnvPrefix = secrets.MCPHeaderEnvPrefix
 
 	// WorkLinksHookCommand is the MessageDisplay hook command linking work keys.
 	WorkLinksHookCommand = "qits agents claude hook work-links"

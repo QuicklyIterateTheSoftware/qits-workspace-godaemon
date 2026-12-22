@@ -20,6 +20,8 @@ const (
 	ProjectsDaemonAPIToken = "QITS_PROJECTS_DAEMON_API_TOKEN"
 	// WorkspaceDaemonAPIToken is the workspace-daemon loopback API bearer token.
 	WorkspaceDaemonAPIToken = "QITS_WORKSPACE_DAEMON_API_TOKEN"
+	// MCPHeaderEnvPrefix prefixes launch env vars carrying MCP server header values.
+	MCPHeaderEnvPrefix = "QITS_MCP_HEADER_"
 )
 
 var defaultKeys = []string{
