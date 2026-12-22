@@ -16,6 +16,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 const (
@@ -211,6 +212,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		[]string{r.cfg.ClaudeMount, r.agentCfgDir},
 	)
 	r.shipper.SetLogger(r.logger)
+	r.shipper.SetRedactor(redact.FromEnviron(os.Environ()))
 
 	if r.cfg.TranscriptShipPollMS > 0 {
 		interval := time.Duration(r.cfg.TranscriptShipPollMS) * time.Millisecond
