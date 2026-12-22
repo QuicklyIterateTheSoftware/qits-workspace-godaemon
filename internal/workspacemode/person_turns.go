@@ -172,10 +172,13 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		},
 	}
 	r.mu.Unlock()
-	typed, submitted := codingagents.TypePersonTurn(r.registry, cmd.ID, attempt)
+	typed, sure, submitted := codingagents.TypePersonTurn(r.registry, cmd.ID, attempt)
 	r.mu.Lock()
 	if !submitted {
-		turn.typed, turn.typedIn, turn.keys = typed, cmd.ID, r.registry.PersonKeys(cmd.ID)
+		turn.typed, turn.typedIn = typed, cmd.ID
+		if sure { // else the person's change stays known, and their text is never sent for them
+			turn.keys = r.registry.PersonKeys(cmd.ID)
+		}
 	}
 }
 

@@ -290,6 +290,26 @@ func TestWhatDoesNotCountAsIdle(t *testing.T) {
 	s.submitted("one", "/model", "two") // once the shell's grace is over
 }
 
+// A turn left in the prompt that the person then edits is theirs: only their Enter sends it.
+func TestAnEditedLeftTurnIsNeverSentForThePerson(t *testing.T) {
+	s := newPersonSession(t)
+	s.starts()
+	go s.rt.Turn("one", "first notice")
+	s.shows("first notice")
+	s.works() // no Enter for it
+	s.submitted()
+	s.types(" and mine")
+	s.idles()
+	agent := s.rt.agents["one"]
+	for range 3 { // each try used to take the line as unchanged one try later
+		s.rt.typeHeld(agent)
+	}
+	s.submitted()
+	if s.queue() != 1 {
+		t.Fatalf("%d held", s.queue())
+	}
+}
+
 func TestAnUnsentDraftHoldsATurn(t *testing.T) {
 	s := newPersonSession(t)
 	s.starts()
