@@ -93,6 +93,14 @@ func TestEnvironmentGuardHookRefusesEnvironmentListings(t *testing.T) {
 		"export",
 		"env > /tmp/x",
 		"tr '\\0' '\\n' < /proc/1/environ",
+		// Substitutions inside double quotes execute, so they are code.
+		`echo "$(env)"`,
+		"echo \"x `printenv` y\"",
+		// Code after a heredoc's terminator line counts again.
+		"cat <<EOF\nx\nEOF\nenv",
+		"bash -c 'true'; env",
+		// An apostrophe in a comment opens no quote.
+		"ls # don't\nenv",
 	}
 	for _, command := range refused {
 		code, stderr := runEnvironmentGuard(t, command)
@@ -119,6 +127,16 @@ func TestEnvironmentGuardHookAllowsOrdinaryCommands(t *testing.T) {
 		`grep -rn "env" .`,
 		"go test ./internal/environment/...",
 		`echo "say \"hi\""`,
+		// Quoted text and heredoc bodies are not code (qits-4720).
+		"echo '{\"body\":\"the command `env` is refused; see `printenv` too\"}' | qits work comment create qits-4720 --body-file -",
+		"echo 'env'",
+		`git commit -m "explain why; env is refused"`,
+		"cat > /tmp/f <<'EOF'\nenv\nprintenv\nEOF",
+		"cat > /tmp/f <<EOF\nenv\nprintenv\nEOF",
+		"cat > /tmp/f <<-EOF\n\tenv\n\tEOF\necho done",
+		"grep -n 'set' file",
+		"echo 'see /proc/self/environ'",
+		"ls # what does env print?\necho ok",
 	}
 	for _, command := range allowed {
 		if code, stderr := runEnvironmentGuard(t, command); code != 0 || stderr != "" {
