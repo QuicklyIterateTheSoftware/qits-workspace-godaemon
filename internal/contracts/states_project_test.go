@@ -42,7 +42,7 @@ const (
 
 var pjFrontDeskTranscript = []string{
 	`{"type":"user","sessionId":"` + pjFrontDeskSessionID + `","timestamp":"2026-10-01T12:00:00.000Z","message":{"role":"user","content":"What is ready for dev? (desk trigger 00000000-0000-4000-8000-00000000fd03, a to b)"}}`,
-	`{"type":"assistant","sessionId":"` + pjFrontDeskSessionID + `","timestamp":"2026-10-01T12:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Two tickets are ready for dev: qits-1 and qits-2."}]}}`,
+	`{"type":"assistant","sessionId":"` + pjFrontDeskSessionID + `","timestamp":"2026-10-01T12:00:05.000Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Two tickets are ready for dev: qits-1 and qits-2."}]}}`,
 }
 
 var pjNamedAgentTranscript = []string{

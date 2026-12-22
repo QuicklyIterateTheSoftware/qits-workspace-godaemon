@@ -203,3 +203,37 @@ func TestHookWebhookEdgeCases(t *testing.T) {
 		t.Fatalf("nil body must return nil")
 	}
 }
+
+// qits-4738: a turn that ends on an API error (StopFailure) leaves the session IDLE, and while
+// WAITING a StopFailure is dropped exactly like a Stop.
+func TestHookWebhookStopFailure(t *testing.T) {
+	if got := mapHookState("StopFailure"); got != AgentStateIdle {
+		t.Fatalf("expected StopFailure to map to IDLE, got %q", got)
+	}
+	var sent []AgentActivity
+	var heard []string
+	h := NewHookWebhookWithOptions(func(msg Message) { sent = append(sent, msg.(AgentActivity)) }, nil, nil)
+	h.SetActivityListener(func(commandID, state string) { heard = append(heard, state) })
+
+	h.Handle("UserPromptSubmit", map[string]any{}, "cmd-1")
+	h.Handle("StopFailure", map[string]any{"error": "rate_limit"}, "cmd-1")
+	if st, _ := h.LastState("cmd-1"); st != AgentStateIdle {
+		t.Fatalf("expected StopFailure after BUSY to store IDLE, got %q", st)
+	}
+	if len(sent) != 2 || sent[1].State != AgentStateIdle || sent[1].HookEvent != "StopFailure" {
+		t.Fatalf("expected an IDLE frame for StopFailure, got %+v", sent)
+	}
+
+	h.Handle("Notification", map[string]any{"notification_type": "permission_prompt"}, "cmd-1")
+	sentBefore := len(sent)
+	h.Handle("StopFailure", map[string]any{}, "cmd-1")
+	if st, _ := h.LastState("cmd-1"); st != AgentStateWaiting {
+		t.Fatalf("StopFailure downgraded WAITING to %q", st)
+	}
+	if len(sent) != sentBefore {
+		t.Fatalf("expected StopFailure while WAITING to emit no frame")
+	}
+	if heard[len(heard)-1] != AgentStateWaiting {
+		t.Fatalf("expected listener to hear WAITING, got %v", heard)
+	}
+}

@@ -103,7 +103,7 @@ func (h *HookWebhook) HandleHTTP(commandID string, body []byte) {
 
 // Handle maps one hook event payload to an AgentActivity frame and notifies listeners.
 // Uninteresting events and payloads without a non-blank commandID are ignored.
-// A Stop or idle_prompt Notification arriving while WAITING is dropped without changing
+// A Stop, StopFailure or idle_prompt Notification arriving while WAITING is dropped without changing
 // stored state, while listeners still hear WAITING so queued renames/turns stay held.
 func (h *HookWebhook) Handle(hookEvent string, body map[string]any, commandID string) {
 	idlePrompt := hookEvent == "Notification" && IsIdlePrompt(body)
@@ -117,7 +117,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]any, commandID st
 
 	h.mu.Lock()
 	current, hasCurrent := h.lastByCommand[commandID]
-	if (hookEvent == "Stop" || idlePrompt) && hasCurrent && current.State == AgentStateWaiting {
+	if (hookEvent == "Stop" || hookEvent == "StopFailure" || idlePrompt) && hasCurrent && current.State == AgentStateWaiting {
 		h.mu.Unlock()
 		h.notify(commandID, current.State)
 		return
@@ -220,7 +220,8 @@ func mapHookState(hookEvent string) string {
 		return AgentStateIdle
 	case "UserPromptSubmit":
 		return AgentStateBusy
-	case "Stop":
+	case "Stop", "StopFailure":
+		// StopFailure ends a turn on an API error: the session is idle again.
 		return AgentStateIdle
 	case "Notification":
 		return AgentStateWaiting

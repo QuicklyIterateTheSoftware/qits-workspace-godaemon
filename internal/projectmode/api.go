@@ -562,6 +562,7 @@ func (a *ProjectsAPI) dispatchFrontDesk(w http.ResponseWriter, r *http.Request, 
 			TakenAt:       turn.TakenAt,
 			Queued:        turn.Queued,
 			LastPromptAt:  turn.LastPromptAt,
+			IdleSince:     turn.IdleSince,
 		})
 
 	case FrontDeskPromptPath:
@@ -767,6 +768,8 @@ type turnJSON struct {
 	// Queued covers both the daemon's inbox queue and Claude Code's own input queue.
 	Queued       bool    `json:"queued"`
 	LastPromptAt *string `json:"lastPromptAt"`
+	// IdleSince is when the target's last turn ended; null while a turn is running.
+	IdleSince *string `json:"idleSince"`
 }
 
 type submitJSON struct {
