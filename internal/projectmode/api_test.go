@@ -161,7 +161,7 @@ func TestAPIGoldenMastersAllRoutes(t *testing.T) {
 	fdSess.states[fdCmdID] = AgentStateIdle
 	fdTranscript := []string{
 		`{"type":"user","timestamp":"2026-10-01T12:00:00.000Z","sessionId":"00000000-0000-4000-8000-00000000fd02","message":{"content":"desk trigger 00000000-0000-4000-8000-00000000fd03"}}`,
-		`{"type":"assistant","timestamp":"2026-10-01T12:00:05.000Z","sessionId":"00000000-0000-4000-8000-00000000fd02","message":{"content":[{"type":"text","text":"Two tickets are ready for dev: qits-1 and qits-2."}]}}`,
+		`{"type":"assistant","timestamp":"2026-10-01T12:00:05.000Z","sessionId":"00000000-0000-4000-8000-00000000fd02","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Two tickets are ready for dev: qits-1 and qits-2."}]}}`,
 	}
 	rt.WireFixtureFrontDesk(NewFrontDeskInbox(
 		func() (string, bool) { return fdCmdID, true },

@@ -57,6 +57,9 @@ type FrontDeskTurn struct {
 	// Queued: the turn still waits, in the daemon's inbox queue or in Claude Code's own input queue.
 	Queued       bool
 	LastPromptAt *string
+	// IdleSince is when the target transcript's last turn ended (TurnEndedAt), nil while a
+	// turn is running or none was recorded.
+	IdleSince *string
 }
 
 // FrontDeskSubmit reports the outcome of writing one lone Enter into the kept session.
@@ -204,6 +207,7 @@ type FrontDeskInbox struct {
 	graceFrom    int64
 	enterPressed bool
 	heldLogged   bool
+	retryPending bool // one scheduled FlushOne retry is outstanding
 }
 
 // NewFrontDeskInbox creates an inbox for the kept front desk session.
@@ -283,6 +287,7 @@ func (in *FrontDeskInbox) Prompt(text string) PromptOutcome {
 		in.queue = append(in.queue, text)
 		pos := len(in.queue)
 		in.logger.Debug(in.label+" prompt queued while launching", "position", pos)
+		in.scheduleRetryLocked()
 		return PromptOutcome{Kind: PromptQueued, Position: &pos}
 	}
 
@@ -294,7 +299,7 @@ func (in *FrontDeskInbox) Prompt(text string) PromptOutcome {
 		statePtr = &cp
 	}
 
-	if len(in.queue) == 0 && !in.awaitingStartLocked() && strings.EqualFold(stateStr, AgentStateIdle) {
+	if len(in.queue) == 0 && !in.awaitingStartLocked() && in.idleLocked(commandID, stateStr) {
 		started := in.clock()
 		written := in.session.Send(commandID, text)
 		switch written {
@@ -319,6 +324,7 @@ func (in *FrontDeskInbox) Prompt(text string) PromptOutcome {
 	pos := len(in.queue)
 	id := commandID
 	in.logger.Debug(in.label+" prompt queued", "position", pos, "state", stateStr)
+	in.scheduleRetryLocked()
 	return PromptOutcome{Kind: PromptQueued, CommandID: &id, State: statePtr, Position: &pos}
 }
 
@@ -343,10 +349,13 @@ func (in *FrontDeskInbox) OnActivity(commandID, state string) {
 	}
 }
 
-// FlushOne types the head of the queue if the session is running and IDLE without an unsent draft.
+// FlushOne types the head of the queue if the session is running and idle (see idleLocked)
+// without an unsent draft. While the queue stays non-empty it schedules itself again after
+// FrontDeskStartGrace, so a stale hook state never strands a queued turn.
 func (in *FrontDeskInbox) FlushOne() {
 	in.mu.Lock()
 	defer in.mu.Unlock()
+	defer in.scheduleRetryLocked()
 
 	if len(in.queue) == 0 || in.awaitingStartLocked() {
 		return
@@ -355,8 +364,8 @@ func (in *FrontDeskInbox) FlushOne() {
 	if !ok || !in.session.Running(commandID) {
 		return
 	}
-	state, has := in.session.ActivityState(commandID)
-	if !has || !strings.EqualFold(state, AgentStateIdle) {
+	state, _ := in.session.ActivityState(commandID)
+	if !in.idleLocked(commandID, state) {
 		return
 	}
 	started := in.clock()
@@ -409,12 +418,18 @@ func (in *FrontDeskInbox) Turn(marker, commandID string) (FrontDeskTurn, bool) {
 			lastPromptAt = LastPromptAt(in.transcriptOf(kept))
 		}
 	}
+	var idleSince *string
+	if ended := TurnEndedAt(lines); ended != nil {
+		formatted := ended.UTC().Format(instantLayout)
+		idleSince = &formatted
+	}
 	return FrontDeskTurn{
 		CommandID:     target,
 		KeptCommandID: keptPtr,
 		TakenAt:       takenAt,
 		Queued:        queued && takenAt == nil,
 		LastPromptAt:  lastPromptAt,
+		IdleSince:     idleSince,
 	}, true
 }
 
@@ -470,6 +485,40 @@ func (in *FrontDeskInbox) Stop() {
 	if in.scheduler != nil {
 		in.scheduler.Shutdown()
 	}
+}
+
+// idleLocked reports whether commandID may take a typed turn: its hook state is IDLE, or its
+// transcript shows the last turn ended at least FrontDeskStartGrace ago. The second case covers
+// a stored hook state left stale (a StopFailure on an older daemon, a WAITING that a Stop could
+// not clear) while Claude Code sits idle.
+func (in *FrontDeskInbox) idleLocked(commandID, state string) bool {
+	if strings.EqualFold(state, AgentStateIdle) {
+		return true
+	}
+	ended := TurnEndedAt(in.transcriptOf(commandID))
+	if ended == nil || in.clock()-ended.UnixMilli() < FrontDeskStartGrace.Milliseconds() {
+		return false
+	}
+	in.logger.Info(in.label+": transcript shows the turn ended; overriding stale hook state",
+		"commandId", commandID, "hookState", state, "turnEndedAt", ended.UTC().Format(instantLayout))
+	return true
+}
+
+// scheduleRetryLocked schedules one FlushOne after FrontDeskStartGrace while the queue is
+// non-empty, unless a retry is already pending or no scheduler is wired.
+func (in *FrontDeskInbox) scheduleRetryLocked() {
+	if in.scheduler == nil || in.retryPending || len(in.queue) == 0 {
+		return
+	}
+	in.retryPending = true
+	in.scheduler.Schedule(in.retryFlush, FrontDeskStartGrace)
+}
+
+func (in *FrontDeskInbox) retryFlush() {
+	in.mu.Lock()
+	in.retryPending = false
+	in.mu.Unlock()
+	in.FlushOne()
 }
 
 func (in *FrontDeskInbox) typedLocked(started int64) {
@@ -624,6 +673,91 @@ func PromptSince(lines []string, sinceMs int64) bool {
 		}
 	}
 	return false
+}
+
+// instantLayout renders an instant as ISO-8601 UTC with milliseconds, as transcripts do.
+const instantLayout = "2006-01-02T15:04:05.000Z"
+
+// TurnEndedAt returns when the transcript's last turn ended, or nil while one is running.
+// It looks at the last main-chain (non-sidechain, non-meta) user or assistant entry and the
+// entries after it: a later system turn_duration or stop_hook_summary entry ends the turn at
+// its timestamp, and so does that last entry being an assistant end_turn. A user line last,
+// an assistant tool_use last, or a prompt still pending in Claude Code's input queue after it
+// is a running turn. Other entry types are ignored.
+func TurnEndedAt(lines []string) *time.Time {
+	entries := make([]map[string]any, 0, len(lines))
+	last := -1
+	for _, line := range lines {
+		entry := parseTranscriptLine(line)
+		if entry == nil {
+			continue
+		}
+		entries = append(entries, entry)
+		if jsonBool(entry["isSidechain"]) || jsonBool(entry["isMeta"]) {
+			continue
+		}
+		if t, _ := entry["type"].(string); t == "user" || t == "assistant" {
+			last = len(entries) - 1
+		}
+	}
+	if last < 0 {
+		return nil
+	}
+	after := entries[last+1:]
+	pending := 0
+	for _, entry := range after {
+		if t, _ := entry["type"].(string); t != "queue-operation" {
+			continue
+		}
+		switch op, _ := entry["operation"].(string); op {
+		case "enqueue":
+			pending++
+		case "dequeue", "remove":
+			if pending > 0 {
+				pending--
+			}
+		case "popAll", "clear":
+			pending = 0
+		}
+	}
+	if pending > 0 {
+		return nil
+	}
+	for _, entry := range after {
+		if t, _ := entry["type"].(string); t != "system" {
+			continue
+		}
+		if st, _ := entry["subtype"].(string); st != "turn_duration" && st != "stop_hook_summary" {
+			continue
+		}
+		if at := entryTime(entry); at != nil {
+			return at
+		}
+	}
+	entry := entries[last]
+	if t, _ := entry["type"].(string); t != "assistant" {
+		return nil
+	}
+	msg, _ := entry["message"].(map[string]any)
+	if msg == nil {
+		return nil
+	}
+	if reason, _ := msg["stop_reason"].(string); reason != "end_turn" {
+		return nil
+	}
+	return entryTime(entry)
+}
+
+func entryTime(entry map[string]any) *time.Time {
+	ts, _ := entry["timestamp"].(string)
+	if ts == "" {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return nil
+	}
+	return &t
 }
 
 // parsePrompt recognises a main-chain prompt line: an ordinary user line, or the
