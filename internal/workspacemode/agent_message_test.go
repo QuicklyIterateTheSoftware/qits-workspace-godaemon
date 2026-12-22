@@ -116,6 +116,7 @@ func TestTheSameMessageIsTypedOnce(t *testing.T) {
 
 	// The next one is another message, and the same words said earlier are not it.
 	s.say("m2", message, MessageTyped, "")
+	s.say("m1", message, MessageTaken, "") // a late question changes nothing
 	s.hooks.ReportCurrent()
 	s.say("m2", message, MessageTyped, "")
 	s.entered(typed, typed)
@@ -428,6 +429,26 @@ func TestAnAdhocAgentsMessage(t *testing.T) {
 	res := say("m3", "at last", MessageTyped, "")
 	if !res.Restarted || s.queue() != 0 || !strings.Contains(s.fake.lastScript, "'at last'") {
 		t.Fatalf("%+v, %d held: %s", res, s.queue(), s.fake.lastScript)
+	}
+}
+
+// A hook tells that a waiting message, which now opens the session, was taken before its launch returns.
+func TestAWaitingMessageOpensTheNextSession(t *testing.T) {
+	s := newPersonSession(t)
+	if res, err := s.rt.Say("one", "m1", "first"); err != nil || res.State != MessageHeld {
+		t.Fatalf("%+v %v", res, err)
+	}
+	endCommand(t, s.rt.store, s.id)
+	s.rt.registry.Terminate(s.id)
+	time.Sleep(50 * time.Millisecond)
+	s.fake.onLaunch = func(cmd commands.Command) {
+		s.rt.Tag(AgentActivity{CommandID: S(cmd.ID), HookEvent: S("UserPromptSubmit"), State: S(StateBusy), Prompt: "first", At: time.Now().UnixMilli()})
+	}
+	if said, err := s.rt.Turn("one", "second"); err != nil || !said.Restarted || !said.Held || s.queue() != 1 {
+		t.Fatalf("%+v %v, %d held", said, err, s.queue())
+	}
+	if res, err := s.rt.Say("one", "m1", "first"); err != nil || res.State != MessageTaken || s.queue() != 1 {
+		t.Fatalf("%+v %v, %d held", res, err, s.queue())
 	}
 }
 

@@ -140,6 +140,9 @@ func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
 		// Another one is being typed.
 		return r.toldLocked(agent, &agentMessage{state: MessageHeld}, givingReason(agent.message)), nil
 	}
+	if m.state == MessageTaken {
+		return r.toldLocked(agent, m, ""), nil
+	}
 	if m.giving {
 		return r.toldLocked(agent, m, givingReason(m)), nil
 	}
@@ -176,14 +179,14 @@ func (r *AgentRuntime) messageLocked(agent *runtimeAgent, id, text string) (m *a
 	if m = agent.message; m != nil && m.id == id {
 		return m, true
 	}
+	if id == agent.lastTaken { // the agent's message may be a newer one, and stays
+		at, _ := time.Parse(time.RFC3339Nano, agent.lastTakenAt)
+		return &agentMessage{id: id, text: text, state: MessageTaken, takenAt: at}, true
+	}
 	if m != nil && m.giving {
 		return nil, false
 	}
 	m = &agentMessage{id: id, text: text, state: MessageHeld}
-	if id == agent.lastTaken {
-		m.state = MessageTaken
-		m.takenAt, _ = time.Parse(time.RFC3339Nano, agent.lastTakenAt)
-	}
 	agent.message = m
 	return m, true
 }

@@ -583,16 +583,18 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	}
 	// Turns a stopped harness left behind go first.
 	opening, after := text, len(agent.person.held) > 0
-	var said *agentMessage
+	var first *heldTurn
 	if after {
-		opening, said = agent.person.held[0].text, agent.messageOfTurn(agent.person.held[0])
+		first = agent.person.held[0]
+		opening = first.text
 	}
-	started, err := r.launchLocked(agent, opening, said)
+	started, err := r.launchLocked(agent, opening, agent.messageOfTurn(first))
 	if err != nil {
 		return AgentTurnResult{}, err
 	}
 	if after {
-		agent.person.held = append(agent.person.held[1:], newHeldTurn(text))
+		agent.person.held = slices.DeleteFunc(agent.person.held, func(t *heldTurn) bool { return t == first })
+		agent.person.held = append(agent.person.held, newHeldTurn(text))
 		r.retryHeldLocked(agent)
 	}
 	kind := ""
