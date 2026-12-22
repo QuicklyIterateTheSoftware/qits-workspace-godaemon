@@ -58,7 +58,7 @@ func (f *covAPIFakeCmds) LaunchChat(name, _ string, _ map[string]string, id stri
 }
 func (f *covAPIFakeCmds) ChatSend(string, string) bool                                     { return true }
 func (f *covAPIFakeCmds) ChatRename(string, string) bool                                   { return true }
-func (f *covAPIFakeCmds) SendKeystrokes(string, string) bool                               { return true }
+func (f *covAPIFakeCmds) SendKeystrokes(string, string) commands.GuardedInput             { return commands.GuardedInputWritten }
 func (f *covAPIFakeCmds) HasDraft(string) bool                                             { return false }
 func (f *covAPIFakeCmds) SendKeystrokesUnlessDraft(string, string) commands.GuardedInput   { return commands.GuardedInputWritten }
 func (f *covAPIFakeCmds) ReportAgentSession(string, string, string) error                  { return nil }

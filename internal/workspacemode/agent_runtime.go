@@ -512,7 +512,16 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		if cmd.Kind == commands.CommandKindChat {
 			delivered = r.registry.ChatSend(cmd.ID, text)
 		} else {
-			delivered = r.terminalTurns.Type(cmd.ID, text)
+			// The text may wait for the input line. Hooks and the other agents need r.mu meanwhile.
+			r.mu.Unlock()
+			typed := r.terminalTurns.Type(cmd.ID, text)
+			r.mu.Lock()
+			delivered = typed == commands.GuardedInputWritten
+			if typed == commands.GuardedInputLineBusy || (!delivered && r.supersededLocked(agent, cmd.ID)) {
+				r.logger.Warn("a turn was not typed", "agentId", agentID, "commandId", cmd.ID, "result", typed.String())
+				return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,
+					"The text was not typed: the agent's terminal was taken or stopped meanwhile. Send it again.")
+			}
 		}
 		if delivered {
 			return AgentTurnResult{
@@ -547,6 +556,13 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		Restarted: true,
 		Held:      after,
 	}, nil
+}
+
+// supersededLocked reports whether the agent was removed, stopped or started again since commandID
+// was found to be its running harness.
+func (r *AgentRuntime) supersededLocked(agent *runtimeAgent, commandID string) bool {
+	_, stopped := r.daemonStops[commandID]
+	return stopped || r.agents[agent.agentID] != agent || agent.commandID != commandID
 }
 
 // SetEntity replaces the agent's entity facts and renames live sessions.
@@ -1252,7 +1268,7 @@ type heldTurns struct {
 // TerminalTurnGate holds typed turns for an interactive harness until its first
 // SessionStart hook (or timeout), then types them in order on a background goroutine.
 type TerminalTurnGate struct {
-	typist  func(commandID, text string) bool
+	typist  func(commandID, text string) commands.GuardedInput
 	timeout time.Duration
 	logger  *slog.Logger
 
@@ -1263,7 +1279,7 @@ type TerminalTurnGate struct {
 }
 
 // NewTerminalTurnGate constructs a TerminalTurnGate.
-func NewTerminalTurnGate(typist func(commandID, text string) bool, timeout time.Duration, logger *slog.Logger) *TerminalTurnGate {
+func NewTerminalTurnGate(typist func(commandID, text string) commands.GuardedInput, timeout time.Duration, logger *slog.Logger) *TerminalTurnGate {
 	if timeout <= 0 {
 		timeout = DefaultAgentReadyTimeout
 	}
@@ -1279,8 +1295,9 @@ func NewTerminalTurnGate(typist func(commandID, text string) bool, timeout time.
 	}
 }
 
-// Type delivers text immediately once commandID has started, otherwise holds it.
-func (g *TerminalTurnGate) Type(commandID, text string) bool {
+// Type delivers text immediately once commandID has started, otherwise holds it, which counts as
+// GuardedInputWritten.
+func (g *TerminalTurnGate) Type(commandID, text string) commands.GuardedInput {
 	g.mu.Lock()
 	if _, ok := g.started[commandID]; ok {
 		typist := g.typist
@@ -1296,7 +1313,7 @@ func (g *TerminalTurnGate) Type(commandID, text string) bool {
 	}
 	h.turns = append(h.turns, text)
 	g.mu.Unlock()
-	return true
+	return commands.GuardedInputWritten
 }
 
 // Started marks commandID ready and flushes held turns in order off the caller's goroutine.
@@ -1381,7 +1398,13 @@ func (g *TerminalTurnGate) flush(commandID string) {
 		h.fallback.Stop()
 	}
 	for _, text := range h.turns {
-		if !typist(commandID, text) {
+		typed := typist(commandID, text)
+		for typed == commands.GuardedInputLineBusy && g.IsStarted(commandID) {
+			// The caller was told that it is delivered, so it is not dropped while the terminal runs.
+			g.logger.Warn("a held turn still waits for the input line", "commandId", commandID)
+			typed = typist(commandID, text)
+		}
+		if typed != commands.GuardedInputWritten {
 			g.logger.Warn("command stopped before held turn could be typed", "commandId", commandID)
 			return
 		}
@@ -1400,7 +1423,7 @@ type AgentScopedCommands struct {
 	ownedSession     func() string
 	harness          func() string
 	launched         func(commandID string, cmd *commands.Command)
-	typed            func(commandID, text string) bool
+	typed            func(commandID, text string) commands.GuardedInput
 }
 
 var _ codingagents.AgentCommands = (*AgentScopedCommands)(nil)
@@ -1504,7 +1527,7 @@ func (a *AgentScopedCommands) ChatRename(commandID, name string) bool {
 	return a.delegate.ChatRename(commandID, name)
 }
 
-func (a *AgentScopedCommands) SendKeystrokes(commandID, text string) bool {
+func (a *AgentScopedCommands) SendKeystrokes(commandID, text string) commands.GuardedInput {
 	return a.typed(commandID, text)
 }
 

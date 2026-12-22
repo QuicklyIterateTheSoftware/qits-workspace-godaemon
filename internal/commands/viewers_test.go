@@ -179,3 +179,48 @@ func TestAHeldInputLineKeepsKeystrokesAndOtherTurnsOut(t *testing.T) {
 		end()
 	}
 }
+
+func TestWaitingForTheInputLine(t *testing.T) {
+	reg, _, _ := viewerTerminal(t, "exec cat")
+	end, _ := reg.BeginTyping("t")
+	if _, claimed := reg.WaitTyping("t", 10*time.Millisecond); claimed != GuardedInputLineBusy {
+		t.Fatal(claimed)
+	}
+	wait := func() chan GuardedInput {
+		got := make(chan GuardedInput, 1)
+		go func() {
+			end, claimed := reg.WaitTyping("t", time.Minute)
+			if claimed == GuardedInputWritten {
+				end()
+			}
+			got <- claimed
+		}()
+		time.Sleep(20 * time.Millisecond)
+		return got
+	}
+	waiter := wait()
+	end()
+	if claimed := <-waiter; claimed != GuardedInputWritten {
+		t.Fatal(claimed)
+	}
+
+	// The terminal ends while its line is taken: whoever waits returns.
+	end, ok := reg.BeginTyping("t")
+	if !ok {
+		t.Fatal("the line was not given back")
+	}
+	waiter = wait()
+	reg.Terminate("t")
+	select {
+	case claimed := <-waiter:
+		if claimed != GuardedInputNotRunning {
+			t.Fatal(claimed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waits for a terminal that ended")
+	}
+	end()
+	if _, claimed := reg.WaitTyping("t", time.Minute); claimed != GuardedInputNotRunning {
+		t.Fatal(claimed)
+	}
+}

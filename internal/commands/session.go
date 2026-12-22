@@ -43,8 +43,8 @@ type CommandSession struct {
 	outLine strings.Builder // reader goroutine only
 
 	// Lock order: typing, person, stdin.
-	typingLock sync.Mutex // held by the one server turn that needs the input line for itself
-	personLock sync.Mutex // held while the person's keystrokes have to wait
+	typing     chan struct{} // holds one value while a server turn has the input line for itself
+	personLock sync.Mutex    // held while the person's keystrokes have to wait
 	stdinLock  sync.Mutex
 	inLine     strings.Builder // guarded by stdinLock
 	draft      DraftTracker
@@ -53,6 +53,7 @@ type CommandSession struct {
 	transcript   []byte
 
 	terminatedManually atomic.Bool
+	ended              chan struct{} // closed when the terminal gives no more output
 	finished           chan struct{}
 	exitCode           atomic.Int32
 }
@@ -79,6 +80,8 @@ func newCommandSession(
 		onActivity:   onActivity,
 		onChunk:      onChunk,
 		alive:        true,
+		typing:       make(chan struct{}, 1),
+		ended:        make(chan struct{}),
 		finished:     make(chan struct{}),
 	}
 	s.cond = sync.NewCond(&s.mu)
@@ -106,6 +109,7 @@ func (s *CommandSession) readLoop() {
 		s.readerDone = true
 		s.cond.Broadcast()
 		s.mu.Unlock()
+		close(s.ended)
 		s.finish()
 	}()
 
@@ -214,6 +218,38 @@ func (s *CommandSession) Detach(sink CommandOutputSink) {
 	}
 	s.sinks = kept
 }
+
+// tryTyping claims the input line, unless another server turn has it.
+func (s *CommandSession) tryTyping() bool {
+	select {
+	case s.typing <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitTyping claims the input line once it is free. It gives up when the terminal ends, or after timeout.
+func (s *CommandSession) waitTyping(timeout time.Duration) GuardedInput {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case s.typing <- struct{}{}:
+	case <-s.ended:
+		return GuardedInputNotRunning
+	case <-timer.C:
+		return GuardedInputLineBusy
+	}
+	select {
+	case <-s.ended: // both were ready
+		s.endTyping()
+		return GuardedInputNotRunning
+	default:
+		return GuardedInputWritten
+	}
+}
+
+func (s *CommandSession) endTyping() { <-s.typing }
 
 // WriteInput forwards server-originated bytes to the PTY without updating the
 // draft flag.

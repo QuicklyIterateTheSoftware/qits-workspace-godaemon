@@ -345,22 +345,36 @@ func (r *CommandRegistry) BeginTyping(commandID string) (end func(), ok bool) {
 	if s == nil {
 		return func() {}, true
 	}
-	if !s.typingLock.TryLock() {
+	if !s.tryTyping() {
 		return nil, false
 	}
-	return s.typingLock.Unlock, true
+	return s.endTyping, true
+}
+
+// WaitTyping is BeginTyping that waits while another turn has the line, at most timeout. Only with
+// GuardedInputWritten the line is claimed, and end has to be called. GuardedInputLineBusy: the time
+// is over. GuardedInputNotRunning: there is no terminal, or it ended.
+func (r *CommandRegistry) WaitTyping(commandID string, timeout time.Duration) (end func(), claimed GuardedInput) {
+	s := r.Session(commandID)
+	if s == nil {
+		return nil, GuardedInputNotRunning
+	}
+	if claimed = s.waitTyping(timeout); claimed != GuardedInputWritten {
+		return nil, claimed
+	}
+	return s.endTyping, claimed
 }
 
 // HoldInputLine is BeginTyping, and the person's keystrokes wait until end is called.
 func (r *CommandRegistry) HoldInputLine(commandID string) (end func(), ok bool) {
 	s := r.Session(commandID)
-	if s == nil || !s.typingLock.TryLock() {
+	if s == nil || !s.tryTyping() {
 		return nil, false
 	}
 	s.personLock.Lock()
 	return func() {
 		s.personLock.Unlock()
-		s.typingLock.Unlock()
+		s.endTyping()
 	}, true
 }
 

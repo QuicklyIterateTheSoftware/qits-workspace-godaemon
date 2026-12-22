@@ -6,9 +6,7 @@ import (
 	"sync"
 )
 
-// GuardedInput reports what became of keystrokes the server offered a terminal
-// on the condition that the person has nothing unsent in its input line.
-// Matches Java's GuardedInput enum 1:1.
+// GuardedInput reports what became of keystrokes the server offered a terminal.
 type GuardedInput int
 
 const (
@@ -20,6 +18,9 @@ const (
 	// GuardedInputNotRunning indicates nothing was written because the command is
 	// not a running terminal session.
 	GuardedInputNotRunning
+	// GuardedInputLineBusy indicates nothing was written because other typed text had the
+	// input line all the time that the caller could wait. The terminal runs.
+	GuardedInputLineBusy
 )
 
 // String returns the exact Java enum name.
@@ -31,6 +32,8 @@ func (g GuardedInput) String() string {
 		return "HELD_FOR_DRAFT"
 	case GuardedInputNotRunning:
 		return "NOT_RUNNING"
+	case GuardedInputLineBusy:
+		return "LINE_BUSY"
 	default:
 		return "UNKNOWN"
 	}

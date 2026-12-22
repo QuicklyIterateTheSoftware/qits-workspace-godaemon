@@ -162,12 +162,15 @@ func (f *covARFakeAgentCommands) ChatRename(commandID, name string) bool {
 	return f.chatRenameOK
 }
 
-func (f *covARFakeAgentCommands) SendKeystrokes(commandID, text string) bool {
+func (f *covARFakeAgentCommands) SendKeystrokes(commandID, text string) commands.GuardedInput {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lastCommandID = commandID
 	f.lastChatText = text
-	return f.keystrokesOK
+	if !f.keystrokesOK {
+		return commands.GuardedInputNotRunning
+	}
+	return commands.GuardedInputWritten
 }
 
 func (f *covARFakeAgentCommands) HasDraft(string) bool {
@@ -978,8 +981,8 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 func TestCovARTerminalTurnGate(t *testing.T) {
 	var mu sync.Mutex
 	var typed []string
-	allow := true
-	gate := NewTerminalTurnGate(func(cmdID, text string) bool {
+	allow := commands.GuardedInputWritten
+	gate := NewTerminalTurnGate(func(cmdID, text string) commands.GuardedInput {
 		mu.Lock()
 		defer mu.Unlock()
 		typed = append(typed, cmdID+":"+text)
@@ -994,7 +997,7 @@ func TestCovARTerminalTurnGate(t *testing.T) {
 		t.Fatal("expected c1 not started")
 	}
 	// Type holds before Started.
-	if !gate.Type("c1", "first") || !gate.Type("c1", "second") {
+	if gate.Type("c1", "first") != commands.GuardedInputWritten || gate.Type("c1", "second") != commands.GuardedInputWritten {
 		t.Fatal("expected Type to hold")
 	}
 	// Started flushes held turns.
@@ -1021,11 +1024,11 @@ func TestCovARTerminalTurnGate(t *testing.T) {
 		t.Fatal("expected c2 forgotten")
 	}
 	// Timeout flush path.
-	shortGate := NewTerminalTurnGate(func(cmdID, text string) bool {
+	shortGate := NewTerminalTurnGate(func(cmdID, text string) commands.GuardedInput {
 		mu.Lock()
 		defer mu.Unlock()
 		typed = append(typed, "t:"+cmdID+":"+text)
-		return false // stops flushing remaining held turns
+		return commands.GuardedInputNotRunning // stops flushing remaining held turns
 	}, 10*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	defer shortGate.Close()
 	shortGate.Type("c3", "one")
@@ -1066,9 +1069,9 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 		launched: func(id string, _ *commands.Command) {
 			launched = append(launched, id)
 		},
-		typed: func(id, text string) bool {
+		typed: func(id, text string) commands.GuardedInput {
 			typedCalls = append(typedCalls, id+":"+text)
-			return true
+			return commands.GuardedInputWritten
 		},
 	}
 
@@ -1084,7 +1087,7 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 	if _, err := scoped.LaunchChat("c", "echo chat", nil, "pre-2", nil, nil, nil, commands.AgentLaunchMetadata{AgentType: "CLAUDE"}); err != nil {
 		t.Fatal(err)
 	}
-	if !scoped.ChatSend("pre-2", "hi") || !scoped.ChatRename("pre-2", "nm") || !scoped.SendKeystrokes("pre-1", "k") {
+	if !scoped.ChatSend("pre-2", "hi") || !scoped.ChatRename("pre-2", "nm") || scoped.SendKeystrokes("pre-1", "k") != commands.GuardedInputWritten {
 		t.Fatal("expected scoped delegates to succeed")
 	}
 	if !scoped.HasDraft("pre-1") || scoped.SendKeystrokesUnlessDraft("pre-1", "k") != commands.GuardedInputWritten {

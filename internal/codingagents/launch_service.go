@@ -59,6 +59,14 @@ type chatName struct {
 	surfaceKey string
 }
 
+const (
+	renameCommand = "/rename "
+
+	// maxLaunchScript is the longest launch script. The shell gets it as one argument, for which Linux
+	// allows 128 KiB; the rest is for what is written in front of it.
+	maxLaunchScript = 120 * 1024
+)
+
 type interactiveName struct {
 	mu         sync.Mutex
 	entityKey  string
@@ -295,7 +303,7 @@ func (s *AgentLaunchService) deliverRename(commandID string, sess *interactiveNa
 	if sess.pending == "" || sess.state != "IDLE" {
 		return true
 	}
-	switch s.commands.SendKeystrokesUnlessDraft(commandID, "/rename "+sess.pending) {
+	switch s.commands.SendKeystrokesUnlessDraft(commandID, renameCommand+sess.pending) {
 	case commands.GuardedInputWritten:
 		sess.carried = sess.pending
 		sess.pending = ""
@@ -464,13 +472,14 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	}
 	pinned.TrackActivity = req.TrackActivity
 	cfg := s.configurationFor(surface)
-	turns := s.openingTurns(cfg, req)
-	firstTurn := ""
-	if len(turns) > 0 {
-		firstTurn = turns[0]
-	}
+	// All that is said first is one launch prompt: text typed while the harness starts can be cut.
+	prompt := strings.Join(s.openingTurns(cfg, req), "\n\n")
 	entityKey := s.rememberEntity(req)
-	rendered, err := s.RenderedInteractive(req.Scope, surface, firstTurn, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
+	rendered, err := s.RenderedInteractive(req.Scope, surface, prompt, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
+	tooLong := err == nil && len(rendered.Spec.Script) > maxLaunchScript
+	if tooLong { // the harness would not start at all, so the prompt is typed
+		rendered, err = s.RenderedInteractive(req.Scope, surface, "", pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
+	}
 	if err != nil {
 		return commands.Command{}, err
 	}
@@ -519,10 +528,8 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	if s.transcriptTail != nil {
 		s.transcriptTail.StartTail(cmd.ID, agentType)
 	}
-	if len(turns) > 1 {
-		for _, turn := range turns[1:] {
-			s.commands.SendKeystrokes(cmd.ID, turn)
-		}
+	if tooLong {
+		s.commands.SendKeystrokes(cmd.ID, prompt)
 	}
 	return cmd, nil
 }

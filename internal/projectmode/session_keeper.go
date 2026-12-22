@@ -106,7 +106,7 @@ func (c scrubbingAgentCommands) ChatRename(commandID, name string) bool {
 	return c.inner.ChatRename(commandID, name)
 }
 
-func (c scrubbingAgentCommands) SendKeystrokes(commandID, text string) bool {
+func (c scrubbingAgentCommands) SendKeystrokes(commandID, text string) commands.GuardedInput {
 	return c.inner.SendKeystrokes(commandID, text)
 }
 

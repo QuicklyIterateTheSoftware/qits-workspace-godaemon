@@ -533,7 +533,7 @@ func (s *stubAgentCommands) LaunchChat(_, _ string, env map[string]string, _ str
 }
 func (s *stubAgentCommands) ChatSend(string, string) bool                { return true }
 func (s *stubAgentCommands) ChatRename(string, string) bool              { return true }
-func (s *stubAgentCommands) SendKeystrokes(string, string) bool          { return true }
+func (s *stubAgentCommands) SendKeystrokes(string, string) commands.GuardedInput { return commands.GuardedInputWritten }
 func (s *stubAgentCommands) HasDraft(string) bool                        { return true }
 func (s *stubAgentCommands) SendKeystrokesUnlessDraft(string, string) commands.GuardedInput {
 	return commands.GuardedInputWritten
@@ -561,7 +561,7 @@ func TestScrubWrappersAndCredentialStoreEdgeCases(t *testing.T) {
 	ac := ScrubAgentCommands(stub)
 	_, _ = ac.LaunchAgent("n", "s", true, map[string]string{"K": "v"}, "c1", nil, nil, commands.AgentLaunchMetadata{})
 	_, _ = ac.LaunchChat("n", "s", map[string]string{"K": "v"}, "c2", nil, nil, nil, commands.AgentLaunchMetadata{})
-	if !ac.ChatSend("c", "t") || !ac.ChatRename("c", "n") || !ac.SendKeystrokes("c", "t") ||
+	if !ac.ChatSend("c", "t") || !ac.ChatRename("c", "n") || ac.SendKeystrokes("c", "t") != commands.GuardedInputWritten ||
 		!ac.HasDraft("c") || ac.SendKeystrokesUnlessDraft("c", "t") != commands.GuardedInputWritten ||
 		ac.ReportAgentSession("c", "s", "p") != nil || !ac.OwnsSession("s") {
 		t.Fatalf("unexpected ScrubAgentCommands delegation")

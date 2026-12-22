@@ -1,6 +1,7 @@
 package codingagents
 
 import (
+	"strings"
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
@@ -30,7 +31,9 @@ type AgentCommands interface {
 
 	ChatSend(commandID, text string) bool
 	ChatRename(commandID, name string) bool
-	SendKeystrokes(commandID, text string) bool
+	// SendKeystrokes types text and Enter. It waits while another text has the input line; anything
+	// but GuardedInputWritten means that text was not submitted.
+	SendKeystrokes(commandID, text string) commands.GuardedInput
 	HasDraft(commandID string) bool
 	SendKeystrokesUnlessDraft(commandID, text string) commands.GuardedInput
 	ReportAgentSession(commandID, sessionID, transcriptPath string) error
@@ -44,6 +47,8 @@ type CommandsAgentCommands struct {
 	commands *commands.CommandService
 	registry *commands.CommandRegistry
 	store    *commands.CommandStore
+
+	typingWait time.Duration
 }
 
 var _ AgentCommands = (*CommandsAgentCommands)(nil)
@@ -58,6 +63,8 @@ func NewCommandsAgentCommands(
 		commands: cmdService,
 		registry: registry,
 		store:    store,
+
+		typingWait: TypingWait,
 	}
 }
 
@@ -93,8 +100,8 @@ func (c *CommandsAgentCommands) ChatRename(commandID, name string) bool {
 	return c.registry.ChatRename(commandID, name)
 }
 
-func (c *CommandsAgentCommands) SendKeystrokes(commandID, text string) bool {
-	return c.typeTurn(commandID, text, false) == commands.GuardedInputWritten
+func (c *CommandsAgentCommands) SendKeystrokes(commandID, text string) commands.GuardedInput {
+	return c.typeTurn(commandID, text, false)
 }
 
 func (c *CommandsAgentCommands) HasDraft(commandID string) bool {
@@ -105,11 +112,19 @@ func (c *CommandsAgentCommands) SendKeystrokesUnlessDraft(commandID, text string
 	return c.typeTurn(commandID, text, true)
 }
 
+// typeTurn has the input line for itself from the first character to the Enter: a harness takes two
+// texts typed at the same time as one (qits-4749).
 func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) commands.GuardedInput {
 	if guarded {
 		end, ok := c.registry.BeginTyping(commandID)
 		if !ok {
 			return commands.GuardedInputHeldForDraft // another turn's text is in the input line
+		}
+		defer end()
+	} else {
+		end, claimed := c.registry.WaitTyping(commandID, c.typingWait)
+		if claimed != commands.GuardedInputWritten {
+			return claimed
 		}
 		defer end()
 	}
@@ -134,6 +149,9 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 	time.Sleep(SubmitPause)
 	if !c.registry.Input(commandID, TurnEnter()) {
 		return commands.GuardedInputNotRunning
+	}
+	if strings.HasPrefix(text, renameCommand) {
+		time.Sleep(SubmitPause) // the harness takes the command before the next text comes
 	}
 	return commands.GuardedInputWritten
 }

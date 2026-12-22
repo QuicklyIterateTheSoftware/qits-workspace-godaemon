@@ -646,9 +646,11 @@ paths:
         files are there, with the text as its opening turn (`restarted: true`). So `delivered` is
         true whenever the agent is known here.
 
-        **The keystroke caveat is kept.** A TUI that is still starting has no prompt to type into
-        yet, and this route does not buffer for it. `delivered` means the bytes were accepted for a
-        live session, never that a prompt consumed them.
+        **A terminal gets one text at a time.** The text waits while another one, such as a rename,
+        has the input line. After 20 s nothing is typed and the answer is a `503`; send it again.
+        While the harness is still starting, the text is held in memory until its `SessionStart`.
+        `delivered` means that the text was accepted for a live session, never that a prompt
+        consumed it.
 
         **An ad-hoc agent's terminal has a person at it.** The text waits (`held: true`) until the
         hooks say that the harness is idle at its prompt, and the person has pressed no key since
@@ -2341,7 +2343,7 @@ components:
           type: boolean
           description: |
             Whether the bytes were accepted for a live session. **Not** whether a prompt consumed
-            them: a TUI that is still starting has no prompt to type into yet.
+            them: text for a harness that is still starting is held until it has a prompt.
         restarted:
           type: boolean
           description: |

@@ -21,6 +21,10 @@ const (
 	// TerminalChunkPause spaces consecutive chunks apart.
 	TerminalChunkPause = 30 * time.Millisecond
 
+	// TypingWait is how long a text waits while another one has the input line. With the typing it has
+	// to stay below the 30 s after which qits-workspaces gives up on the call and sends the text again.
+	TypingWait = 20 * time.Second
+
 	// DefaultTerminalTurnTimeout is how long TerminalTurnGate waits for SessionStart.
 	DefaultTerminalTurnTimeout = 60 * time.Second
 )

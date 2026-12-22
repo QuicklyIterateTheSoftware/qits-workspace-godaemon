@@ -211,11 +211,11 @@ func (f *fakeAgentCommands) ChatRename(commandID, name string) bool {
 	return f.chatRenameOK
 }
 
-func (f *fakeAgentCommands) SendKeystrokes(commandID, text string) bool {
+func (f *fakeAgentCommands) SendKeystrokes(commandID, text string) commands.GuardedInput {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keystrokes = append(f.keystrokes, commandID+":"+text)
-	return true
+	return commands.GuardedInputWritten
 }
 
 func (f *fakeAgentCommands) HasDraft(_ string) bool { return false }
@@ -589,8 +589,8 @@ func TestCommandsAgentCommandsAdapter(t *testing.T) {
 	if adapter.ChatRename("missing", "name") {
 		t.Fatal("expected false for missing command")
 	}
-	if adapter.SendKeystrokes("missing", "hi") {
-		t.Fatal("expected false for missing command")
+	if adapter.SendKeystrokes("missing", "hi") != commands.GuardedInputNotRunning {
+		t.Fatal("expected NotRunning for missing command")
 	}
 	if adapter.HasDraft("missing") {
 		t.Fatal("expected false for missing command")
@@ -625,8 +625,8 @@ func TestCommandsAgentCommandsAdapter(t *testing.T) {
 	if err := adapter.ReportAgentSession(cmd.ID, "00000000-0000-4000-8000-000000000011", ""); err != nil {
 		t.Fatalf("ReportAgentSession failed: %v", err)
 	}
-	if !adapter.SendKeystrokes(cmd.ID, "hi") {
-		t.Fatal("expected SendKeystrokes true")
+	if adapter.SendKeystrokes(cmd.ID, "hi") != commands.GuardedInputWritten {
+		t.Fatal("expected the text to be typed")
 	}
 	if got := adapter.SendKeystrokesUnlessDraft(cmd.ID, "hello"); got != commands.GuardedInputWritten {
 		t.Fatalf("expected GuardedInputWritten, got %v", got)
@@ -855,6 +855,27 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	}
 	svc.OnActivity(intCmd2.ID, "ENDED")
 	fcmd.exitListeners[intCmd2.ID](intCmd2.ID, 0, false)
+
+	// All opening turns are in the launch prompt; nothing is typed.
+	const initial = "Branch main commit deadbeef project qits"
+	open := func(text string) string {
+		t.Helper()
+		if _, err := svc.LaunchInteractive(AgentLaunchRequest{
+			Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat, InitialContext: text,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return fcmd.launchedAgents[len(fcmd.launchedAgents)-1].script
+	}
+	if script := open("Do it."); !strings.Contains(script, "'"+initial+"\n\nDo it.'") || len(fcmd.keystrokes) != 0 {
+		t.Fatalf("typed %q, launched %s", fcmd.keystrokes, script)
+	}
+	// Linux starts no program with an argument over 128 KiB, so such a prompt is typed.
+	long := strings.Repeat("x", 128*1024)
+	if script := open(long); strings.Contains(script, initial) || len(script) > maxLaunchScript ||
+		len(fcmd.keystrokes) != 1 || !strings.HasSuffix(fcmd.keystrokes[0], ":"+initial+"\n\n"+long) {
+		t.Fatalf("%d typed, a script of %d bytes", len(fcmd.keystrokes), len(script))
+	}
 
 	// Nothing is typed into a person's terminal to rename it.
 	typed := len(fcmd.guardedCalls)

@@ -562,7 +562,7 @@ func (s *wsStubHarness) ChatSend(cmdID, text string) bool { return s.real.ChatSe
 func (s *wsStubHarness) ChatRename(cmdID, name string) bool {
 	return s.real.ChatRename(cmdID, name)
 }
-func (s *wsStubHarness) SendKeystrokes(cmdID, text string) bool {
+func (s *wsStubHarness) SendKeystrokes(cmdID, text string) commands.GuardedInput {
 	return s.real.SendKeystrokes(cmdID, text)
 }
 func (s *wsStubHarness) HasDraft(cmdID string) bool { return s.real.HasDraft(cmdID) }
