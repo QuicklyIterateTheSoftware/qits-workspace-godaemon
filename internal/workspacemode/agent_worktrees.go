@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -320,10 +321,13 @@ func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) err
 	var added GitOut
 	switch {
 	case HasRef(w.base, "refs/heads/"+wrapperBranch):
+		w.fetchMissing(wrapper, "refs/heads/"+wrapperBranch)
 		added = Git(w.base, "worktree", "add", dir, wrapperBranch)
 	case HasRef(w.base, "refs/remotes/origin/"+wrapperBranch):
+		w.fetchMissing(wrapper, "refs/remotes/origin/"+wrapperBranch)
 		added = Git(w.base, "worktree", "add", "--track", "-b", wrapperBranch, dir, "origin/"+wrapperBranch)
 	default:
+		w.fetchMissing(wrapper, startPointFor(w.base, wrapper))
 		added = Git(w.base, "worktree", "add", "--no-track", "-b", wrapperBranch, dir, startPointFor(w.base, wrapper))
 	}
 	if !added.OK() {
@@ -344,9 +348,45 @@ func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
 	}
 	repository := w.DirOf(repo)
 	Git(repository, "worktree", "prune")
-	added := Git(repository, "worktree", "add", "--detach", target, startPointFor(repository, repo))
+	start := startPointFor(repository, repo)
+	w.fetchMissing(repo, start)
+	added := Git(repository, "worktree", "add", "--detach", target, start)
 	if !added.OK() {
 		w.logger.Warn("no worktree for submodule", "path", repo.Path, "target", target, "err", added.Message())
+	}
+}
+
+// missingPerFetch bounds the objects one fetch names on its command line.
+const missingPerFetch = 2000
+
+// fetchMissing fetches the file contents of commit that repo's clone does not hold
+// (PartialCloneFilter). A checkout would ask for them itself, but it runs with no
+// credential, as it can run programs that the clone's config names (qits-4792). What
+// cannot be fetched is a warning: the checkout then says what it misses.
+func (w *AgentWorktrees) fetchMissing(repo Repo, commit string) {
+	repository := w.DirOf(repo)
+	listed := GitRunWithLimit(repository, nil, DefaultGitExecTimeout, 0,
+		"rev-list", "--objects", "--no-walk", "--missing=print", commit, "--")
+	var missing []string
+	for line := range strings.Lines(listed.Stdout) {
+		if id, ok := strings.CutPrefix(strings.TrimSpace(line), "?"); ok {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	if tampered := GitConfigViolations(repository, repo.OriginURL); len(tampered) > 0 {
+		w.logger.Warn("not fetching missing file contents: clone config tampered", "path", repo.Path, "violations", tampered)
+		return
+	}
+	for ids := range slices.Chunk(missing, missingPerFetch) {
+		args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+			PartialCloneFilter, "origin"}, ids...)
+		if fetched := GitNetwork(repository, WorkspaceCredential(), args...); !fetched.OK() {
+			w.logger.Warn("could not fetch missing file contents", "path", repo.Path, "err", fetched.Message())
+			return
+		}
 	}
 }
 
