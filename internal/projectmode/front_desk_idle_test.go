@@ -116,7 +116,7 @@ func newIdleTestInbox(state string, transcript *[]string, sched Scheduler, now *
 	return inbox, sess
 }
 
-func TestPromptTypedWhenTranscriptShowsTurnEndedDespiteStaleWaiting(t *testing.T) {
+func TestPromptTypedWhenTranscriptShowsTurnEndedDespiteStaleBusy(t *testing.T) {
 	now := idleTestNow
 	transcript := []string{
 		userLine(now-10*60_000, "hi"),
@@ -124,7 +124,7 @@ func TestPromptTypedWhenTranscriptShowsTurnEndedDespiteStaleWaiting(t *testing.T
 		systemLine(now-9*60_000+10, "turn_duration"),
 	}
 	sched := &syncScheduler{}
-	inbox, sess := newIdleTestInbox(AgentStateWaiting, &transcript, sched, &now)
+	inbox, sess := newIdleTestInbox(AgentStateBusy, &transcript, sched, &now)
 
 	out := inbox.Prompt("desk trigger m1")
 	if out.Kind != PromptDelivered {
@@ -165,7 +165,7 @@ func TestQueuedPromptTypedByScheduledRetryWithoutOnActivity(t *testing.T) {
 	// A turn is running: the prompt queues behind it.
 	transcript := []string{userLine(now-60_000, "hi"), assistantToolUse(now - 50_000)}
 	sched := &syncScheduler{}
-	inbox, sess := newIdleTestInbox(AgentStateWaiting, &transcript, sched, &now)
+	inbox, sess := newIdleTestInbox(AgentStateBusy, &transcript, sched, &now)
 
 	if out := inbox.Prompt("m1"); out.Kind != PromptQueued {
 		t.Fatalf("expected PromptQueued, got %+v", out)
@@ -184,7 +184,7 @@ func TestQueuedPromptTypedByScheduledRetryWithoutOnActivity(t *testing.T) {
 		t.Fatalf("expected exactly one retry pending, got %d", len(sched.tasks))
 	}
 
-	// The turn ends (the hook state stays WAITING); the next retry, past the grace, types it.
+	// The turn ends (the hook state stays BUSY); the next retry, past the grace, types it.
 	transcript = append(transcript, `{"type":"user","timestamp":"`+tsAt(now-40_000)+`","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}`,
 		assistantEndTurn(now-35_000))
 	now += FrontDeskStartGrace.Milliseconds()
@@ -272,5 +272,41 @@ func TestTurnCarriesIdleSince(t *testing.T) {
 	turn, _ = inbox.Turn("m1", "")
 	if turn.IdleSince == nil || *turn.IdleSince != tsAt(now-39_000) {
 		t.Fatalf("expected idleSince %s, got %v", tsAt(now-39_000), turn.IdleSince)
+	}
+}
+
+// qits-4738 follow-up: the main turn ended long ago, but the stored state is WAITING because a
+// background subagent's permission dialog is open in the main session. Neither the prompt nor
+// the retry may type into it, and the turn answer must not call the desk idle.
+func TestWaitingAfterMainTurnEndedNeverTypes(t *testing.T) {
+	now := idleTestNow
+	transcript := []string{
+		userLine(now-10*60_000, "hi"),
+		assistantEndTurn(now - 9*60_000),
+		systemLine(now-9*60_000+10, "turn_duration"),
+	}
+	sched := &syncScheduler{}
+	inbox, sess := newIdleTestInbox(AgentStateWaiting, &transcript, sched, &now)
+
+	if out := inbox.Prompt("desk trigger m1"); out.Kind != PromptQueued {
+		t.Fatalf("expected PromptQueued while WAITING, got %+v", out)
+	}
+	for i := 0; i < 3; i++ {
+		now += FrontDeskStartGrace.Milliseconds()
+		sched.runNext()
+	}
+	if len(sess.sent) != 0 || inbox.Queued() != 1 {
+		t.Fatalf("expected nothing typed while WAITING, sent=%v queued=%d", sess.sent, inbox.Queued())
+	}
+	if turn, _ := inbox.Turn("m1", ""); turn.IdleSince != nil {
+		t.Fatalf("expected idleSince nil while WAITING, got %v", *turn.IdleSince)
+	}
+
+	// A hook ends WAITING (idle_prompt, qits-4736): the retry types it.
+	sess.states["fd-1"] = AgentStateIdle
+	now += FrontDeskStartGrace.Milliseconds()
+	sched.runNext()
+	if len(sess.sent) != 1 || sess.sent[0] != "fd-1:desk trigger m1" {
+		t.Fatalf("expected the turn typed once IDLE, sent=%v", sess.sent)
 	}
 }
