@@ -213,6 +213,7 @@ func anyParams(in map[string]string) map[string]any {
 // handler and /projects/container/{id}/... to the current project-mode handler.
 type dualFront struct {
 	url     string
+	handler http.Handler
 	mu      sync.Mutex
 	wsAPI   *workspacemode.WorkspaceAPI
 	pjAPI   http.Handler
@@ -222,7 +223,7 @@ type dualFront struct {
 func newDualFront(t *testing.T) *dualFront {
 	t.Helper()
 	f := &dualFront{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		ws, pj := f.wsAPI, f.pjAPI
 		f.mu.Unlock()
@@ -253,7 +254,8 @@ func newDualFront(t *testing.T) *dualFront {
 			return
 		}
 		http.Error(w, "unexpected path prefix: "+path, http.StatusNotFound)
-	}))
+	})
+	srv := httptest.NewServer(f.handler)
 	t.Cleanup(srv.Close)
 	t.Cleanup(f.reset)
 	f.url = srv.URL
