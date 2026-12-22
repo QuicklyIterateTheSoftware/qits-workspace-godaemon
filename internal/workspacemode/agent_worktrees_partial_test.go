@@ -2,6 +2,7 @@ package workspacemode
 
 import (
 	"bytes"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cgi"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -18,12 +20,20 @@ func TestAnAgentsCheckoutHoldsWhatThePartialCloneLacks(t *testing.T) {
 	tmp := t.TempDir()
 	hosted := filepath.Join(tmp, "host")
 	backend := strings.TrimSpace(Git(tmp, "--exec-path").Stdout) + "/git-http-backend"
+	var strict atomic.Bool
 	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, token, _ := r.BasicAuth(); token != "tok" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="git"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		body, _ := io.ReadAll(r.Body)
+		if strict.Load() && bytes.Contains(body, []byte("have ")) {
+			// qits-githost sends no content of a commit that the clone says it has.
+			http.Error(w, "nothing to send", http.StatusInternalServerError)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		(&cgi.Handler{Path: backend, Env: []string{"GIT_PROJECT_ROOT=" + hosted, "GIT_HTTP_EXPORT_ALL=1"}}).ServeHTTP(w, r)
 	}))
 	defer host.Close()
@@ -72,6 +82,7 @@ func TestAnAgentsCheckoutHoldsWhatThePartialCloneLacks(t *testing.T) {
 	logs := &bytes.Buffer{}
 	worktrees := NewAgentWorktrees(base, filepath.Join(tmp, "agents"), "wrapper")
 	worktrees.SetLogger(slog.New(slog.NewTextHandler(logs, nil)))
+	strict.Store(true)
 	dir, err := worktrees.Ensure("a1", "external/a1")
 	if err != nil {
 		t.Fatal(err)

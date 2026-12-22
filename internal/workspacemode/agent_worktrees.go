@@ -381,7 +381,9 @@ func (w *AgentWorktrees) fetchMissing(repo Repo, commit string) {
 		return
 	}
 	for ids := range slices.Chunk(missing, missingPerFetch) {
-		args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+		// As git does for a fetch of its own: told of the commits here, the git host takes
+		// their contents for held and sends nothing.
+		args := append([]string{"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
 			PartialCloneFilter, "origin"}, ids...)
 		if fetched := GitNetwork(repository, WorkspaceCredential(), args...); !fetched.OK() {
 			w.logger.Warn("could not fetch missing file contents", "path", repo.Path, "err", fetched.Message())
