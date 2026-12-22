@@ -223,8 +223,13 @@ func TestCommandSocketsChatFramesAndInterrupt(t *testing.T) {
 	waitUntil(t, func() bool { return mock != nil && mock.interrupted.Load() }, 5*time.Second)
 }
 
-func awaitWSContains(t *testing.T, ctx context.Context, conn *websocket.Conn, needle string) {
+// awaitWSContains reads until needle came, at most 20 s, and returns all it
+// read. One message may carry more than needle: what came with it is not read
+// again by the next call.
+func awaitWSContains(t *testing.T, ctx context.Context, conn *websocket.Conn, needle string) string {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	var buf strings.Builder
 	for {
 		_, data, err := conn.Read(ctx)
@@ -236,7 +241,7 @@ func awaitWSContains(t *testing.T, ctx context.Context, conn *websocket.Conn, ne
 		}
 		buf.Write(data)
 		if strings.Contains(buf.String(), needle) {
-			return
+			return buf.String()
 		}
 	}
 }

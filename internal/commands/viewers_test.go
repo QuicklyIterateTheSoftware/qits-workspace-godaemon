@@ -158,8 +158,9 @@ func TestAHeldInputLineKeepsKeystrokesAndOtherTurnsOut(t *testing.T) {
 	}
 	end()
 	<-typed
-	awaitWSContains(t, t.Context(), conn, "turn-text")
-	awaitWSContains(t, t.Context(), conn, "person")
+	if got := awaitWSContains(t, t.Context(), conn, "person"); !strings.Contains(got, "turn-text") {
+		t.Fatalf("the person's keystrokes came before the turn: %q", got)
+	}
 	reg.PersonInput("t", []byte("\x1b[I")) // a focus report is no key
 	if got := reg.PersonKeys("t"); got != 1 {
 		t.Fatalf("%d inputs", got)
