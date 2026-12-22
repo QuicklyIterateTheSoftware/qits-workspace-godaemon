@@ -419,6 +419,7 @@ func (r *Runtime) wireCommands(worktrees *AgentWorktrees) {
 	wsCtx := NewDaemonWorkspaceContext(r.cfg.RepoID, r.cfg.WorkspaceID, nil, nil)
 	store := commands.NewCommandStore()
 	logs := commands.NewCommandLogService(store, nil)
+	logs.SetRedactor(redact.FromEnviron(os.Environ()))
 	cgroupDir := r.opts.CgroupDir
 	if cgroupDir == "" {
 		cgroupDir = ContainerCgroupDir
