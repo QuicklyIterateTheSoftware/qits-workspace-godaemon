@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
 func TestWorkerSchedulerExecutionPanicAndShutdown(t *testing.T) {
@@ -225,34 +226,34 @@ func TestTranscriptHelpersAndAnswerOf(t *testing.T) {
 	if ans.Text != nil || ans.At != nil || ans.SessionID == nil || *ans.SessionID != "s1" || ans.CommandID == nil || *ans.CommandID != "cmd-1" {
 		t.Fatalf("unexpected AnswerOf after reset: %+v", ans)
 	}
-	if at := PromptAt(lines, "first without ts"); at != nil {
+	if at := transcript.PromptAt(lines, "first without ts"); at != nil {
 		t.Fatalf("expected nil timestamp for prompt without ts, got %v", *at)
 	}
-	if at := PromptAt(lines, "marker"); at == nil || *at != "2026-10-01T10:00:00Z" {
+	if at := transcript.PromptAt(lines, "marker"); at == nil || *at != "2026-10-01T10:00:00Z" {
 		t.Fatalf("unexpected PromptAt: %v", at)
 	}
-	if at := PromptAt(lines, "absent"); at != nil {
+	if at := transcript.PromptAt(lines, "absent"); at != nil {
 		t.Fatalf("expected nil PromptAt for absent marker")
 	}
-	if at := LastPromptAt(lines); at == nil || *at != "not-a-timestamp" {
+	if at := transcript.LastPromptAt(lines); at == nil || *at != "not-a-timestamp" {
 		t.Fatalf("unexpected LastPromptAt: %v", at)
 	}
-	if PromptSince(lines, time.Date(2026, 10, 1, 10, 0, 1, 0, time.UTC).UnixMilli()) {
+	if transcript.PromptSince(lines, time.Date(2026, 10, 1, 10, 0, 1, 0, time.UTC).UnixMilli()) {
 		t.Fatalf("expected PromptSince false")
 	}
-	if !PromptSince(lines, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()) {
+	if !transcript.PromptSince(lines, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC).UnixMilli()) {
 		t.Fatalf("expected PromptSince true")
 	}
-	if isPromptContent(123) {
+	if transcript.IsPromptContent(123) {
 		t.Fatalf("expected non-string/slice false")
 	}
-	if isPromptContent([]any{"not-a-map"}) {
+	if transcript.IsPromptContent([]any{"not-a-map"}) {
 		t.Fatalf("expected non-map block false")
 	}
-	if got := extractTextBlocks([]any{"not-a-map", map[string]any{"type": "text", "text": "  "}, map[string]any{"type": "text", "text": "ok"}}); len(got) != 1 || got[0] != "ok" {
+	if got := transcript.TextBlocks([]any{"not-a-map", map[string]any{"type": "text", "text": "  "}, map[string]any{"type": "text", "text": "ok"}}); len(got) != 1 || got[0] != "ok" {
 		t.Fatalf("unexpected extractTextBlocks: %v", got)
 	}
-	if got := extractTextBlocks("plain"); len(got) != 1 || got[0] != "plain" {
+	if got := transcript.TextBlocks("plain"); len(got) != 1 || got[0] != "plain" {
 		t.Fatalf("unexpected extractTextBlocks string: %v", got)
 	}
 }
@@ -287,23 +288,23 @@ func TestQueuedCommandCountsAsPrompt(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := PromptAt(c.lines, c.marker)
+			got := transcript.PromptAt(c.lines, c.marker)
 			if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
 				t.Fatalf("PromptAt = %v, want %v", got, c.want)
 			}
 		})
 	}
-	if got := LastPromptAt([]string{qcString, qcBlocks, qcSide}); got == nil || *got != "2026-12-04T17:26:00.000Z" {
+	if got := transcript.LastPromptAt([]string{qcString, qcBlocks, qcSide}); got == nil || *got != "2026-12-04T17:26:00.000Z" {
 		t.Fatalf("LastPromptAt = %v", got)
 	}
-	if LastPromptAt([]string{qcSide, qcBlank, qcOther}) != nil {
+	if transcript.LastPromptAt([]string{qcSide, qcBlank, qcOther}) != nil {
 		t.Fatalf("LastPromptAt should ignore sidechain, blank and other attachments")
 	}
 	since := time.Date(2026, 12, 4, 17, 25, 0, 0, time.UTC).UnixMilli()
-	if !PromptSince([]string{qcString}, since) {
+	if !transcript.PromptSince([]string{qcString}, since) {
 		t.Fatalf("PromptSince should count queued_command")
 	}
-	if PromptSince([]string{qcString}, since+60_000) || PromptSince([]string{qcSide}, since) {
+	if transcript.PromptSince([]string{qcString}, since+60_000) || transcript.PromptSince([]string{qcSide}, since) {
 		t.Fatalf("PromptSince counted too much")
 	}
 }
@@ -332,7 +333,7 @@ func TestHarnessQueued(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := HarnessQueued(c.lines, c.marker); got != c.want {
+			if got := transcript.HarnessQueued(c.lines, c.marker); got != c.want {
 				t.Fatalf("HarnessQueued = %v, want %v", got, c.want)
 			}
 		})
