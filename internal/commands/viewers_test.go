@@ -127,10 +127,13 @@ func TestTerminalFramesAreWholeCharacters(t *testing.T) {
 	}
 }
 
-func TestHoldPersonInputKeepsKeystrokesOutOfATurn(t *testing.T) {
+func TestAHeldInputLineKeepsKeystrokesAndOtherTurnsOut(t *testing.T) {
 	reg, _, attach := viewerTerminal(t, "exec cat")
 	conn := attach()
-	release := reg.HoldPersonInput("t")
+	end, ok := reg.HoldInputLine("t")
+	if !ok {
+		t.Fatal("the line is taken")
+	}
 	typed := make(chan struct{})
 	go func() {
 		reg.PersonInput("t", []byte("person\r"))
@@ -144,9 +147,35 @@ func TestHoldPersonInputKeepsKeystrokesOutOfATurn(t *testing.T) {
 		t.Fatal("the person's keystrokes did not wait")
 	default:
 	}
-	release()
+	if _, ok := reg.HoldInputLine("t"); ok {
+		t.Fatal("two turns hold the line")
+	}
+	if _, ok := reg.BeginTyping("t"); ok {
+		t.Fatal("two turns type")
+	}
+	if reg.PersonKeys("t") != 0 {
+		t.Fatal("server input or waiting keystrokes were counted")
+	}
+	end()
 	<-typed
 	awaitWSContains(t, t.Context(), conn, "turn-text")
 	awaitWSContains(t, t.Context(), conn, "person")
-	reg.HoldPersonInput("no such command")()
+	reg.PersonInput("t", []byte("\x1b[I")) // a focus report is no key
+	if got := reg.PersonKeys("t"); got != 1 {
+		t.Fatalf("%d inputs", got)
+	}
+	end, ok = reg.BeginTyping("t")
+	if !ok {
+		t.Fatal("the line was not given back")
+	}
+	end()
+
+	if _, ok := reg.HoldInputLine("gone"); ok || reg.PersonKeys("gone") != 0 {
+		t.Fatal("a terminal that does not run")
+	}
+	if end, ok := reg.BeginTyping("gone"); !ok {
+		t.Fatal("typing itself reports a terminal that does not run")
+	} else {
+		end()
+	}
 }

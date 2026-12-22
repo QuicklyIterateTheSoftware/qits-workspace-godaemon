@@ -72,6 +72,8 @@ type interactiveName struct {
 type PinnedSession struct {
 	CommandID string
 	Ref       *commands.AgentSessionRef
+	// TrackActivity is AgentLaunchRequest's.
+	TrackActivity bool
 }
 
 // RenderedLaunch pairs the rendered LaunchSpec with its AgentLaunchRecord and secret redactions.
@@ -344,6 +346,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	if err != nil {
 		return commands.Command{}, err
 	}
+	pinned.TrackActivity = req.TrackActivity
 	entityKey := s.rememberEntity(req)
 	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
 	if err != nil {
@@ -459,6 +462,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	if err != nil {
 		return commands.Command{}, err
 	}
+	pinned.TrackActivity = req.TrackActivity
 	cfg := s.configurationFor(surface)
 	turns := s.openingTurns(cfg, req)
 	firstTurn := ""
@@ -731,6 +735,7 @@ func (s *AgentLaunchService) render(
 	entityKey string,
 ) (RenderedLaunch, error) {
 	cfg := s.configurationFor(surface)
+	cfg.ActivityTracking = cfg.ActivityTracking || pinned.TrackActivity
 	agent, err := NewCodingAgent(agentType)
 	if err != nil {
 		return RenderedLaunch{}, err

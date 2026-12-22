@@ -338,14 +338,39 @@ func (r *CommandRegistry) PersonInput(commandID string, data []byte) bool {
 	return true
 }
 
-// HoldPersonInput makes a running terminal's PersonInput wait until release is called.
-func (r *CommandRegistry) HoldPersonInput(commandID string) (release func()) {
+// BeginTyping claims a running terminal's input line for one server turn. ok is false, and nothing is
+// claimed, while another turn has it.
+func (r *CommandRegistry) BeginTyping(commandID string) (end func(), ok bool) {
 	s := r.Session(commandID)
 	if s == nil {
-		return func() {}
+		return func() {}, true
+	}
+	if !s.typingLock.TryLock() {
+		return nil, false
+	}
+	return s.typingLock.Unlock, true
+}
+
+// HoldInputLine is BeginTyping, and the person's keystrokes wait until end is called.
+func (r *CommandRegistry) HoldInputLine(commandID string) (end func(), ok bool) {
+	s := r.Session(commandID)
+	if s == nil || !s.typingLock.TryLock() {
+		return nil, false
 	}
 	s.personLock.Lock()
-	return s.personLock.Unlock
+	return func() {
+		s.personLock.Unlock()
+		s.typingLock.Unlock()
+	}, true
+}
+
+// PersonKeys counts the person's inputs to a running terminal. Terminal reports are not counted.
+func (r *CommandRegistry) PersonKeys(commandID string) uint64 {
+	s := r.Session(commandID)
+	if s == nil {
+		return 0
+	}
+	return s.draft.Keys()
 }
 
 // HasDraft reports whether a running terminal session has an unsent browser draft.

@@ -44,6 +44,7 @@ type HookWebhook struct {
 	graceTimers         map[string]*graceEntry
 	backgroundByCommand map[string]struct{}
 	closed              bool
+	seq                 uint64
 
 	server *httpapi.Server
 }
@@ -204,7 +205,9 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 		awaiting = h.awaitingInputFor(hookEvent, body, commandID)
 	}
 	_, bg := h.backgroundByCommand[commandID]
+	h.seq++
 	activity := AgentActivity{
+		Seq:            h.seq,
 		CommandID:      S(commandID),
 		SessionID:      optJSONString(body, "session_id"),
 		State:          S(state),
@@ -214,6 +217,9 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 		At:             h.now().UnixMilli(),
 		AwaitingInput:  awaiting,
 		BackgroundWork: boolPtr(bg),
+	}
+	if hookEvent == "UserPromptSubmit" {
+		activity.Prompt = rawJSONString(body, "prompt")
 	}
 	if state == StateEnded {
 		delete(h.lastByCommand, commandID)
@@ -356,7 +362,9 @@ func (h *HookWebhook) graceExpired(commandID string, entry *graceEntry, clearOnE
 		return
 	}
 	_, bg := h.backgroundByCommand[commandID]
+	h.seq++
 	waiting := AgentActivity{
+		Seq:            h.seq,
 		CommandID:      last.CommandID,
 		SessionID:      last.SessionID,
 		State:          last.State,

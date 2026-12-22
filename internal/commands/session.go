@@ -42,7 +42,9 @@ type CommandSession struct {
 	logSeq  atomic.Int64
 	outLine strings.Builder // reader goroutine only
 
-	personLock sync.Mutex // held while the server types a whole turn; taken before stdinLock
+	// Lock order: typing, person, stdin.
+	typingLock sync.Mutex // held by the one server turn that needs the input line for itself
+	personLock sync.Mutex // held while the person's keystrokes have to wait
 	stdinLock  sync.Mutex
 	inLine     strings.Builder // guarded by stdinLock
 	draft      DraftTracker

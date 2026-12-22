@@ -1,0 +1,60 @@
+package codingagents
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+)
+
+func TestTypePersonTurnStopsWhenTheHarnessIsNoLongerIdle(t *testing.T) {
+	reg := commands.NewCommandRegistry(t.TempDir(), 300*time.Millisecond)
+	t.Cleanup(reg.TerminateAll)
+	if _, err := reg.Start(commands.CommandSpec{ID: "t", Script: "exec cat"}); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", TerminalChunkChars) + "rest"
+	idleFor := func(n int) func() bool { return func() bool { n--; return n >= 0 } }
+	never := func(func() bool) bool { t.Fatal("asked for the Enter"); return false }
+
+	typed, submitted := TypePersonTurn(reg, "t", PersonTurn{Text: long, Idle: idleFor(1), Submit: never})
+	if submitted || typed != long[:TerminalChunkChars] || !reg.HasDraft("t") {
+		t.Fatalf("%v, %d characters", submitted, len(typed))
+	}
+	// Half a turn is not submitted, but replaced; the harness gets busy before that is done.
+	typed, submitted = TypePersonTurn(reg, "t", PersonTurn{Text: long, Typed: long, Untouched: false, Idle: idleFor(1), Submit: never})
+	if submitted || typed != long {
+		t.Fatal("typed over the person's draft")
+	}
+	typed, submitted = TypePersonTurn(reg, "t", PersonTurn{Text: "y" + long, Typed: long, Untouched: true, Idle: idleFor(1), Submit: never})
+	if submitted || typed != long[:4] {
+		t.Fatalf("%d characters are left", len(typed))
+	}
+	asked := false
+	typed, submitted = TypePersonTurn(reg, "t", PersonTurn{Text: "whole", Typed: "whole", Untouched: true, Idle: idleFor(0),
+		Submit: func(enter func() bool) bool { asked = true; return enter() }})
+	if !submitted || !asked || typed != "whole" || reg.HasDraft("t") {
+		t.Fatal("text that is there needs its Enter only")
+	}
+	if _, submitted = TypePersonTurn(reg, "gone", PersonTurn{Text: "a", Idle: idleFor(9), Submit: never}); submitted {
+		t.Fatal("no terminal")
+	}
+}
+
+func TestAServerTurnWaitsForAnother(t *testing.T) {
+	reg := commands.NewCommandRegistry(t.TempDir(), 300*time.Millisecond)
+	t.Cleanup(reg.TerminateAll)
+	if _, err := reg.Start(commands.CommandSpec{ID: "t", Script: "exec cat"}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewCommandsAgentCommands(nil, reg, nil)
+	end, _ := reg.HoldInputLine("t")
+	if got := c.SendKeystrokesUnlessDraft("t", "/rename x"); got != commands.GuardedInputHeldForDraft {
+		t.Fatal(got)
+	}
+	end()
+	if got := c.SendKeystrokesUnlessDraft("t", "/rename x"); got != commands.GuardedInputWritten {
+		t.Fatal(got)
+	}
+}

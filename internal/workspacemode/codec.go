@@ -156,6 +156,11 @@ type AgentActivity struct {
 	AwaitingInput                                                  *bool
 	AgentID                                                        *string
 	BackgroundWork                                                 *bool
+
+	// Not sent. Seq numbers the hooks, and a replayed frame keeps its number; Prompt is a
+	// UserPromptSubmit's text.
+	Seq    uint64
+	Prompt string
 }
 
 // AgentBranchPushed reports a branch pushed for an agent.

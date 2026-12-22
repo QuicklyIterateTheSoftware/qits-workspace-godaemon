@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,60 +16,15 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
-// personTerminal is an AgentCommands whose terminal has a person's input line.
-type personTerminal struct {
-	*covARFakeAgentCommands
-	mu    sync.Mutex
-	draft bool
-	typed []string
-}
-
-func (p *personTerminal) SendKeystrokesUnlessDraft(_, text string) commands.GuardedInput {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.draft {
-		return commands.GuardedInputHeldForDraft
-	}
-	p.typed = append(p.typed, text)
-	return commands.GuardedInputWritten
-}
-
-func (p *personTerminal) setDraft(draft bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.draft = draft
-}
-
-func (p *personTerminal) awaitTyped(t *testing.T, want ...string) {
-	t.Helper()
-	var got []string
-	for range 250 {
-		p.mu.Lock()
-		got = slices.Clone(p.typed)
-		p.mu.Unlock()
-		if slices.Equal(got, want) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("typed %q, want %q", got, want)
-}
-
-func adhocRuntime(t *testing.T) (*AgentRuntime, *personTerminal, covARRepoFixture) {
+func adhocRuntime(t *testing.T) (*AgentRuntime, *covARFakeAgentCommands, covARRepoFixture) {
 	t.Helper()
 	fx := covARSetupRepo(t)
 	fake := &covARFakeAgentCommands{}
 	rt, store, _, _, _ := covARNewHarness(t, fx, fake, nil, true)
 	fake.store = store
-	terminal := &personTerminal{covARFakeAgentCommands: fake}
-	rt.commands = terminal
 	rt.heldTurnRetry = 10 * time.Millisecond
 	rt.terminalTurns.timeout = time.Hour
-	return rt, terminal, fx
-}
-
-func (r *AgentRuntime) hook(commandID, event, state string, awaiting *bool) {
-	r.Tag(AgentActivity{CommandID: S(commandID), HookEvent: S(event), State: S(state), AwaitingInput: awaiting})
+	return rt, fake, fx
 }
 
 func endCommand(t *testing.T, store *commands.CommandStore, id string) {
@@ -182,84 +136,6 @@ func TestAdhocAgentGetsAWorkItemLater(t *testing.T) {
 	}
 }
 
-func TestAdhocAgentTurnsWaitForThePersonsInputLine(t *testing.T) {
-	rt, terminal, _ := adhocRuntime(t)
-	started, err := rt.Start(adhocStart("one"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	turn := func(text string, held bool) {
-		t.Helper()
-		said, err := rt.Turn("one", text)
-		if err != nil || !said.Delivered || said.Restarted || said.Held != held || said.Kind != "TERMINAL" {
-			t.Fatalf("%s: %+v %v", text, said, err)
-		}
-	}
-	turn("while it starts", true)
-	time.Sleep(50 * time.Millisecond)
-	terminal.awaitTyped(t)
-	rt.hook(started.CommandID, "SessionStart", StateIdle, nil)
-	terminal.awaitTyped(t, "while it starts")
-
-	terminal.setDraft(true)
-	turn("during a draft", true)
-	turn("after it", true)
-	time.Sleep(50 * time.Millisecond)
-	terminal.awaitTyped(t, "while it starts")
-	terminal.setDraft(false)
-	terminal.awaitTyped(t, "while it starts", "during a draft", "after it")
-
-	rt.hook(started.CommandID, "Notification", StateWaiting, boolPtr(true))
-	turn("during a dialog", true)
-	time.Sleep(50 * time.Millisecond)
-	terminal.awaitTyped(t, "while it starts", "during a draft", "after it")
-	rt.hook(started.CommandID, "Stop", StateIdle, boolPtr(true))
-	terminal.awaitTyped(t, "while it starts", "during a draft", "after it", "during a dialog")
-
-	rt.hook(started.CommandID, "Notification", StateWaiting, nil) // idle_prompt opens no dialog
-	turn("while it idles", false)
-}
-
-func TestAdhocAgentKeepsHeldTurnsForTheNextSession(t *testing.T) {
-	rt, terminal, _ := adhocRuntime(t)
-	started, err := rt.Start(adhocStart("one"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, text := range []string{"first", "second"} {
-		if _, err := rt.Turn("one", text); err != nil {
-			t.Fatal(err)
-		}
-	}
-	endCommand(t, rt.store, started.CommandID)
-	time.Sleep(50 * time.Millisecond) // the retry ends with the harness
-
-	terminal.launchErr = errors.New("no")
-	if _, err := rt.Turn("one", "third"); err == nil {
-		t.Fatal("no error")
-	}
-	terminal.launchErr = nil
-	said, err := rt.Turn("one", "third")
-	if err != nil || !said.Restarted || !said.Held {
-		t.Fatalf("%+v %v", said, err)
-	}
-	if !strings.Contains(terminal.lastScript, "'first'") {
-		t.Fatalf("the oldest turn opens the session: %s", terminal.lastScript)
-	}
-	rt.hook(said.CommandID, "SessionStart", StateIdle, nil)
-	terminal.awaitTyped(t, "second", "third")
-
-	// A removed agent's and a closed daemon's held turns are not typed.
-	terminal.setDraft(true)
-	if _, err := rt.Turn("one", "never"); err != nil {
-		t.Fatal(err)
-	}
-	rt.Close()
-	terminal.setDraft(false)
-	time.Sleep(50 * time.Millisecond)
-	terminal.awaitTyped(t, "second", "third")
-}
-
 // turnRecorder is a chat that remembers its last user turn.
 type turnRecorder struct {
 	mu   sync.Mutex
@@ -282,7 +158,7 @@ func (p *turnRecorder) prompt() string {
 }
 
 func TestHeldTurnsReachAnAgentStartedAgainAsAChat(t *testing.T) {
-	rt, terminal, _ := adhocRuntime(t)
+	rt, _, _ := adhocRuntime(t)
 	started, err := rt.Start(adhocStart("one"))
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +182,6 @@ func TestHeldTurnsReachAnAgentStartedAgainAsAChat(t *testing.T) {
 	t.Cleanup(rt.registry.TerminateAll)
 	for range 250 {
 		if proto.prompt() == "waiting" {
-			terminal.awaitTyped(t)
 			return
 		}
 		time.Sleep(10 * time.Millisecond)

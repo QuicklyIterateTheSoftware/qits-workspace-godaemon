@@ -505,7 +505,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	}
 	cmd := r.runningLocked(agent)
 	if agent.adhoc && cmd != nil && cmd.Kind == commands.CommandKindTerminal {
-		return r.personTurnLocked(agent, cmd, text), nil
+		return r.personTurn(agent, cmd, text), nil
 	}
 	if cmd != nil {
 		var delivered bool
@@ -526,14 +526,14 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	// Turns a stopped harness left behind go first.
 	opening, after := text, len(agent.person.held) > 0
 	if after {
-		opening = agent.person.held[0]
+		opening = agent.person.held[0].text
 	}
 	started, err := r.launchLocked(agent, opening)
 	if err != nil {
 		return AgentTurnResult{}, err
 	}
 	if after {
-		agent.person.held = append(agent.person.held[1:], text)
+		agent.person.held = append(agent.person.held[1:], newHeldTurn(text))
 		r.retryHeldLocked(agent)
 	}
 	kind := ""
@@ -846,9 +846,8 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.terminalTurns.Forget(commandID)
 	}
 	agent := r.agents[agentID]
-	if agent != nil && agent.commandID == commandID {
-		// An idle_prompt is WAITING too, but opens no dialog and carries no awaitingInput.
-		agent.person.dialogOpen = V(activity.State) == StateWaiting && activity.AwaitingInput != nil && *activity.AwaitingInput
+	if agent != nil && agent.adhoc {
+		r.observePersonLocked(agent, commandID, activity)
 	}
 	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&
 		*activity.SessionID != agent.sessionID {
@@ -949,8 +948,11 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 		AgentConfigDir:  agent.configDir,
 		// A person's agent starts on an empty prompt, whatever its surface is configured to say first.
 		SkipInitialPrompt: agent.adhoc,
+		// Its hooks tell when a platform turn may be typed.
+		TrackActivity: agent.adhoc,
 	}
-	agent.person.dialogOpen = false
+	agent.person.atPrompt = ""
+	agent.person.opening = !isJavaBlank(opening)
 	// Release r.mu while calling into AgentLaunchService: the seatFor closures
 	// (environment, ownedSession, harness, launched) re-acquire r.mu.
 	launch := agent.launch
@@ -971,7 +973,6 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 		agent.sessionID = cur.SessionID
 	}
 	r.writeMetadata(agent)
-	agent.person.launchedAt = time.Now()
 	r.retryHeldLocked(agent)
 	return AgentStarted{
 		AgentID:   agentID,

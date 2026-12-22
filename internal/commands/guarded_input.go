@@ -76,6 +76,7 @@ type DraftTracker struct {
 	mu             sync.Mutex
 	draft          bool
 	lastPersonChar byte
+	keys           uint64
 }
 
 // ObservePersonInput updates draft state from a chunk of bytes sent by the
@@ -93,6 +94,7 @@ func (t *DraftTracker) observeLocked(data []byte) {
 	if text == "" {
 		return
 	}
+	t.keys++
 	last := strings.LastIndexByte(text, '\r')
 	if nl := strings.LastIndexByte(text, '\n'); nl > last {
 		last = nl
@@ -118,6 +120,13 @@ func (t *DraftTracker) HasDraft() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.draft
+}
+
+// Keys counts the person's inputs so far.
+func (t *DraftTracker) Keys() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.keys
 }
 
 // SetDraft explicitly sets the draft flag (for CommandRegistry.MarkDraft).

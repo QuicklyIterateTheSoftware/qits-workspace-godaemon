@@ -821,6 +821,8 @@ type AgentLaunchRequest struct {
 	EntityFacts       *EntityFacts
 	// SkipInitialPrompt leaves out the surface's configured first turn; InitialContext still counts.
 	SkipInitialPrompt bool
+	// TrackActivity installs the activity hooks even if the surface has them off.
+	TrackActivity bool
 }
 
 // Validate checks environment variable names are valid POSIX identifiers.

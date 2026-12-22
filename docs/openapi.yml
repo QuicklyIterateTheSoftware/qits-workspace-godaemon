@@ -650,10 +650,11 @@ paths:
         yet, and this route does not buffer for it. `delivered` means the bytes were accepted for a
         live session, never that a prompt consumed them.
 
-        **An ad-hoc agent's terminal has a person at it.** The text waits (`held: true`) while the
-        harness starts, the person has unsent text, or a dialog is open. It is then typed without
-        another call, in order. A stopped harness's waiting turns go to the agent's next session;
-        they are kept in memory only.
+        **An ad-hoc agent's terminal has a person at it.** The text waits (`held: true`) until the
+        hooks say that the harness is idle at its prompt, and the person has pressed no key since
+        and has no unsent text. Waiting turns are then typed without another call: the oldest one
+        each time the harness is idle. Without a hook they wait on. A stopped harness's waiting
+        turns go to the agent's next session; they are kept in memory only.
 
         An agent this process has not started since it came up is a `404`: after a restart the
         credential is not known, so the host starts the agent again with `POST /agent-worktrees`.
@@ -2351,7 +2352,7 @@ components:
           description: The command the turn went to — after a restart, the new one.
         held:
           type: boolean
-          description: True when an ad-hoc agent's turn waits for a free input line; else left out.
+          description: True when an ad-hoc agent's turn waits for an idle harness; else left out.
         kind:
           $ref: "#/components/schemas/CommandKind"
           description: |
