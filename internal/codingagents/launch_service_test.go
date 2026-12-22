@@ -856,6 +856,21 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	svc.OnActivity(intCmd2.ID, "ENDED")
 	fcmd.exitListeners[intCmd2.ID](intCmd2.ID, 0, false)
 
+	// Nothing is typed into a person's terminal to rename it.
+	typed := len(fcmd.guardedCalls)
+	person, err := svc.LaunchInteractive(AgentLaunchRequest{
+		Scope: AgentMcpScopeProject, Surface: AgentSurfaceProjectWork, PersonLed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.OnActivity(person.ID, "BUSY")
+	svc.SetEntity(EntityFacts{Title: "Another title"})
+	svc.OnActivity(person.ID, "IDLE")
+	if len(fcmd.guardedCalls) != typed {
+		t.Fatalf("typed %v", fcmd.guardedCalls[typed:])
+	}
+
 	// LaunchAutonomous.
 	autoCmd, err := svc.LaunchAutonomous("auto-run", agentDir)
 	if err != nil {

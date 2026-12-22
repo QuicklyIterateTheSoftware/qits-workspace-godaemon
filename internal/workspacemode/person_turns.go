@@ -69,8 +69,10 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 			}
 		}
 	case "Stop":
-		// Background work can open a dialog, or start the next turn, by itself.
-		idle = activity.BackgroundWork == nil || !*activity.BackgroundWork
+		// Background work can open a dialog, or start the next turn, by itself. The hook must say that
+		// there is none: a list that is missing or unreadable leaves AwaitingInput nil.
+		idle = activity.AwaitingInput != nil && *activity.AwaitingInput &&
+			(activity.BackgroundWork == nil || !*activity.BackgroundWork)
 	case "Notification":
 		if activity.AwaitingInput == nil {
 			return // says nothing about the prompt, such as idle_prompt

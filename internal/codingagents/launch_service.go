@@ -475,7 +475,8 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		return commands.Command{}, err
 	}
 	var tracked *interactiveName
-	if rendered.Record.RemoteControlName != "" {
+	// A person's terminal keeps its first name: a rename is typed, and could answer a dialog there.
+	if rendered.Record.RemoteControlName != "" && !req.PersonLed {
 		tracked = &interactiveName{
 			entityKey:  entityKey,
 			surfaceKey: surface.Key(),

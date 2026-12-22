@@ -268,6 +268,12 @@ func TestWhatDoesNotCountAsIdle(t *testing.T) {
 	s.turn("one", true)
 	s.hook("SessionStart", `"source":"compact"`)
 	s.hook("Notification", `"notification_type":"idle_prompt"`)
+	for _, unknown := range []string{``, `"background_tasks":[]`, `"session_crons":[]`, `"background_tasks":"x","session_crons":[]`} {
+		s.works()
+		s.hook("Stop", unknown)
+		s.rt.typeHeld(s.rt.agents["one"])
+		s.submitted()
+	}
 	s.hook("Stop", `"background_tasks":[{"type":"agent"}],"session_crons":[]`)
 	s.submitted()
 	s.idles()

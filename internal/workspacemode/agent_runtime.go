@@ -950,6 +950,7 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 		SkipInitialPrompt: agent.adhoc,
 		// Its hooks tell when a platform turn may be typed.
 		TrackActivity: agent.adhoc,
+		PersonLed:     agent.adhoc,
 	}
 	agent.person.atPrompt = ""
 	agent.person.opening = !isJavaBlank(opening)

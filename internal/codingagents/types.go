@@ -823,6 +823,8 @@ type AgentLaunchRequest struct {
 	SkipInitialPrompt bool
 	// TrackActivity installs the activity hooks even if the surface has them off.
 	TrackActivity bool
+	// PersonLed is a session whose terminal a person works in (qits-4756).
+	PersonLed bool
 }
 
 // Validate checks environment variable names are valid POSIX identifiers.
