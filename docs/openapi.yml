@@ -118,6 +118,7 @@ paths:
     get:
       tags: [commands]
       operationId: listCommands
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: The commands this container has run, newest first.
       description: |
         **This container's**, and nothing else. The store is in-memory and a container recreate
@@ -152,6 +153,7 @@ paths:
     get:
       tags: [commands]
       operationId: getCommand
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: One command.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
@@ -170,6 +172,7 @@ paths:
     get:
       tags: [commands]
       operationId: getCommandLog
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: A command's captured log lines, in order.
       description: |
         Capped at 50,000 lines per command: heap here is a container sized for the workspace's own
@@ -209,6 +212,7 @@ paths:
     post:
       tags: [commands]
       operationId: terminateCommand
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Signal a running command's process group.
       description: |
         Signals the whole process group, not the child: a compound script's children are only
@@ -232,6 +236,7 @@ paths:
     post:
       tags: [coding agents]
       operationId: openSignInTerminal
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Open the harness's sign-in terminal.
       description: |
         A **door**, opened deliberately, and until this existed there was none.
@@ -270,6 +275,7 @@ paths:
     get:
       tags: [coding agents]
       operationId: availableAgents
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: The harnesses this daemon can launch, the resolved default, and what each reports.
       description: |
         The default is resolved from the base clone's `.qits-config.yml` (`agent.defaultType`)
@@ -300,6 +306,7 @@ paths:
     get:
       tags: [coding agents]
       operationId: agentSessions
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: The session lineage, as a tree.
       description: |
         **A nested tree, not a list.** `children[]` recurses to arbitrary depth along
@@ -324,6 +331,7 @@ paths:
     get:
       tags: [coding agents]
       operationId: listPlugins
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: The plugins present on the shared credential volume.
       description: |
         Read from the volume's `settings.json` rather than by shelling the CLI. A volume with
@@ -350,6 +358,7 @@ paths:
     post:
       tags: [coding agents]
       operationId: installPlugin
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Install a plugin from the marketplace.
       description: |
         Shells `claude plugin install <pluginId>@claude-plugins-official` — the only supported way
@@ -400,6 +409,7 @@ paths:
     post:
       tags: [coding agents]
       operationId: refinePrompt
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Rewrite a rough transcript into a prompt.
       description: |
         One model call over the harness already installed in this container. The surviving half of
@@ -430,6 +440,7 @@ paths:
     get:
       tags: [agent worktrees]
       operationId: listAgentWorktrees
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Every agent with a worktree in this workspace.
       description: |
         **A JSON array**, the one top-level array on this API. It lists every agent whose worktree
@@ -454,6 +465,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: startAgentWorktree
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Make an agent's worktree if missing, and start its harness there.
       description: |
         **Idempotent.** The worktrees are made where they are missing and never touched where they
@@ -527,6 +539,7 @@ paths:
     get:
       tags: [agent worktrees]
       operationId: getAgentWorktree
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: One agent, as the list reports it.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
@@ -543,6 +556,7 @@ paths:
     delete:
       tags: [agent worktrees]
       operationId: removeAgentWorktree
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Stop the agent and remove its worktrees and local branches.
       description: |
         **Refused while work would be lost**: uncommitted changes, or commits no remote branch has
@@ -578,6 +592,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: yieldAgent
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Stop the agent's harness and keep everything else.
       description: |
         A blocked agent yields the workspace's harness slot: its process stops (memory freed), and
@@ -599,6 +614,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: interruptAgent
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Send ESC into the agent's running TERMINAL harness.
       description: |
         A bare ESC, written straight into the harness's PTY — the keystroke a person at the
@@ -635,6 +651,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: deliverAgentTurn
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Say something to the agent, starting its harness again if it stopped.
       description: |
         The host-side twin of typing into the command websocket, for one agent. Delivered verbatim:
@@ -711,6 +728,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: setAgentEntity
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Tell an agent its entity's title, status and blocked flag; rename its session.
       description: |
         A session name is `[❗|⁉️]<status square> <id> <title>`; the id is the agent's entity id
@@ -748,6 +766,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: setAgentBlocked
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Mark an agent's entity BLOCKED or not, keeping its title and status.
       description: |
         The flag alone; `POST …/entity` moves all the facts. Renames the agent's live sessions as
@@ -779,6 +798,7 @@ paths:
     get:
       tags: [agent worktrees]
       operationId: agentCleanupCheck
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: What removing the agent would lose.
       description: |
         Uncommitted changes and commits the git host does not hold, per repository. A commit on a
@@ -813,6 +833,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: restoreAgentSessionFile
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Put back one chunk of a session file the host holds (qits-2088).
       description: |
         Sent after a `restorable` start answered `409` `SessionMissing`, for the session that start
@@ -866,6 +887,7 @@ paths:
     get:
       tags: [files]
       operationId: listFiles
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: One level of the working tree.
       description: |
         Lists one level of the agent's wrapper worktree plus the whole-tree generation token.
@@ -907,6 +929,7 @@ paths:
     get:
       tags: [files]
       operationId: readFile
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: One file's text.
       description: |
         Reads **any regular file inside the root, tracked or not** — no git consultation at all, so
@@ -942,6 +965,7 @@ paths:
     get:
       tags: [files]
       operationId: detect
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Frameworks, projects and the source-to-test graph.
       description: |
         Carries a `generation` token computed by a **byte-identical duplicate** of the algorithm
@@ -971,6 +995,7 @@ paths:
     get:
       tags: [files]
       operationId: componentMap
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: The UI components a framed pick can be attributed to.
       description: |
         Angular only today; `framework` says which scanner produced the map, and a tree it does not
@@ -994,6 +1019,7 @@ paths:
   /projects/container/{projectId}/commands:
     get:
       operationId: "projectListCommands"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The command list"
       parameters:
         - name: "projectId"
@@ -1042,6 +1068,7 @@ paths:
         - project commands
     post:
       operationId: "launchCommand"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Launch a declared action by id"
       parameters:
         - name: "projectId"
@@ -1093,6 +1120,7 @@ paths:
   /projects/container/{projectId}/commands/actions:
     get:
       operationId: "listCommandActions"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "What this container declares"
       parameters:
         - name: "projectId"
@@ -1126,6 +1154,7 @@ paths:
   /projects/container/{projectId}/commands/{commandId}:
     get:
       operationId: "projectGetCommand"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "One command"
       parameters:
         - name: "projectId"
@@ -1170,6 +1199,7 @@ paths:
   /projects/container/{projectId}/commands/{commandId}/log:
     get:
       operationId: "projectGetCommandLog"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Its captured output"
       parameters:
         - name: "projectId"
@@ -1239,6 +1269,7 @@ paths:
   /projects/container/{projectId}/commands/{commandId}/terminate:
     post:
       operationId: "projectTerminateCommand"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "End it"
       parameters:
         - name: "projectId"
@@ -1291,6 +1322,7 @@ paths:
   /projects/container/{projectId}/agents/available:
     get:
       operationId: "listAvailableAgents"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The harnesses, and the default"
       parameters:
         - name: "projectId"
@@ -1324,6 +1356,7 @@ paths:
   /projects/container/{projectId}/agents:
     post:
       operationId: "launchAgent"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Launch a coding agent"
       parameters:
         - name: "projectId"
@@ -1381,6 +1414,7 @@ paths:
   /projects/container/{projectId}/agents/sign-in:
     post:
       operationId: "openAgentSignIn"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Open a harness's sign-in terminal"
       parameters:
         - name: "projectId"
@@ -1430,6 +1464,7 @@ paths:
   /projects/container/{projectId}/agent-sessions:
     get:
       operationId: "listAgentSessions"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The session lineage tree"
       parameters:
         - name: "projectId"
@@ -1463,6 +1498,7 @@ paths:
   /projects/container/{projectId}/front-desk/prompt:
     post:
       operationId: "promptFrontDesk"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Type a turn into the kept front desk, or queue it"
       parameters:
         - name: "projectId"
@@ -1526,6 +1562,7 @@ paths:
   /projects/container/{projectId}/front-desk/last-answer:
     get:
       operationId: "getFrontDeskLastAnswer"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "What the kept front desk answered last"
       parameters:
         - name: "projectId"
@@ -1565,6 +1602,7 @@ paths:
   /projects/container/{projectId}/front-desk/turn:
     post:
       operationId: "getFrontDeskTurn"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Whether a turn carrying a marker reached the desk's transcript"
       parameters:
         - name: "projectId"
@@ -1624,6 +1662,7 @@ paths:
   /projects/container/{projectId}/front-desk/submit:
     post:
       operationId: "submitFrontDesk"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Write one lone Enter into the kept front desk"
       parameters:
         - name: "projectId"
@@ -1671,6 +1710,7 @@ paths:
   /projects/container/{projectId}/named-agents:
     get:
       operationId: "listNamedAgents"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The named agents the sessions frame names, with their reported state"
       parameters:
         - name: "projectId"
@@ -1704,6 +1744,7 @@ paths:
   /projects/container/{projectId}/named-agents/{name}/prompt:
     post:
       operationId: "promptNamedAgent"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Type a turn into a named agent, or queue it"
       parameters:
         - name: "projectId"
@@ -1778,6 +1819,7 @@ paths:
   /projects/container/{projectId}/named-agents/{name}/last-answer:
     get:
       operationId: "getNamedAgentLastAnswer"
+      x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "What a named agent answered last"
       parameters:
         - name: "projectId"
