@@ -483,7 +483,9 @@ paths:
         agent's branches as the agent. After a restart it is not known until this is called again,
         and until then the agent's branches wait rather than being pushed as the workspace.
 
-        `instruction` is the opening turn, on a fresh or a resumed session alike.
+        `instruction` is the opening turn, on a fresh or a resumed session alike. With an
+        `instructionId` the answer tells its `instructionState`; `503` when the agent is being
+        started with it at this moment.
       requestBody:
         required: true
         content:
@@ -649,8 +651,25 @@ paths:
         **A terminal gets one text at a time.** The text waits while another one, such as a rename,
         has the input line. After 20 s nothing is typed and the answer is a `503`; send it again.
         While the harness is still starting, the text is held in memory until its `SessionStart`.
-        `delivered` means that the text was accepted for a live session, never that a prompt
-        consumed it.
+        Without a `messageId`, `delivered` means that the text was accepted for a live session,
+        never that a prompt consumed it.
+
+        **With a `messageId` the call can be repeated** (qits-4749): the same id never types again
+        a message that the session took, it answers what became of it. Repeat the call until `state`
+        is `TAKEN`; that also survives the loss of an answer. The daemon keeps one such message per
+        agent, and a work agent's moves only when it is asked for:
+
+        | `state` | meaning |
+        |---|---|
+        | `HELD` | not typed yet, see `reason`; the next call tries again. A busy harness does not hold it. |
+        | `TYPED` | given to the harness, as keystrokes or as its opening turn; nothing shows yet that the session took it |
+        | `TAKEN` | a `UserPromptSubmit` hook or the session file has the whole text; a text that arrived cut does not count |
+
+        A message that an idle session leaves alone for 30 s gets one lone Enter, and 30 s later it
+        is typed again, at most 3 times by one harness. When the harness ends first, the next call
+        starts it again with the message. The last taken id is kept on disk. Text for a `CHAT`, and
+        for a harness that reports nothing, is `TAKEN` at once. The input line is waited for only 3 s:
+        `HELD` with `LINE_BUSY`, not a `503`.
 
         **An ad-hoc agent's terminal has a person at it.** The text waits (`held: true`) until the
         hooks say that the harness is idle at its prompt, and the person has pressed no key since
@@ -675,7 +694,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/AgentTurnResult"}
         "400":
-          description: A missing or blank `text`, or an unparseable body.
+          description: A missing or blank `text`, a `messageId` that is not a string, or an unparseable body.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -2320,12 +2339,16 @@ components:
         agentType:
           $ref: "#/components/schemas/AgentType"
           description: Omit to take the resolved default.
+    AgentMessageState:
+      type: string
+      enum: [HELD, TYPED, TAKEN]
+      description: What became of a message with an id; `POST …/turn` explains each.
     AgentTurnRequest:
       type: object
       description: |
-        One user turn, delivered verbatim. There is nothing else in it on purpose: the daemon does
-        not know what the text is for, does not template it and does not parse it, so a field naming
-        an intent would be a field nothing here could act on.
+        One user turn, delivered verbatim, and optionally its id. There is nothing about its purpose:
+        the daemon does not know what the text is for, does not template it and does not parse it, so
+        a field naming an intent would be a field nothing here could act on.
       required: [text]
       properties:
         text:
@@ -2334,16 +2357,24 @@ components:
             The turn. Blank is a `400`, not a delivered no-op — an empty chat turn is one the
             harness will answer, and an empty terminal turn is a bare Enter into whatever holds the
             prompt. Neither is what an empty string meant.
+        messageId:
+          type: [string, "null"]
+          description: |
+            Names the message, a UUID say, and makes the call repeatable. Send the same `text` with
+            it each time; the first one counts. Null or blank is the same as leaving it out.
     AgentTurnResult:
       type: object
-      description: Where a turn went. Every key is present, `commandId` and `kind` once there was one.
+      description: |
+        Where a turn went. `commandId` and `kind` are there once there was one; `state`, `takenAt` and
+        `reason` only when the request had a `messageId`.
       required: [delivered, restarted]
       properties:
         delivered:
           type: boolean
           description: |
             Whether the bytes were accepted for a live session. **Not** whether a prompt consumed
-            them: text for a harness that is still starting is held until it has a prompt.
+            them: text for a harness that is still starting is held until it has a prompt. With a
+            `messageId` it is false exactly while `state` is `HELD`.
         restarted:
           type: boolean
           description: |
@@ -2355,6 +2386,20 @@ components:
         held:
           type: boolean
           description: True when an ad-hoc agent's turn waits for an idle harness; else left out.
+        state:
+          $ref: "#/components/schemas/AgentMessageState"
+        takenAt:
+          type: string
+          format: date-time
+          description: When the session took the message. With `TAKEN` only.
+        reason:
+          type: string
+          enum: [STARTING, DIALOG, DRAFT, LINE_BUSY]
+          description: |
+            Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
+            person can answer; a person has unsent text in the terminal; other text is being typed.
+            Left out when an ad-hoc agent's message waits only for the harness to be idle or for the
+            turns before it.
         kind:
           $ref: "#/components/schemas/CommandKind"
           description: |
@@ -2750,6 +2795,12 @@ components:
         instruction:
           type: string
           description: The opening turn, on a fresh or a resumed session alike.
+        instructionId:
+          type: [string, "null"]
+          description: |
+            Makes `instruction` a message with an id, as `messageId` does on `POST …/turn`; ask there
+            what became of it. An instruction that the session has taken already is left out of the
+            launch. Null, blank, or without `instruction`: as if left out.
         surface:
           $ref: "#/components/schemas/AgentSurface"
           description: Omit for `ticket.dispatch` (`workspace.agent` when `adhoc`). An unknown one is a `400`.
@@ -2808,6 +2859,12 @@ components:
           description: |
             The session the harness runs: the resumed one, or a new one. Null for a fresh Kimi
             session until its first hook reports it.
+        instructionState:
+          $ref: "#/components/schemas/AgentMessageState"
+          description: |
+            Only when the request had an `instructionId`. `TYPED`: the launch prompt has it. `HELD`: a
+            harness was already running (`launched: false`), so say it with `POST …/turn` and the
+            same id.
     AgentWorktree:
       type: object
       required: [agentId, path, harnessRunning, branches, dirty, unpushed]

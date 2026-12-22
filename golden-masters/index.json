@@ -590,6 +590,40 @@
       ]
     },
     {
+      "name": "a workspace daemon with an agent that took a message",
+      "slug": "a-workspace-daemon-with-an-agent-that-took-a-message",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "deliverAgentTurn",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/turn",
+          "body": {
+            "text": "Carry on.",
+            "messageId": "00000000-0000-4000-8000-0000000000b1"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-that-took-a-message/deliverAgentTurn.json",
+          "frozen": {
+            "ids": [
+              "$.commandId"
+            ],
+            "instants": [
+              "$.takenAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a workspace daemon with an agent whose session files are gone",
       "slug": "a-workspace-daemon-with-an-agent-whose-session-files-are-gone",
       "params": {
