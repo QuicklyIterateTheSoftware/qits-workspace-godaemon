@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,5 +291,37 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 	}
 	if r := doReq(http.MethodPost, "/prompt-refinements", `{"transcript":"um fix login"}`); r.Code != http.StatusOK {
 		t.Fatalf("unexpected /prompt-refinements: %d %q", r.Code, r.Body.String())
+	}
+}
+
+// A 404 that says the daemon holds nothing of the agent, or has not started it, has a code beside its
+// message (qits-4385). The two are apart: an agent that is only not started may have worktrees with
+// unsaved work, so its code never says the agent is gone.
+func TestAMissingAgentIsNamedByItsCode(t *testing.T) {
+	api, _, _, _, _, _, _ := covAPISetup(t, true)
+	notStarted := "Agent gone is not started in this workspace; POST agent-worktrees starts it"
+	for _, tc := range []struct{ method, path, body, code, message string }{
+		{http.MethodGet, "/bad..id!", "", "NO_SUCH_AGENT", "No such agent"},
+		{http.MethodGet, "/gone/files", "", "NO_SUCH_AGENT", "No such agent"},
+		{http.MethodGet, "/gone", "", "NO_SUCH_AGENT", notStarted},
+		{http.MethodDelete, "/gone", "", "NO_SUCH_AGENT", notStarted},
+		{http.MethodGet, "/gone/cleanup-check", "", "NO_SUCH_AGENT", notStarted},
+		{http.MethodPost, "/gone/turn", `{"text":"hi"}`, "AGENT_NOT_STARTED", notStarted},
+		{http.MethodPost, "/gone/entity", `{"blocked":false}`, "AGENT_NOT_STARTED", notStarted},
+		{http.MethodPost, "/gone/blocked", `{"blocked":true}`, "AGENT_NOT_STARTED", notStarted},
+		{http.MethodPost, "/gone/yield", "", "AGENT_NOT_STARTED", notStarted},
+		{http.MethodPost, "/gone/interrupt", "", "AGENT_NOT_STARTED", notStarted},
+	} {
+		r := covAPIDo(api, tc.method, "/agent-worktrees"+tc.path, strings.NewReader(tc.body))
+		var got map[string]any
+		if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if r.Code != http.StatusNotFound || len(got) != 2 || got["code"] != tc.code || got["message"] != tc.message {
+			t.Errorf("%s %s = %d %v, want 404 %s %q", tc.method, tc.path, r.Code, got, tc.code, tc.message)
+		}
+	}
+	if r := covAPIDo(api, http.MethodGet, "/nope", nil); r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), "code") {
+		t.Errorf("no such endpoint = %d %s, want no code", r.Code, r.Body.String())
 	}
 }

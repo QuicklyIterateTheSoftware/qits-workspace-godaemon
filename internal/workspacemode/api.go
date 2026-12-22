@@ -374,7 +374,7 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 		verb = "/" + segments[1]
 	}
 	if !ValidAgentID(agentID) {
-		httpapi.WriteError(w, http.StatusNotFound, "No such agent")
+		httpapi.WriteErrorCode(w, http.StatusNotFound, CodeNoSuchAgent, "No such agent")
 		return
 	}
 
@@ -661,7 +661,7 @@ func (a *WorkspaceAPI) handleFiles(w http.ResponseWriter, path, agentID, verb, p
 
 	standing := agents != nil && agents.IsStanding(agentID)
 	if !standing && !worktrees.Exists(agentID) {
-		httpapi.WriteError(w, http.StatusNotFound, "No such agent")
+		httpapi.WriteErrorCode(w, http.StatusNotFound, CodeNoSuchAgent, "No such agent")
 		return
 	}
 	var root string
@@ -930,7 +930,7 @@ func (a *WorkspaceAPI) writeDomainError(w http.ResponseWriter, path string, err 
 	}
 	var unknownErr *UnknownAgentError
 	if errors.As(err, &unknownErr) {
-		httpapi.WriteError(w, http.StatusNotFound, unknownErr.Error())
+		httpapi.WriteErrorCode(w, http.StatusNotFound, unknownErr.Code(), unknownErr.Error())
 		return
 	}
 	var fileErr *files.Error

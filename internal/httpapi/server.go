@@ -321,6 +321,15 @@ func WriteError(w http.ResponseWriter, status int, msg string) {
 	}{Message: msg})
 }
 
+// WriteErrorCode writes {"code":"...","message":"..."} with the given HTTP status: a refusal a caller
+// acts on by its code, not by its sentence (qits-4385).
+func WriteErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	_ = WriteJSON(w, status, struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{Code: code, Message: msg})
+}
+
 // ReadJSON decodes a JSON request body into dst, enforcing maxBytes (default 4 MiB).
 func ReadJSON(r *http.Request, dst any, maxBytes int64) error {
 	if maxBytes <= 0 {

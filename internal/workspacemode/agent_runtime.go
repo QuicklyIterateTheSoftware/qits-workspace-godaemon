@@ -127,9 +127,28 @@ func (e *SessionMissingError) Error() string {
 	return "No files for session " + e.SessionID + " here; restore them and start again"
 }
 
+// The codes of a 404 about an agent (qits-4385).
+const (
+	// CodeNoSuchAgent: the daemon holds no worktree and no standing record of it.
+	CodeNoSuchAgent = "NO_SUCH_AGENT"
+	// CodeAgentNotStarted: this process has not started it since it came up. Its worktrees may be
+	// here all the same, with work in them.
+	CodeAgentNotStarted = "AGENT_NOT_STARTED"
+)
+
 // UnknownAgentError indicates an agent is not started or has no worktree here (404).
 type UnknownAgentError struct {
 	AgentID string
+	// NotStarted is an agent only looked for among the started ones, not on disk.
+	NotStarted bool
+}
+
+// Code names which of the two it is.
+func (e *UnknownAgentError) Code() string {
+	if e.NotStarted {
+		return CodeAgentNotStarted
+	}
+	return CodeNoSuchAgent
 }
 
 func (e *UnknownAgentError) Error() string {
@@ -1051,7 +1070,7 @@ func (r *AgentRuntime) runningLocked(agent *runtimeAgent) *commands.Command {
 func (r *AgentRuntime) knownLocked(agentID string) (*runtimeAgent, error) {
 	agent := r.agents[agentID]
 	if agent == nil || agent.launch == nil {
-		return nil, &UnknownAgentError{AgentID: agentID}
+		return nil, &UnknownAgentError{AgentID: agentID, NotStarted: true}
 	}
 	return agent, nil
 }

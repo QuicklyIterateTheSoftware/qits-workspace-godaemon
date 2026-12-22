@@ -869,7 +869,7 @@ paths:
               schema: {$ref: "#/components/schemas/FileListing"}
         "400": {$ref: "#/components/responses/BadPath"}
         "404":
-          description: The path names nothing, or the agent has no worktree here.
+          description: The path names nothing, or (`NO_SUCH_AGENT`) the agent has no worktree here.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -904,7 +904,7 @@ paths:
               schema: {$ref: "#/components/schemas/FileContent"}
         "400": {$ref: "#/components/responses/BadPath"}
         "404":
-          description: The path names nothing, or the agent has no worktree here.
+          description: The path names nothing, or (`NO_SUCH_AGENT`) the agent has no worktree here.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1895,7 +1895,9 @@ components:
     NoSuchAgent:
       description: |
         No worktree for that agent here, or (for a turn, the entity and yield) an agent this process
-        has not started since it came up. Start it with `POST /agent-worktrees`.
+        has not started since it came up. Start it with `POST /agent-worktrees`. The `code` tells the
+        two apart: `NO_SUCH_AGENT`, nothing of it is held here; `AGENT_NOT_STARTED` (a turn, the
+        entity, blocked, yield, interrupt and session files), its worktrees may be here all the same.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -1903,13 +1905,15 @@ components:
     Error:
       type: object
       description: |
-        The one error shape every non-2xx answer uses. A single field on purpose: this API serves
+        The one error shape every non-2xx answer uses. The message alone, beside a `code` where a
+        caller acts on which refusal it is (an unknown agent), on purpose: this API serves
         an untrusted checkout to a caller that is not the end user, so the body carries what the UI
         needs to render its states and nothing about the container's filesystem beyond the path the
         caller already named. An unexpected exception is logged in the container and returns
         "Internal error".
       required: [message]
       properties:
+        code: {type: string, description: "`NO_SUCH_AGENT` or `AGENT_NOT_STARTED`; absent on every other answer."}
         message: {type: string}
     # --- an agent's files ------------------------------------------------------------------------
     FileListing:
