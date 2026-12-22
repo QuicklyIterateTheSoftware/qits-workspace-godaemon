@@ -168,9 +168,14 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	if hookEvent != "Notification" {
 		h.cancelGraceLocked(commandID)
 	}
-	isStop := hookEvent == "Stop"
+	// A StopFailure ends the turn on an API error. It carries no task list (qits-4745).
+	failed := hookEvent == "StopFailure"
+	isStop := hookEvent == "Stop" || failed
 	var verdict stopVerdict
-	if isStop {
+	if failed {
+		verdict.awaitingNow = boolPtr(true)
+		delete(h.backgroundByCommand, commandID)
+	} else if isStop {
 		verdict = h.computeStopVerdict(body)
 		if verdict.grace > 0 {
 			h.backgroundByCommand[commandID] = struct{}{}
@@ -399,7 +404,7 @@ func mapHookState(hookEvent string) string {
 		return StateIdle
 	case "UserPromptSubmit":
 		return StateBusy
-	case "Stop":
+	case "Stop", "StopFailure":
 		return StateIdle
 	case "Notification":
 		return StateWaiting

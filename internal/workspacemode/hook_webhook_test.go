@@ -199,6 +199,31 @@ func TestHookWebhookIdlePromptDoesNotHoldStopButPermissionPromptDoes(t *testing.
 	}
 }
 
+// A turn that ends on an API error leaves the agent idle and waiting for input (qits-4745).
+func TestHookWebhookStopFailure(t *testing.T) {
+	var sent []AgentActivity
+	var forwarded []string
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send:       func(m Message) { sent = append(sent, m.(AgentActivity)) },
+		OnActivity: func(_, state string) { forwarded = append(forwarded, state) },
+	})
+	defer hw.Close()
+
+	hw.Handle("UserPromptSubmit", mustRawMap(t, `{"prompt":"x"}`), "cmd-1")
+	hw.Handle("StopFailure", mustRawMap(t, `{"error":"rate_limit"}`), "cmd-1")
+	if len(sent) != 2 || V(sent[1].State) != StateIdle || sent[1].AwaitingInput == nil || !*sent[1].AwaitingInput ||
+		*sent[1].BackgroundWork || forwarded[1] != StateIdle || hw.InFlight("cmd-1") {
+		t.Fatalf("frames %+v, forwarded %v", sent, forwarded)
+	}
+
+	// The open dialog may be a background agent's, which outlives the turn.
+	hw.Handle("Notification", mustRawMap(t, `{"notification_type":"permission_prompt"}`), "cmd-1")
+	hw.Handle("StopFailure", mustRawMap(t, `{"error":"rate_limit"}`), "cmd-1")
+	if len(sent) != 3 || forwarded[3] != StateWaiting {
+		t.Fatalf("frames %+v, forwarded %v", sent, forwarded)
+	}
+}
+
 func TestHookWebhookDaemonStopEndVerdictAndReplay(t *testing.T) {
 	var sent []AgentActivity
 	daemonStopped := map[string]bool{"cmd-yield": true}
