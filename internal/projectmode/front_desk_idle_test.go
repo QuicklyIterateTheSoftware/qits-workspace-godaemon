@@ -3,6 +3,8 @@ package projectmode
 import (
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
 // qits-4738: a queued desk turn is typed once the transcript shows the turn ended, even when
@@ -85,7 +87,7 @@ func TestTurnEndedAt(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := TurnEndedAt(tc.lines)
+			got := transcript.TurnEndedAt(tc.lines)
 			switch {
 			case tc.want == nil && got != nil:
 				t.Fatalf("want nil, got %v", got)

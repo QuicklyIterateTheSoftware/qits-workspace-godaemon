@@ -1,0 +1,526 @@
+package workspacemode
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
+)
+
+// What became of a message that has an id (qits-4749).
+const (
+	// MessageHeld: not typed yet. The caller asks again with the same id.
+	MessageHeld = "HELD"
+	// MessageTyped: given to the harness, and nothing shows yet that its session took it.
+	MessageTyped = "TYPED"
+	// MessageTaken: the session has it as a prompt.
+	MessageTaken = "TAKEN"
+)
+
+// Why a message is held.
+const (
+	HeldStarting = "STARTING"
+	HeldDialog   = "DIALOG"
+	HeldDraft    = "DRAFT"
+	HeldLineBusy = "LINE_BUSY"
+)
+
+const (
+	// DefaultMessagePatience is how long an idle harness may leave a typed message alone before a lone
+	// Enter is pressed, and then again before the message is typed once more.
+	DefaultMessagePatience = 30 * time.Second
+	// maxMessageTypings is how often one harness gets the same message.
+	maxMessageTypings = 3
+	// messageLineWait is how long one call waits for the input line. A rename has it for under a second.
+	messageLineWait  = 3 * time.Second
+	messageLineRetry = 50 * time.Millisecond
+)
+
+// agentMessage is the one message with an id that an agent is being told. It moves only when a caller
+// asks, or when a hook shows that it was taken.
+type agentMessage struct {
+	id, text string
+	state    string
+	takenAt  time.Time
+
+	// giving: a call is typing it, or starting a harness with it. commandID is then "" for a start.
+	giving    bool
+	commandID string    // the harness that it was given to
+	since     time.Time // when that began: what shows it as taken is not older
+	typedAt   time.Time
+	typings   int // by that harness
+	entered   time.Time
+
+	// The session file when it was typed, what was read of it last, and whether the text then waited
+	// in Claude Code's own queue.
+	file, read string
+	offset     int64
+	queued     bool
+
+	turn *heldTurn // an ad-hoc agent's, once it had to wait for the person
+}
+
+// harnessHooks is what the hooks of one harness tell about its prompt.
+type harnessHooks struct {
+	lastSeq   uint64
+	started   bool
+	idleSince time.Time // zero while it works or asks
+	dialog    bool
+	file      string // its session file
+}
+
+// observeHook keeps agent.hooks. It reports whether the hook is news and not a replay.
+func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) bool {
+	h := a.hooks[commandID]
+	if h == nil {
+		if a.hooks == nil {
+			a.hooks = make(map[string]*harnessHooks)
+		}
+		h = &harnessHooks{}
+		a.hooks[commandID] = h
+	}
+	if activity.Seq != 0 {
+		if activity.Seq <= h.lastSeq {
+			return false // the control socket is back and replays
+		}
+		h.lastSeq = activity.Seq
+	}
+	if path := V(activity.TranscriptPath); filepath.IsAbs(path) && strings.HasSuffix(path, ".jsonl") {
+		h.file = path
+	}
+	idle := func() {
+		h.dialog = false
+		if h.idleSince.IsZero() {
+			h.idleSince = time.Now()
+		}
+	}
+	switch event := V(activity.HookEvent); {
+	case V(activity.State) == StateEnded:
+		delete(a.hooks, commandID)
+	case event == "SessionStart":
+		h.started = true
+		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
+			idle()
+		}
+	case event == "UserPromptSubmit":
+		h.started, h.dialog, h.idleSince = true, false, time.Time{}
+	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
+		idle()
+	case activity.AwaitingInput != nil && *activity.AwaitingInput: // a Notification of a dialog
+		h.dialog, h.idleSince = true, time.Time{}
+	}
+	return true
+}
+
+func (a *runtimeAgent) hooksOf(commandID string) harnessHooks {
+	if h := a.hooks[commandID]; h != nil {
+		return *h
+	}
+	return harnessHooks{}
+}
+
+// Say tells the agent the message id, and answers what became of it. The same id again never types a
+// message twice that its session took: it only asks, and moves a message on that is not taken.
+func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	agent, err := r.knownLocked(agentID)
+	if err != nil {
+		return AgentTurnResult{}, err
+	}
+	m, known := r.messageLocked(agent, id, text)
+	if !known {
+		// Another one is being typed.
+		return r.toldLocked(agent, &agentMessage{state: MessageHeld}, givingReason(agent.message)), nil
+	}
+	if m.state == MessageTaken {
+		return r.toldLocked(agent, m, ""), nil
+	}
+	if m.giving {
+		return r.toldLocked(agent, m, givingReason(m)), nil
+	}
+	if r.lookLocked(agent, m); r.agents[agentID] != agent || agent.message != m || m.giving {
+		return r.toldLocked(agent, m, HeldLineBusy), nil // another call was faster
+	}
+	if m.state == MessageTaken {
+		return r.toldLocked(agent, m, ""), nil
+	}
+
+	cmd := r.runningLocked(agent)
+	if cmd == nil {
+		return r.openWithLocked(agent, m)
+	}
+	if cmd.Kind == commands.CommandKindChat {
+		if !r.registry.ChatSend(cmd.ID, m.text) {
+			return r.openWithLocked(agent, m)
+		}
+		r.givenLocked(agent, m, cmd.ID)
+		return r.toldLocked(agent, m, ""), nil
+	}
+	if m.state == MessageTyped && !r.sayAgainLocked(agent, m, cmd.ID) {
+		return r.toldLocked(agent, m, ""), nil
+	}
+	if agent.adhoc {
+		return r.sayToPersonLocked(agent, m), nil
+	}
+	return r.typeMessageLocked(agent, m, *cmd)
+}
+
+// messageLocked finds the agent's message id, or makes it the agent's message. known is false, and
+// nothing changes, while another message is being typed.
+func (r *AgentRuntime) messageLocked(agent *runtimeAgent, id, text string) (m *agentMessage, known bool) {
+	if m = agent.message; m != nil && m.id == id {
+		return m, true
+	}
+	if id == agent.lastTaken { // the agent's message may be a newer one, and stays
+		at, _ := time.Parse(time.RFC3339Nano, agent.lastTakenAt)
+		return &agentMessage{id: id, text: text, state: MessageTaken, takenAt: at}, true
+	}
+	if m != nil && m.giving {
+		return nil, false
+	}
+	m = &agentMessage{id: id, text: text, state: MessageHeld}
+	agent.message = m
+	return m, true
+}
+
+func (r *AgentRuntime) toldLocked(agent *runtimeAgent, m *agentMessage, reason string) AgentTurnResult {
+	told := AgentTurnResult{State: m.state, Delivered: m.state != MessageHeld, CommandID: m.commandID}
+	switch m.state {
+	case MessageHeld:
+		told.Reason, told.CommandID = reason, agent.commandID
+		told.Held = agent.adhoc
+	case MessageTaken:
+		if !m.takenAt.IsZero() {
+			told.TakenAt = m.takenAt.UTC().Format(transcript.InstantLayout)
+		}
+	}
+	if cmd, ok := r.store.Find(told.CommandID); ok {
+		told.Kind = string(cmd.Kind)
+	}
+	return told
+}
+
+func givingReason(m *agentMessage) string {
+	if m.commandID == "" {
+		return HeldStarting
+	}
+	return HeldLineBusy
+}
+
+// lookLocked looks for a typed message in the session file. A message whose harness is gone without
+// having taken it is held again. It releases r.mu to read.
+func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
+	if m.state == MessageTaken || m.typings == 0 || m.giving {
+		return
+	}
+	file, offset, text, since := m.file, m.offset, m.text, m.since
+	now := r.sessionFileLocked(agent, m.commandID)
+	read, typings := m.read, m.typings
+	r.mu.Unlock()
+	var lines []string
+	seen := fmt.Sprint(file, transcript.Size(file), now, transcript.Size(now))
+	if seen != read {
+		lines = transcript.PromptLines(file, offset)
+		if now != file { // the session goes on in another file, such as after a /clear
+			lines = append(lines, transcript.PromptLines(now, 0)...)
+		}
+	}
+	at, taken := transcript.TextTakenAt(lines, text, since)
+	queued := transcript.TextQueued(lines, text)
+	r.mu.Lock()
+
+	if m.state == MessageTaken || m.giving || m.typings != typings || agent.message != m {
+		return // a hook or another call was faster
+	}
+	if taken {
+		if at.IsZero() {
+			at = time.Now()
+		}
+		r.takenLocked(agent, m, at)
+		return
+	}
+	if seen != read {
+		m.read, m.queued = seen, queued
+	}
+	if cmd := r.runningLocked(agent); cmd == nil || cmd.ID != m.commandID {
+		m.state = MessageHeld
+	}
+}
+
+// sessionFileLocked is where the session of commandID is recorded, "" when that is not known.
+func (r *AgentRuntime) sessionFileLocked(agent *runtimeAgent, commandID string) string {
+	if file := agent.hooksOf(commandID).file; file != "" {
+		return file
+	}
+	file, _ := r.sessionFiles.MainFile(agent.directory, agent.sessionID)
+	return file
+}
+
+// giveLocked notes that m now goes to commandID; "" is a harness about to start.
+func (r *AgentRuntime) giveLocked(agent *runtimeAgent, m *agentMessage, commandID string) {
+	if m.commandID != commandID || commandID == "" {
+		m.typings = 0
+	}
+	m.commandID = commandID
+	m.since = time.Now().Truncate(time.Millisecond) // as exact as hooks and session files are
+	m.file, m.read, m.queued = r.sessionFileLocked(agent, commandID), "", false
+	m.offset = transcript.Size(m.file)
+}
+
+// givenLocked notes that commandID has m now.
+func (r *AgentRuntime) givenLocked(agent *runtimeAgent, m *agentMessage, commandID string) {
+	m.commandID = commandID
+	if m.state == MessageTaken {
+		return // a hook was faster
+	}
+	m.state, m.typedAt, m.entered = MessageTyped, time.Now(), time.Time{}
+	m.typings++
+	cmd, _ := r.store.Find(commandID)
+	switch {
+	case cmd.Kind == commands.CommandKindChat:
+		r.takenLocked(agent, m, m.typedAt)
+	case !r.confirms(cmd):
+		if !agent.unconfirmed {
+			agent.unconfirmed = true
+			r.logger.Info("nothing here tells what this harness takes; its typed messages count as taken",
+				"agentId", agent.agentID, "commandId", commandID, "harness", cmd.AgentType)
+		}
+		r.takenLocked(agent, m, m.typedAt)
+	}
+}
+
+// confirms reports whether cmd's hooks, or its session file, tell which prompts it took.
+func (r *AgentRuntime) confirms(cmd commands.Command) bool {
+	if cmd.AgentType != string(codingagents.AgentTypeKimi) && !isJavaBlank(r.claudeMount) {
+		return true
+	}
+	var record struct {
+		ActivityTracking bool `json:"activityTracking"`
+	}
+	_ = json.Unmarshal([]byte(cmd.AgentLaunchRecord), &record)
+	return record.ActivityTracking
+}
+
+func (r *AgentRuntime) takenLocked(agent *runtimeAgent, m *agentMessage, at time.Time) {
+	m.state, m.takenAt = MessageTaken, at
+	if m.turn != nil {
+		agent.person.held = slices.DeleteFunc(agent.person.held, func(t *heldTurn) bool { return t == m.turn })
+	}
+	agent.lastTaken, agent.lastTakenAt = m.id, at.UTC().Format(transcript.InstantLayout)
+	if r.agents[agent.agentID] == agent {
+		r.writeMetadata(agent)
+	}
+}
+
+// heardLocked looks whether a UserPromptSubmit is the agent's message.
+func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activity AgentActivity) {
+	m := agent.message
+	if m == nil || V(activity.HookEvent) != "UserPromptSubmit" || m.state == MessageTaken ||
+		(m.typings == 0 && !m.giving) || activity.At < m.since.UnixMilli() {
+		return
+	}
+	if m.commandID != commandID && (m.commandID != "" || !m.giving) {
+		return
+	}
+	// How another harness words its hook is not known, so there any prompt after the typing counts.
+	if agent.harness == codingagents.AgentTypeKimi || transcript.ContainsText(activity.Prompt, m.text) {
+		r.takenLocked(agent, m, time.UnixMilli(activity.At))
+	}
+}
+
+// sayAgainLocked decides about a typed message that was not taken. It presses the lone Enter, or holds
+// the message again and answers true: it has to be typed once more.
+func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, commandID string) bool {
+	idle := agent.hooksOf(commandID).idleSince
+	if idle.IsZero() || m.queued {
+		return false
+	}
+	quietSince := m.typedAt
+	for _, t := range []time.Time{idle, m.entered} {
+		if t.After(quietSince) {
+			quietSince = t
+		}
+	}
+	quiet := time.Since(quietSince)
+	if agent.adhoc {
+		// The person's own keys may be in the line, so no lone Enter. The text is erased and typed anew.
+		if quiet < 2*r.messagePatience || m.typings >= maxMessageTypings || !r.atPromptLocked(agent, commandID) {
+			return false
+		}
+		if m.turn == nil { // it opened the session
+			m.turn = newHeldTurn(m.text)
+		}
+		m.turn.typed, m.turn.typedIn = codingagents.TurnOneLine(m.text), commandID
+		m.turn.keys = r.registry.PersonKeys(commandID) - 1
+		agent.person.held = slices.Insert(agent.person.held, 0, m.turn)
+		m.state = MessageHeld
+		return true
+	}
+	if quiet < r.messagePatience {
+		return false
+	}
+	if m.entered.IsZero() {
+		if r.registry.HasDraft(commandID) {
+			return false // the Enter would send the person's text
+		}
+		if end, ok := r.registry.BeginTyping(commandID); ok {
+			r.registry.Input(commandID, codingagents.TurnEnter())
+			end()
+			m.entered = time.Now()
+			r.logger.Warn("a typed message was not taken; pressed a lone Enter",
+				"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
+		}
+		return false
+	}
+	if m.typings >= maxMessageTypings {
+		return false
+	}
+	r.logger.Warn("a typed message was not taken; typing it again",
+		"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
+	m.state = MessageHeld
+	return true
+}
+
+// obstacleLocked is why nothing may be typed into cmd now, or "".
+func (r *AgentRuntime) obstacleLocked(agent *runtimeAgent, cmd commands.Command) string {
+	hooks := agent.hooksOf(cmd.ID)
+	switch {
+	case !hooks.started && !r.terminalTurns.IsStarted(cmd.ID) && time.Since(cmd.LaunchedAt) < r.terminalTurns.timeout:
+		return HeldStarting
+	case hooks.dialog:
+		return HeldDialog
+	case r.registry.HasDraft(cmd.ID):
+		return HeldDraft
+	}
+	return ""
+}
+
+// typeMessageLocked types m into a work agent's terminal, unless something is in the way. It releases
+// r.mu while it types.
+func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, cmd commands.Command) (AgentTurnResult, error) {
+	if reason := r.obstacleLocked(agent, cmd); reason != "" {
+		return r.toldLocked(agent, m, reason), nil
+	}
+	r.giveLocked(agent, m, cmd.ID)
+	m.giving = true
+	reason, typed := "", commands.GuardedInputHeldForDraft
+	for deadline := time.Now().Add(messageLineWait); ; {
+		r.mu.Unlock()
+		// Held for a draft is also the answer while other text, such as a rename, has the line.
+		typed = r.commands.SendKeystrokesUnlessDraft(cmd.ID, m.text)
+		if typed == commands.GuardedInputHeldForDraft {
+			time.Sleep(messageLineRetry)
+		}
+		r.mu.Lock()
+		if typed != commands.GuardedInputHeldForDraft {
+			break
+		}
+		if reason = r.obstacleLocked(agent, cmd); reason != "" {
+			break
+		}
+		if r.runningLocked(agent) == nil || r.supersededLocked(agent, cmd.ID) {
+			typed = commands.GuardedInputNotRunning
+			break
+		}
+		if time.Now().After(deadline) {
+			reason = HeldLineBusy
+			break
+		}
+	}
+	m.giving = false
+	if typed == commands.GuardedInputWritten || m.state == MessageTaken {
+		r.givenLocked(agent, m, cmd.ID)
+		return r.toldLocked(agent, m, ""), nil
+	}
+	if typed != commands.GuardedInputNotRunning {
+		return r.toldLocked(agent, m, reason), nil
+	}
+	if r.supersededLocked(agent, cmd.ID) {
+		return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,
+			"The text was not typed: the agent's terminal was stopped meanwhile. Send it again.")
+	}
+	return r.openWithLocked(agent, m)
+}
+
+// openWithLocked starts the agent's harness again with m as its opening turn, or behind the turns that
+// an ad-hoc agent's stopped harness left.
+func (r *AgentRuntime) openWithLocked(agent *runtimeAgent, m *agentMessage) (AgentTurnResult, error) {
+	p := &agent.person
+	opening, first := m.text, m
+	var left *heldTurn
+	if len(p.held) > 0 {
+		left = p.held[0]
+		opening = left.text
+		if left != m.turn {
+			first = nil
+		}
+	}
+	if _, err := r.launchLocked(agent, opening, first); err != nil {
+		return AgentTurnResult{}, err
+	}
+	if left != nil {
+		p.held = slices.DeleteFunc(p.held, func(t *heldTurn) bool { return t == left })
+	}
+	if first == nil {
+		r.queueLocked(agent, m)
+	}
+	told := r.toldLocked(agent, m, HeldStarting)
+	told.Restarted = true
+	return told, nil
+}
+
+// queueLocked puts m behind the turns that wait for the person, unless it waits there already.
+func (r *AgentRuntime) queueLocked(agent *runtimeAgent, m *agentMessage) {
+	if m.turn == nil || !slices.Contains(agent.person.held, m.turn) {
+		m.turn = newHeldTurn(m.text)
+		agent.person.held = append(agent.person.held, m.turn)
+	}
+	r.retryHeldLocked(agent)
+}
+
+// sayToPersonLocked lets an ad-hoc agent's message wait with its other turns, and tries to type the
+// oldest one now.
+func (r *AgentRuntime) sayToPersonLocked(agent *runtimeAgent, m *agentMessage) AgentTurnResult {
+	r.queueLocked(agent, m)
+	r.mu.Unlock()
+	r.typeHeld(agent)
+	r.mu.Lock()
+	reason := "" // the harness works, or another turn is first
+	if cmd := r.runningLocked(agent); cmd != nil {
+		switch {
+		case agent.person.hooked != cmd.ID:
+			reason = HeldStarting
+		case agent.hooksOf(cmd.ID).dialog:
+			reason = HeldDialog
+		case r.registry.HasDraft(cmd.ID):
+			reason = HeldDraft
+		case r.atPromptLocked(agent, cmd.ID):
+			reason = HeldLineBusy
+		}
+	}
+	return r.toldLocked(agent, m, reason)
+}
+
+// messageOfTurn is the agent's message that turn carries, or nil.
+func (a *runtimeAgent) messageOfTurn(turn *heldTurn) *agentMessage {
+	if a.message != nil && turn != nil && a.message.turn == turn {
+		return a.message
+	}
+	return nil
+}
+
+// stateOrNone is m's state, or "" without a message.
+func (m *agentMessage) stateOrNone() string {
+	if m == nil {
+		return ""
+	}
+	return m.state
+}

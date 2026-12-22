@@ -20,13 +20,15 @@ type ptyHarness struct {
 	*codingagents.CommandsAgentCommands
 	entered  string
 	launches int
+	script   string // of the last launch
 }
 
 func (p *ptyHarness) LaunchAgent(
-	name, _ string, interactive bool, environment map[string]string, commandID string,
+	name, asked string, interactive bool, environment map[string]string, commandID string,
 	session *commands.AgentSessionRef, onExit commands.CommandExitListener, agent commands.AgentLaunchMetadata,
 ) (commands.Command, error) {
 	p.launches++
+	p.script = asked
 	script := `echo READY; while IFS= read -r l; do printf '%s\n' "$l" >> '` + p.entered + `'; done`
 	return p.CommandsAgentCommands.LaunchAgent(name, script, interactive, environment, commandID, session, onExit, agent)
 }

@@ -22,6 +22,7 @@ const (
 	wsSignedOut               = "a workspace daemon with a harness nobody signed in"
 	wsAgentChatting           = "a workspace daemon with an agent chatting"
 	wsAgentWithTranscript     = "a workspace daemon with an agent that has taken turns"
+	wsAgentTookMessage        = "a workspace daemon with an agent that took a message"
 	wsAgentWithFiles          = "a workspace daemon with an agent whose worktree holds files"
 	wsAgentWithIgnoredDir     = "a workspace daemon with an agent whose worktree has an ignored directory"
 	wsPluginsInstalled        = "a workspace daemon with plugins installed"
@@ -40,6 +41,7 @@ const (
 	wsWorkID          = "00000000-0000-4000-8000-000000000001"
 	wsEntityID        = "contract-00000001-10"
 	wsWrapperBranch   = "ticket/contract-00000001-10"
+	wsMessageID       = "00000000-0000-4000-8000-0000000000b1"
 	wsRestoredSession = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 	wsVolumeFrozen    = "/workspace"
 	wsClaudeHome      = "/claude-home"
@@ -70,6 +72,7 @@ var workspaceStateNames = map[string]bool{
 	wsAgentRunning:          true,
 	wsAgentChatting:         true,
 	wsAgentWithTranscript:   true,
+	wsAgentTookMessage:      true,
 	wsAgentWithFiles:        true,
 	wsAgentWithIgnoredDir:   true,
 	wsPluginsInstalled:      true,
@@ -269,6 +272,19 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 	case wsAgentWithTranscript:
 		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
 		i.importTranscript(t, cmdID)
+		return wsParamsWithCommand(cmdID)
+	case wsAgentTookMessage:
+		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		hook := func(event, state, prompt string) {
+			i.runtime.Tag(workspacemode.AgentActivity{
+				CommandID: &cmdID, HookEvent: &event, State: &state, Prompt: prompt, At: time.Now().UnixMilli(),
+			})
+		}
+		hook("SessionStart", "IDLE", "")
+		if said, err := i.runtime.Say(wsAgentID, wsMessageID, "Carry on."); err != nil || said.State != workspacemode.MessageTyped {
+			t.Fatalf("say: %+v %v", said, err)
+		}
+		hook("UserPromptSubmit", "BUSY", "Carry on.")
 		return wsParamsWithCommand(cmdID)
 	case wsAgentBusy:
 		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)

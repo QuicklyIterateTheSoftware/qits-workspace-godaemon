@@ -66,6 +66,9 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 			turn := p.held[0]
 			if line := codingagents.TurnOneLine(turn.text); turn.typedIn == commandID && turn.typed == line && strings.Contains(activity.Prompt, line) {
 				p.held = p.held[1:]
+				if m := agent.messageOfTurn(turn); m != nil {
+					r.takenLocked(agent, m, time.UnixMilli(activity.At))
+				}
 			}
 		}
 	case "Stop":
@@ -120,7 +123,11 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	}
 	if cmd.Kind == commands.CommandKindChat { // the agent's next session was started as a chat
 		for len(p.held) > 0 && r.registry.ChatSend(cmd.ID, p.held[0].text) {
+			m := agent.messageOfTurn(p.held[0])
 			p.held = p.held[1:]
+			if m != nil {
+				r.givenLocked(agent, m, cmd.ID)
+			}
 		}
 		return
 	}
@@ -163,11 +170,21 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		Submit: func(enter func() bool) bool {
 			r.mu.Lock() // no hook may come between the check and the Enter
 			defer r.mu.Unlock()
-			if !ready() || !enter() {
+			if !ready() {
+				return false
+			}
+			m := agent.messageOfTurn(turn)
+			if m != nil {
+				r.giveLocked(agent, m, cmd.ID)
+			}
+			if !enter() {
 				return false
 			}
 			p.atPrompt = "" // until a hook says otherwise
 			p.held = p.held[1:]
+			if m != nil {
+				r.givenLocked(agent, m, cmd.ID)
+			}
 			return true
 		},
 	}
