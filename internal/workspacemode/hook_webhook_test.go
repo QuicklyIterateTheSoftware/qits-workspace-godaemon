@@ -183,6 +183,12 @@ func TestHookWebhookIdlePromptDoesNotHoldStopButPermissionPromptDoes(t *testing.
 		t.Fatalf("expected held Stop to forward WAITING, got %s", forwarded[len(forwarded)-1])
 	}
 
+	// A Stop without a task list cannot rule a subagent out: held too.
+	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop"}`), "cmd-perm")
+	if len(sent) != 3 {
+		t.Fatalf("expected a Stop without a task list to be held, got %d frames", len(sent))
+	}
+
 	// With only a shell or a monitor left, the dialog was answered: the Stop ends WAITING (qits-4736).
 	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop","background_tasks":[{"type":"shell"},{"type":"monitor"}],"session_crons":[]}`), "cmd-perm")
 	if len(sent) != 4 || V(sent[3].State) != StateIdle {

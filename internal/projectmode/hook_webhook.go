@@ -104,11 +104,11 @@ func (h *HookWebhook) HandleHTTP(commandID string, body []byte) {
 // Handle maps one hook event payload to an AgentActivity frame and notifies listeners.
 // Uninteresting events and payloads without a non-blank commandID are ignored.
 //
-// A dialog of the main turn cannot outlive that turn, so a Stop, StopFailure or idle_prompt ends
-// WAITING. The exception is a Stop that lists a background agent still running: its dialog can be
-// open when the main turn ends. That Stop is dropped and listeners still hear WAITING, so queued
-// renames/turns stay held. A later Stop clears it, or the idle_prompt, which Claude Code sends only
-// when no background agent runs (qits-4736).
+// A dialog of the main turn cannot outlive that turn, but one of a background agent can. So a Stop
+// ends WAITING only when its task list rules such an agent out. Any other Stop, and a StopFailure,
+// which carries no list, is dropped and listeners still hear WAITING, so queued renames/turns stay
+// held. A later Stop clears it, or the idle_prompt, which Claude Code sends only when no background
+// agent runs (qits-4736).
 func (h *HookWebhook) Handle(hookEvent string, body map[string]any, commandID string) {
 	idlePrompt := hookEvent == "Notification" && IsIdlePrompt(body)
 	state := mapHookState(hookEvent)
@@ -121,7 +121,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]any, commandID st
 
 	h.mu.Lock()
 	current, hasCurrent := h.lastByCommand[commandID]
-	if hookEvent == "Stop" && hasBackgroundAgent(body) && hasCurrent && current.State == AgentStateWaiting {
+	if (hookEvent == "Stop" || hookEvent == "StopFailure") && mayHaveBackgroundAgent(body) && hasCurrent && current.State == AgentStateWaiting {
 		h.mu.Unlock()
 		h.notify(commandID, current.State)
 		return
@@ -218,10 +218,13 @@ func IsIdlePrompt(body map[string]any) bool {
 	return false
 }
 
-// hasBackgroundAgent reports whether a Stop body lists a background task that can own a dialog:
-// anything but a shell or a monitor, so an unknown type counts as an agent.
-func hasBackgroundAgent(body map[string]any) bool {
-	tasks, _ := body["background_tasks"].([]any)
+// mayHaveBackgroundAgent reports whether a background task that can own a dialog may still run:
+// anything but a shell or a monitor. An unknown type or an unreadable or missing list counts as one.
+func mayHaveBackgroundAgent(body map[string]any) bool {
+	tasks, ok := body["background_tasks"].([]any)
+	if !ok {
+		return true
+	}
 	for _, item := range tasks {
 		task, _ := item.(map[string]any)
 		if t, _ := task["type"].(string); t != "shell" && t != "monitor" {

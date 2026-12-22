@@ -204,8 +204,8 @@ func TestHookWebhookEdgeCases(t *testing.T) {
 	}
 }
 
-// qits-4738: a turn that ends on an API error (StopFailure) leaves the session IDLE, also from WAITING
-// (qits-4736).
+// qits-4738: a turn that ends on an API error (StopFailure) leaves the session IDLE. From WAITING it is
+// held, because it cannot rule out the open dialog of a background agent (qits-4736).
 func TestHookWebhookStopFailure(t *testing.T) {
 	if got := mapHookState("StopFailure"); got != AgentStateIdle {
 		t.Fatalf("expected StopFailure to map to IDLE, got %q", got)
@@ -226,11 +226,11 @@ func TestHookWebhookStopFailure(t *testing.T) {
 
 	h.Handle("Notification", map[string]any{"notification_type": "permission_prompt"}, "cmd-1")
 	h.Handle("StopFailure", map[string]any{}, "cmd-1")
-	if st, _ := h.LastState("cmd-1"); st != AgentStateIdle {
-		t.Fatalf("StopFailure left the state at %q", st)
+	if st, _ := h.LastState("cmd-1"); st != AgentStateWaiting {
+		t.Fatalf("StopFailure downgraded WAITING to %q", st)
 	}
-	if heard[len(heard)-1] != AgentStateIdle {
-		t.Fatalf("expected listener to hear IDLE, got %v", heard)
+	if heard[len(heard)-1] != AgentStateWaiting {
+		t.Fatalf("expected listener to hear WAITING, got %v", heard)
 	}
 }
 
@@ -254,7 +254,9 @@ func TestHookWebhookTurnEndClearsWaiting(t *testing.T) {
 		events []event
 		want   string
 	}{
-		{"stop without task list", []event{{"Notification", permission}, {"Stop", nil}}, AgentStateIdle},
+		{"stop without task list", []event{{"Notification", permission}, {"Stop", nil}}, AgentStateWaiting},
+		{"stop with a malformed list", []event{{"Notification", permission}, {"Stop", map[string]any{"background_tasks": "x"}}}, AgentStateWaiting},
+		{"idle_prompt after a failed turn", []event{{"Notification", permission}, {"StopFailure", nil}, {"Notification", idle}}, AgentStateIdle},
 		{"stop with no tasks", []event{{"Notification", permission}, {"Stop", tasks()}}, AgentStateIdle},
 		{"stop with shell and monitor", []event{{"Notification", permission}, {"Stop", tasks("shell", "monitor")}}, AgentStateIdle},
 		{"idle_prompt after a lost stop", []event{{"Notification", permission}, {"Notification", idle}}, AgentStateIdle},

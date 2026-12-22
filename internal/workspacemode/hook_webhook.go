@@ -181,11 +181,11 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	}
 
 	// Hold Stop only while stored state is WAITING *and* awaitingInput is explicitly true
-	// (permission_prompt / elicitation_dialog) *and* a background agent still runs: only its
+	// (permission_prompt / elicitation_dialog) *and* a background agent may still run: only its
 	// dialog can be open after the main turn ended (qits-4736). An idle_prompt Notification
 	// carries nil awaitingInput and must NOT hold a subsequent Stop (qits-1511).
 	current, hasCurrent := h.lastByCommand[commandID]
-	if isStop && hasCurrent && hasBackgroundAgent(body) &&
+	if isStop && hasCurrent && mayHaveBackgroundAgent(body) &&
 		V(current.State) == StateWaiting &&
 		current.AwaitingInput != nil && *current.AwaitingInput {
 		forwardState = V(current.State)
@@ -463,10 +463,13 @@ func (h *HookWebhook) computeStopVerdict(body map[string]json.RawMessage) stopVe
 	}
 }
 
-// hasBackgroundAgent reports whether a Stop body lists a background task that can own a dialog:
-// anything but a shell or a monitor, so an unknown type counts as an agent.
-func hasBackgroundAgent(body map[string]json.RawMessage) bool {
-	tasks, _ := rawJSONArray(body, "background_tasks")
+// mayHaveBackgroundAgent reports whether a background task that can own a dialog may still run:
+// anything but a shell or a monitor. An unknown type or an unreadable or missing list counts as one.
+func mayHaveBackgroundAgent(body map[string]json.RawMessage) bool {
+	tasks, ok := rawJSONArray(body, "background_tasks")
+	if !ok {
+		return true
+	}
 	for _, item := range tasks {
 		var task map[string]json.RawMessage
 		if err := json.Unmarshal(item, &task); err != nil {
