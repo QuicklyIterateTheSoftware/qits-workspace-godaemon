@@ -65,9 +65,9 @@ func TestHookWebhookStateTransitionsAndWaitingGuards(t *testing.T) {
 	launchBefore := len(launchEvents)
 	activityBefore := len(activityEvents)
 
-	// Stop while WAITING must be dropped (no state change, no WS frame),
+	// Stop while WAITING with a background agent running must be dropped (no state change, no WS frame),
 	// while listeners still hear WAITING.
-	h.Handle("Stop", map[string]any{}, "cmd-1")
+	h.Handle("Stop", map[string]any{"background_tasks": []any{map[string]any{"type": "subagent"}}}, "cmd-1")
 	if st, _ := h.LastState("cmd-1"); st != AgentStateWaiting {
 		t.Fatalf("Stop downgraded WAITING to %q", st)
 	}
@@ -81,13 +81,13 @@ func TestHookWebhookStateTransitionsAndWaitingGuards(t *testing.T) {
 		t.Fatalf("expected activity listener to hear WAITING, got %v", activityEvents)
 	}
 
-	// idle_prompt Notification while WAITING must also be dropped.
+	// idle_prompt comes only when no background agent runs, so it ends WAITING.
 	h.Handle("Notification", map[string]any{"notification_type": "idle_prompt"}, "cmd-1")
-	if st, _ := h.LastState("cmd-1"); st != AgentStateWaiting {
-		t.Fatalf("idle_prompt downgraded WAITING to %q", st)
+	if st, _ := h.LastState("cmd-1"); st != AgentStateIdle {
+		t.Fatalf("idle_prompt left the state at %q", st)
 	}
-	if len(sent) != sentBefore {
-		t.Fatalf("expected idle_prompt while WAITING to emit no frame")
+	if len(sent) != sentBefore+1 {
+		t.Fatalf("expected idle_prompt to emit one frame")
 	}
 
 	// Unknown notification type stays WAITING; UserPromptSubmit transitions to BUSY.
@@ -204,8 +204,8 @@ func TestHookWebhookEdgeCases(t *testing.T) {
 	}
 }
 
-// qits-4738: a turn that ends on an API error (StopFailure) leaves the session IDLE, and while
-// WAITING a StopFailure is dropped exactly like a Stop.
+// qits-4738: a turn that ends on an API error (StopFailure) leaves the session IDLE, also from WAITING
+// (qits-4736).
 func TestHookWebhookStopFailure(t *testing.T) {
 	if got := mapHookState("StopFailure"); got != AgentStateIdle {
 		t.Fatalf("expected StopFailure to map to IDLE, got %q", got)
@@ -225,15 +225,57 @@ func TestHookWebhookStopFailure(t *testing.T) {
 	}
 
 	h.Handle("Notification", map[string]any{"notification_type": "permission_prompt"}, "cmd-1")
-	sentBefore := len(sent)
 	h.Handle("StopFailure", map[string]any{}, "cmd-1")
-	if st, _ := h.LastState("cmd-1"); st != AgentStateWaiting {
-		t.Fatalf("StopFailure downgraded WAITING to %q", st)
+	if st, _ := h.LastState("cmd-1"); st != AgentStateIdle {
+		t.Fatalf("StopFailure left the state at %q", st)
 	}
-	if len(sent) != sentBefore {
-		t.Fatalf("expected StopFailure while WAITING to emit no frame")
+	if heard[len(heard)-1] != AgentStateIdle {
+		t.Fatalf("expected listener to hear IDLE, got %v", heard)
 	}
-	if heard[len(heard)-1] != AgentStateWaiting {
-		t.Fatalf("expected listener to hear WAITING, got %v", heard)
+}
+
+// qits-4736: the end of a turn ends WAITING, unless a background agent may still have a dialog open.
+func TestHookWebhookTurnEndClearsWaiting(t *testing.T) {
+	tasks := func(types ...string) map[string]any {
+		list := []any{}
+		for _, typ := range types {
+			list = append(list, map[string]any{"type": typ})
+		}
+		return map[string]any{"background_tasks": list}
+	}
+	permission := map[string]any{"notification_type": "permission_prompt"}
+	idle := map[string]any{"notification_type": "idle_prompt"}
+	type event struct {
+		name string
+		body map[string]any
+	}
+	cases := []struct {
+		name   string
+		events []event
+		want   string
+	}{
+		{"stop without task list", []event{{"Notification", permission}, {"Stop", nil}}, AgentStateIdle},
+		{"stop with no tasks", []event{{"Notification", permission}, {"Stop", tasks()}}, AgentStateIdle},
+		{"stop with shell and monitor", []event{{"Notification", permission}, {"Stop", tasks("shell", "monitor")}}, AgentStateIdle},
+		{"idle_prompt after a lost stop", []event{{"Notification", permission}, {"Notification", idle}}, AgentStateIdle},
+		{"stop with a subagent", []event{{"Notification", permission}, {"Stop", tasks("shell", "subagent")}}, AgentStateWaiting},
+		{"stop with an unknown task", []event{{"Notification", permission}, {"Stop", tasks("new-kind")}}, AgentStateWaiting},
+		{"dialog of a subagent after the stop", []event{{"Stop", tasks("subagent")}, {"Notification", permission}}, AgentStateWaiting},
+		{"idle_prompt after a held stop", []event{{"Notification", permission}, {"Stop", tasks("subagent")}, {"Notification", idle}}, AgentStateIdle},
+		{"subagent ended", []event{{"Notification", permission}, {"Stop", tasks("subagent")}, {"Stop", tasks()}}, AgentStateIdle},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHookWebhook(nil)
+			var heard string
+			h.SetActivityListener(func(_, state string) { heard = state })
+			h.Handle("UserPromptSubmit", nil, "cmd-1")
+			for _, e := range tc.events {
+				h.Handle(e.name, e.body, "cmd-1")
+			}
+			if st, _ := h.LastState("cmd-1"); st != tc.want || heard != tc.want {
+				t.Fatalf("stored %q, listener heard %q, want %q", st, heard, tc.want)
+			}
+		})
 	}
 }

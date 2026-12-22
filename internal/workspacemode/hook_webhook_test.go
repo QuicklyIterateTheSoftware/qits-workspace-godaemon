@@ -173,14 +173,23 @@ func TestHookWebhookIdlePromptDoesNotHoldStopButPermissionPromptDoes(t *testing.
 		t.Fatalf("expected IDLE awaitingInput=true, got state=%s awaiting=%v", V(sent[1].State), sent[1].AwaitingInput)
 	}
 
-	// permission_prompt -> WAITING with awaitingInput == true
+	// permission_prompt -> WAITING with awaitingInput == true; a running subagent may own the dialog
 	hw.Handle("Notification", mustRawMap(t, `{"hook_event_name":"Notification","notification_type":"permission_prompt"}`), "cmd-perm")
-	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop","background_tasks":[],"session_crons":[]}`), "cmd-perm")
+	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop","background_tasks":[{"type":"subagent"}],"session_crons":[]}`), "cmd-perm")
 	if len(sent) != 3 {
 		t.Fatalf("expected Stop during permission_prompt to be held (no frame), got %d frames", len(sent))
 	}
 	if forwarded[len(forwarded)-1] != StateWaiting {
 		t.Fatalf("expected held Stop to forward WAITING, got %s", forwarded[len(forwarded)-1])
+	}
+
+	// With only a shell or a monitor left, the dialog was answered: the Stop ends WAITING (qits-4736).
+	hw.Handle("Stop", mustRawMap(t, `{"hook_event_name":"Stop","background_tasks":[{"type":"shell"},{"type":"monitor"}],"session_crons":[]}`), "cmd-perm")
+	if len(sent) != 4 || V(sent[3].State) != StateIdle {
+		t.Fatalf("expected the Stop to send IDLE, got %+v", sent)
+	}
+	if forwarded[len(forwarded)-1] != StateIdle {
+		t.Fatalf("expected the Stop to forward IDLE, got %s", forwarded[len(forwarded)-1])
 	}
 }
 
