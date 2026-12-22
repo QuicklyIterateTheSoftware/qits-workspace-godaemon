@@ -3,6 +3,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -183,9 +184,10 @@ func parsePrompt(line string) (text, ts string, ok bool) {
 // (enqueue appends, dequeue pops the head, remove drops the matching entry, popAll/clear empty
 // it) and looks for marker in what is left.
 func HarnessQueued(lines []string, marker string) bool {
-	if marker == "" {
-		return false
-	}
+	return marker != "" && harnessQueued(lines, func(prompt string) bool { return strings.Contains(prompt, marker) })
+}
+
+func harnessQueued(lines []string, wanted func(prompt string) bool) bool {
 	var queue []string
 	drop := func(i int) { queue = append(queue[:i], queue[i+1:]...) }
 	for _, line := range lines {
@@ -231,12 +233,7 @@ func HarnessQueued(lines []string, marker string) bool {
 			}
 		}
 	}
-	for _, q := range queue {
-		if strings.Contains(q, marker) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(queue, wanted)
 }
 
 // IsPromptContent reports whether a user line's content is a prompt, not a tool result.
