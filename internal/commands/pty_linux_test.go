@@ -126,8 +126,23 @@ func TestLinuxPtySpawnControllingTTYAndKillGroup(t *testing.T) {
 	}
 
 	// After child exits and slave closes, Read returns io.EOF (EIO mapped to EOF).
-	tmp := make([]byte, 64)
-	_, rerr := pty.Read(tmp)
+	// Drain first: echo's trailing "\r\n" may still be unread.
+	drained := make(chan error, 1)
+	go func() {
+		tmp := make([]byte, 64)
+		for {
+			if _, err := pty.Read(tmp); err != nil {
+				drained <- err
+				return
+			}
+		}
+	}()
+	var rerr error
+	select {
+	case rerr = <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out draining PTY")
+	}
 	if rerr != io.EOF {
 		t.Fatalf("expected io.EOF after slave close, got %v", rerr)
 	}
