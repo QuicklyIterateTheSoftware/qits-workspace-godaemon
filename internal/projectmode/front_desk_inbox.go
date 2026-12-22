@@ -419,7 +419,10 @@ func (in *FrontDeskInbox) Turn(marker, commandID string) (FrontDeskTurn, bool) {
 		}
 	}
 	var idleSince *string
-	if ended := TurnEndedAt(lines); ended != nil {
+	state, _ := in.session.ActivityState(target)
+	// While WAITING a dialog may be open (a background subagent's), so the desk is not
+	// reported idle: the sweep would answer that with a lone Enter.
+	if ended := TurnEndedAt(lines); ended != nil && !strings.EqualFold(state, AgentStateWaiting) {
 		formatted := ended.UTC().Format(instantLayout)
 		idleSince = &formatted
 	}
@@ -488,12 +491,18 @@ func (in *FrontDeskInbox) Stop() {
 }
 
 // idleLocked reports whether commandID may take a typed turn: its hook state is IDLE, or its
-// transcript shows the last turn ended at least FrontDeskStartGrace ago. The second case covers
-// a stored hook state left stale (a StopFailure on an older daemon, a WAITING that a Stop could
-// not clear) while Claude Code sits idle.
+// transcript shows the last turn ended at least FrontDeskStartGrace ago and the hook state is
+// not WAITING. The second case covers a BUSY left stale (a StopFailure on an older daemon) while
+// Claude Code sits idle; WAITING is never overridden, since a dialog may still be open.
 func (in *FrontDeskInbox) idleLocked(commandID, state string) bool {
 	if strings.EqualFold(state, AgentStateIdle) {
 		return true
+	}
+	if strings.EqualFold(state, AgentStateWaiting) {
+		// A dialog may be open even though the main turn ended: a background subagent's
+		// permission prompt shows in the main session, and typing a prompt and Enter there
+		// could approve it. Only a hook that ends WAITING (idle_prompt, qits-4736) may.
+		return false
 	}
 	ended := TurnEndedAt(in.transcriptOf(commandID))
 	if ended == nil || in.clock()-ended.UnixMilli() < FrontDeskStartGrace.Milliseconds() {
