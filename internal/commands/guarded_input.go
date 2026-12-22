@@ -44,6 +44,10 @@ func (g GuardedInput) String() string {
 //   - X10 mouse reports:       ESC [ M <3 bytes>
 //   - primary/secondary DA:    ESC [ ? ... c, ESC [ > ... c
 //   - DSR/CPR cursor reports:  ESC [ ... R, ESC [ ... n
+//   - kitty keyboard state:    ESC [ ? ... u (a key has no "?")
+//   - mode reports:            ESC [ ? ... $ y, ESC [ ? 997 ; ... n
+//   - window size:             ESC [ ... t
+//   - version, capabilities:   ESC P ... ESC \
 //   - OSC responses:           ESC ] ... (BEL | ESC \)
 //   - bracketed paste markers: ESC [ 200 ~, ESC [ 201 ~ (markers only; pasted text stays!)
 //
@@ -55,7 +59,10 @@ var TerminalReportPattern = regexp.MustCompile(
 		`|\x1b\[<\d+;\d+;\d+[Mm]` +
 		`|\x1b\[\d+;\d+;\d+M` +
 		`|\x1b\[M[\s\S]{3}` +
-		`|\x1b\[\?[0-9;]*c` +
+		`|\x1b\[\?[0-9;]*(?:[cun]|\$y)` +
+		`|\x1b\[[0-9;]*\$y` +
+		`|\x1b\[[0-9;]+t` +
+		`|\x1bP[^\x1b]*\x1b\\` +
 		`|\x1b\[>[0-9;]*c` +
 		`|\x1b\[[0-9;]*[Rn]` +
 		`|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` +

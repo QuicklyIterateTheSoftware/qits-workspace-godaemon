@@ -27,6 +27,13 @@ func TestDraftTrackerAndTerminalReportStripping(t *testing.T) {
 		t.Fatal("LF should clear draft")
 	}
 
+	// A key in the kitty protocol is a key.
+	dt.ObservePersonInput([]byte("\x1b[97;5u"))
+	if !dt.HasDraft() {
+		t.Fatal("a kitty key should set draft")
+	}
+	dt.ObservePersonInput([]byte("\r"))
+
 	// Arrow keys conservatively set draft.
 	dt.ObservePersonInput([]byte("\x1b[A"))
 	if !dt.HasDraft() {
@@ -54,6 +61,12 @@ func TestDraftTrackerAndTerminalReportStripping(t *testing.T) {
 	reports := []string{
 		"\x1b[I",
 		"\x1b[O",
+		"\x1b[?1u",
+		"\x1b[?2026;2$y",
+		"\x1b[4;1$y",
+		"\x1b[?997;1n",
+		"\x1b[8;40;120t",
+		"\x1bP>|xterm(390)\x1b\\",
 		"\x1b[<35;40;12M",
 		"\x1b[<64;40;12M\x1b[<64;40;12M",
 		"\x1b[<0;10;5M\x1b[<0;10;5m",

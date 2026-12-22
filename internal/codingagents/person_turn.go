@@ -25,14 +25,15 @@ type PersonTurn struct {
 // TypePersonTurn types turn and presses Enter. The caller has the input line (HoldInputLine). When
 // the harness is no longer idle it stops and presses nothing more: a key could answer a dialog. The
 // text then stays in the input line, marked as a draft, and typed says what is there. The next
-// attempt submits it as it is, or replaces it when the person may have changed it.
-func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn PersonTurn) (typed string, submitted bool) {
-	typed = turn.Typed
+// attempt submits it as it is, or replaces it when the person may have changed it. sure is false
+// when they may have, and this attempt wrote nothing over it.
+func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn PersonTurn) (typed string, sure, submitted bool) {
+	typed, sure = turn.Typed, turn.Untouched
 	if typed != "" && turn.Untouched {
 		registry.MarkDraft(commandID, false) // the draft is this turn's own
 	}
 	if registry.HasDraft(commandID) {
-		return typed, false
+		return typed, sure, false
 	}
 	defer func() {
 		if typed != "" && !submitted {
@@ -44,8 +45,9 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		for typed != "" { // Backspace does nothing in a line that is empty already
 			count := min(utf8.RuneCountInString(typed), TerminalChunkChars)
 			if !turn.Idle() || !registry.Input(commandID, bytes.Repeat([]byte{0x7f}, count)) {
-				return typed, false
+				return typed, sure, false
 			}
+			sure = true
 			for range count {
 				_, size := utf8.DecodeLastRuneInString(typed)
 				typed = typed[:len(typed)-size]
@@ -55,15 +57,15 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		for _, chunk := range TurnChunks(turn.Text) {
 			mark := registry.OutputMark(commandID)
 			if !turn.Idle() || !registry.Input(commandID, chunk) {
-				return typed, false
+				return typed, sure, false
 			}
-			typed += string(chunk)
+			typed, sure = typed+string(chunk), true
 			if len(chunk) > 0 && !registry.AwaitOutput(commandID, mark, ConsumeTimeout) {
-				return typed, false // the harness does not read
+				return typed, sure, false // the harness does not read
 			}
 			time.Sleep(TerminalChunkPause)
 		}
 		time.Sleep(SubmitPause)
 	}
-	return typed, turn.Submit(func() bool { return registry.Input(commandID, TurnEnter()) })
+	return typed, sure, turn.Submit(func() bool { return registry.Input(commandID, TurnEnter()) })
 }
