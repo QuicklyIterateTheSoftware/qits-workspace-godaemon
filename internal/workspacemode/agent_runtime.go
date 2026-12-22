@@ -1767,8 +1767,9 @@ func ExecuteRunCommand(req RunCommand, emit func(Message)) {
 		pumpStream(stderr, corrID, StreamStderr, emit)
 	}()
 	pumpStream(stdout, corrID, StreamStdout, emit)
-	err = cmd.Wait()
+	// cmd.Wait closes the pipes, so every read must finish first.
 	wg.Wait()
+	err = cmd.Wait()
 
 	exitCode := 0
 	if err != nil {
