@@ -37,17 +37,120 @@ const (
 		`into its stored transcript; test one variable instead, e.g. [ -n "$QITS_TOKEN" ] && echo set`
 )
 
+// environmentGuardCodeOnly is the POSIX awk program (mawk, gawk and busybox
+// awk alike: no character classes, no gawk extensions) inside
+// EnvironmentGuardHookCommand. It reads tool_input.command still JSON-encoded,
+// decodes it (backslash-n and backslash-r become real newlines, the 4-hex
+// escapes for & < > and the apostrophe become the character, any other 4-hex
+// escape becomes _), and prints only the shell code:
+//   - '...' becomes a single _ placeholder word;
+//   - "..." becomes _ too, but $(...) (paren depth tracked) and backtick
+//     substitutions inside it are kept, since they execute; \" and \\ are
+//     escapes there;
+//   - outside quotes a backslash escape keeps a letter or digit and turns any
+//     other character into _, and backslash-newline joins the lines;
+//   - a # at the start of a word drops the rest of the line;
+//   - a heredoc (<<WORD, <<-WORD, <<'WORD', <<"WORD") prints as <<_ and its
+//     body, up to the line that is exactly WORD (leading tabs stripped for
+//     <<-), is dropped; code after the terminator line counts again.
+//
+// The program contains no apostrophe or backtick (\047 and \140 stand in), so
+// it sits inside sh single quotes and a Go raw string.
+const environmentGuardCodeOnly = `
+{ raw = raw (NR > 1 ? " " : "") $0 }
+END {
+  n = length(raw); s = ""
+  for (i = 1; i <= n; i++) {
+    c = substr(raw, i, 1)
+    if (c != "\\") { s = s c; continue }
+    c = substr(raw, ++i, 1)
+    if (c == "n" || c == "r") s = s "\n"
+    else if (c == "t") s = s "\t"
+    else if (c == "b" || c == "f") s = s " "
+    else if (c == "u") {
+      h = tolower(substr(raw, i + 1, 4)); i += 4
+      s = s (h == "0026" ? "&" : h == "003c" ? "<" : h == "003e" ? ">" : h == "0027" ? "\047" : "_")
+    } else s = s c
+  }
+  n = length(s); out = ""; top = 0; nh = 0; hq = 1
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1); t = top ? st[top] : ""
+    if (c == "$" && substr(s, i + 1, 1) == "(") { st[++top] = "P"; dp[top] = 0; out = out "$("; i++; continue }
+    if (t == "D") {
+      if (c == "\\") i++
+      else if (c == "\"") top--
+      else if (c == "\140") { st[++top] = "B"; out = out c }
+      continue
+    }
+    if (c == "\047") { j = index(substr(s, i + 1), "\047"); i = j ? i + j : n; out = out "_"; continue }
+    if (c == "\"") { st[++top] = "D"; out = out "_"; continue }
+    if (c == "\\") { c = substr(s, ++i, 1); if (c != "\n") out = out (c ~ /^[A-Za-z0-9]$/ ? c : "_"); continue }
+    if (c == "#" && (out == "" || substr(out, length(out), 1) ~ /[ \t\n;&|()<>]/)) {
+      while (i < n && substr(s, i + 1, 1) != "\n") i++
+      continue
+    }
+    if (substr(s, i, 3) == "<<<") { out = out "<<<"; i += 2; continue }
+    if (substr(s, i, 2) == "<<") {
+      i += 2; tabs = 0; d = ""
+      if (substr(s, i, 1) == "-") { tabs = 1; i++ }
+      while (substr(s, i, 1) == " " || substr(s, i, 1) == "\t") i++
+      for (; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c ~ /[ \t\n;&|()<>]/) break
+        if (c == "\047" || c == "\"") {
+          j = index(substr(s, i + 1), c); if (!j) j = n - i + 1
+          d = d substr(s, i + 1, j - 1); i += j
+        } else if (c == "\\") d = d substr(s, ++i, 1)
+        else d = d c
+      }
+      i--; hd[++nh] = d; ht[nh] = tabs; out = out "<<_"; continue
+    }
+    if (c == "\n" && hq <= nh) {
+      out = out c
+      for (; hq <= nh; hq++) {
+        while (i < n) {
+          j = index(substr(s, i + 1), "\n")
+          line = j ? substr(s, i + 1, j - 1) : substr(s, i + 1)
+          i = j ? i + j : n
+          if (ht[hq]) sub(/^\t+/, "", line)
+          if (line == hd[hq]) break
+        }
+      }
+      continue
+    }
+    if (c == "\140") { if (t == "B") top--; else st[++top] = "B" }
+    else if (t == "P" && c == "(") dp[top]++
+    else if (t == "P" && c == ")") { if (dp[top]) dp[top]--; else top-- }
+    out = out c
+  }
+  printf "%s\n", out
+}
+`
+
 // EnvironmentGuardHookCommand is the PreToolUse hook (matcher Bash) refusing
 // commands that list the whole environment (qits-4720): env/printenv with no
 // operands or only flags, bare set, export [-p], declare/typeset with only
 // flags, and reads of /proc/<x>/environ, at the start of the command or after
 // ; & | ( backtick < > or a newline. It is a self-contained POSIX sh script: it
-// pulls tool_input.command out of the hook JSON on stdin with sed (no jq,
-// undoing the JSON escapes that matter here, \u0026 \u003c \u003e included),
-// exits 2 with EnvironmentGuardRefusal on stderr, and 0 silently otherwise.
+// pulls tool_input.command, still JSON-encoded, out of the hook JSON on stdin
+// with sed (no jq), and environmentGuardCodeOnly decodes it and keeps only the
+// shell code: quoted text and heredoc bodies are dropped, while $(...) and
+// backtick substitutions inside double quotes are kept, because they execute.
+// The segment and /proc/<x>/environ matching run on that code alone, so an
+// echo of 'the env command', a commit message mentioning env, or a heredoc
+// whose body has a line env pass, while echo "$(env)" and
+// cat /proc/self/environ are refused. It exits 2 with EnvironmentGuardRefusal
+// on stderr, and 0 silently otherwise.
+//
+// It is a tripwire against the reflex, not a sandbox, and still does not catch
+// a listing hidden from that parse: bash -c "env" or sh -c 'printenv' (the
+// inner command is quoted text), eval, a variable or alias holding the command
+// name, a quoted command name ('env', "env"), substitutions inside unquoted
+// heredoc bodies, bash $'...' quoting (its \' confuses the quote tracking), or
+// a program reading its own environment (python -c, awk ENVIRON). Redaction of
+// the stored transcript is the real guard.
 var EnvironmentGuardHookCommand = `c=$(tr '\n' ' ' | sed -n -E 's/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p'` +
-	` | sed -e 's/\\\\/_/g' -e 's/\\[nr]/;/g' -e 's/\\t/ /g' -e 's/\\"/"/g'` +
-	` -e 's/\\u0026/\&/g' -e 's/\\u003[cC]/</g' -e 's/\\u003[eE]/>/g'); ` +
+	` | awk '` + environmentGuardCodeOnly + `'); ` +
 	`if printf '%s\n' "$c" | grep -Eq '/proc/[^[:space:]]*environ' || ` +
 	`printf '%s\n' "$c" | tr ';&|()` + "`" + `<>' '\n\n\n\n\n\n\n\n' | grep -Eq ` +
 	`'^[[:space:]]*((sudo|exec|command|builtin|nohup|time)[[:space:]]+)*` +
