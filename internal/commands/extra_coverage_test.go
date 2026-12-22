@@ -861,9 +861,9 @@ func TestCommandSocketsExtra(t *testing.T) {
 	}
 
 	// Frame handler edge cases.
-	onTerminalFrame(reg, "m", []byte("{bad"))
-	onTerminalFrame(reg, "m", []byte(`{"type":"resize"}`))
-	onTerminalFrame(reg, "m", []byte(`{"type":"unknown"}`))
+	cs.onTerminalFrame(&wsSink{}, "m", []byte("{bad"))
+	cs.onTerminalFrame(&wsSink{}, "m", []byte(`{"type":"resize"}`))
+	cs.onTerminalFrame(&wsSink{}, "m", []byte(`{"type":"unknown"}`))
 	onChatFrame(reg, "m", []byte("{bad"))
 	onChatFrame(reg, "m", []byte(`{"type":"interrupt"}`))
 	onChatFrame(reg, "m", []byte(`{"type":"unknown"}`))

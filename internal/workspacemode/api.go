@@ -476,11 +476,13 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			Restarted bool   `json:"restarted"`
 			CommandID string `json:"commandId,omitempty"`
 			Kind      string `json:"kind,omitempty"`
+			Held      bool   `json:"held,omitempty"`
 		}{
 			Delivered: res.Delivered,
 			Restarted: res.Restarted,
 			CommandID: res.CommandID,
 			Kind:      res.Kind,
+			Held:      res.Held,
 		})
 	case EntityPath:
 		if r.Method != http.MethodPost {
@@ -1023,6 +1025,7 @@ type agentWorktreeJSON struct {
 	Branches       []agentBranchJSON `json:"branches"`
 	Dirty          bool              `json:"dirty"`
 	Unpushed       bool              `json:"unpushed"`
+	Adhoc          bool              `json:"adhoc,omitempty"`
 }
 
 type cleanupCheckJSON struct {
@@ -1070,6 +1073,7 @@ func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 		Branches:       branches,
 		Dirty:          dirty,
 		Unpushed:       unpushed,
+		Adhoc:          v.Adhoc,
 	}
 }
 
@@ -1135,6 +1139,10 @@ func parseStartRequest(body string) (AgentStartRequest, error) {
 	standing, ok := objOptionalBool(obj, "standing")
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("standing must be a boolean")
+	}
+	adhoc, ok := objOptionalBool(obj, "adhoc")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("adhoc must be a boolean")
 	}
 	wrapperBranch, _ := objString(obj, "wrapperBranch")
 	if !standing && isJavaBlank(wrapperBranch) {
@@ -1213,6 +1221,7 @@ func parseStartRequest(body string) (AgentStartRequest, error) {
 		AgentConfig:   cfg,
 		Restorable:    restorable,
 		Standing:      standing,
+		Adhoc:         adhoc,
 	}, nil
 }
 

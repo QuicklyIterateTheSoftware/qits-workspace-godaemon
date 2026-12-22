@@ -936,8 +936,7 @@ func (s *AgentLaunchService) sessionName(entityKey, surfaceKey string) string {
 	known := s.entities[entityKey]
 	s.mu.Unlock()
 	id := known.id
-	if entityKey == containerEntityKey {
-		id = ""
+	if entityKey == containerEntityKey && id == "" {
 		if s.defaults != nil {
 			id = s.defaults.EntityID()
 		}
@@ -954,7 +953,7 @@ func (s *AgentLaunchService) openingTurns(cfg AgentSurfaceConfiguration, req Age
 		return []string{s.taskPromptTurn(cfg)}
 	}
 	var turns []string
-	if initial := s.initialPrompt(cfg); strings.TrimSpace(initial) != "" {
+	if initial := s.initialPrompt(cfg); !req.SkipInitialPrompt && strings.TrimSpace(initial) != "" {
 		turns = append(turns, initial)
 	}
 	if strings.TrimSpace(req.InitialContext) != "" {

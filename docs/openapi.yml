@@ -497,7 +497,7 @@ paths:
               schema: {$ref: "#/components/schemas/AgentWorktreeStarted"}
         "400":
           description: |
-            A missing `agentId`, `workId` or `wrapperBranch`; an `agentId` that is not a safe
+            A missing `agentId`, `workId` or `wrapperBranch`; `adhoc` with `standing`; an `agentId` that is not a safe
             directory name; a `wrapperBranch` that is not a valid branch, starts with `-`, or is the
             default branch; an unknown `harness`, `mode` or `surface`; an `env` that is not an
             object of strings.
@@ -649,6 +649,11 @@ paths:
         **The keystroke caveat is kept.** A TUI that is still starting has no prompt to type into
         yet, and this route does not buffer for it. `delivered` means the bytes were accepted for a
         live session, never that a prompt consumed them.
+
+        **An ad-hoc agent's terminal has a person at it.** The text waits (`held: true`) while the
+        harness starts, the person has unsent text, or a dialog is open. It is then typed without
+        another call, in order. A stopped harness's waiting turns go to the agent's next session;
+        they are kept in memory only.
 
         An agent this process has not started since it came up is a `404`: after a restart the
         credential is not known, so the host starts the agent again with `POST /agent-worktrees`.
@@ -2344,6 +2349,9 @@ components:
         commandId:
           type: string
           description: The command the turn went to — after a restart, the new one.
+        held:
+          type: boolean
+          description: True when an ad-hoc agent's turn waits for a free input line; else left out.
         kind:
           $ref: "#/components/schemas/CommandKind"
           description: |
@@ -2696,9 +2704,18 @@ components:
             defaults `surface` to `project.agent`, sets `QITS_WORKTREE_CHECKOUT` and
             `QITS_WORKTREE_WRAPPER`, and allows omitting `workId` and `wrapperBranch`.
             Omit for false.
+        adhoc:
+          type: boolean
+          description: |
+            True for an agent a person leads in its terminal (qits-4756). It has a worktree and a
+            branch of its own, as a work agent has, but `workId` may be left out, and given by a
+            later start; the running session gets `QITS_WORK_ID` only at its next launch. `mode`
+            defaults to `INTERACTIVE` and `surface` to `workspace.agent`. Without `instruction` the
+            session opens on an empty prompt, whatever the surface's `initialPrompt` is. Send it on
+            every start of the agent. `400` together with `standing`. Omit for false.
         workId:
           type: string
-          description: The top-level work item (`<project>-<n>`) the agent works on. Required unless `standing` is true.
+          description: The top-level work item (`<project>-<n>`) the agent works on. Required unless `standing` or `adhoc` is true.
         entityId:
           type: string
           description: The entity the session is named for; usually the same as `workId`.
@@ -2732,10 +2749,10 @@ components:
           description: The opening turn, on a fresh or a resumed session alike.
         surface:
           $ref: "#/components/schemas/AgentSurface"
-          description: Omit for `ticket.dispatch`. An unknown one is a `400`.
+          description: Omit for `ticket.dispatch` (`workspace.agent` when `adhoc`). An unknown one is a `400`.
         mode:
           $ref: "#/components/schemas/AgentLaunchMode"
-          description: Omit for `CHAT`.
+          description: Omit for `CHAT` (`INTERACTIVE` when `adhoc`).
         entityTitle:
           type: string
           description: Seeds the session name; `POST …/entity` moves it later.
@@ -2819,6 +2836,9 @@ components:
         unpushed:
           type: boolean
           description: Any repository has commits no remote branch has.
+        adhoc:
+          type: boolean
+          description: True for an ad-hoc agent; left out for every other.
     AgentBranch:
       type: object
       required: [repository, path, branch, head, pushed]
@@ -2948,12 +2968,16 @@ x-websockets:
           shape: '{"type":"resize","cols":<int>,"rows":<int>}'
           description: |
             A missing dimension falls back to 80x24 rather than producing a zero-sized terminal.
+            The terminal has one size: that of the viewer that resized or typed last. When it
+            detaches, the size of the last one before it comes back. A viewer that sends no size
+            never changes it. The program repaints only when the size changes, so a viewer that
+            wants a repaint sends another size first.
         - type: "(anything else)"
           description: |
             Silently ignored. An unknown type is a newer client, not a fault — and an undecodable
             frame is dropped rather than closing the socket.
       serverToClient: |
-        Raw PTY text, not JSON. Write it straight into the emulator.
+        Raw PTY text, not JSON. Write it straight into the emulator. Each frame is valid UTF-8.
       gone: |
         A command that is no longer running is told so as literal bytes the terminal renders as its
         familiar yellow line — `\r\n\u001b[33mThis command is no longer running.\u001b[0m\r\n` —

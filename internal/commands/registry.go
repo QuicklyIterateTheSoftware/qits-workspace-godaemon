@@ -338,6 +338,16 @@ func (r *CommandRegistry) PersonInput(commandID string, data []byte) bool {
 	return true
 }
 
+// HoldPersonInput makes a running terminal's PersonInput wait until release is called.
+func (r *CommandRegistry) HoldPersonInput(commandID string) (release func()) {
+	s := r.Session(commandID)
+	if s == nil {
+		return func() {}
+	}
+	s.personLock.Lock()
+	return s.personLock.Unlock
+}
+
 // HasDraft reports whether a running terminal session has an unsent browser draft.
 func (r *CommandRegistry) HasDraft(commandID string) bool {
 	s := r.Session(commandID)

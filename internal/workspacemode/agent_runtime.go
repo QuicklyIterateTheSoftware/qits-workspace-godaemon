@@ -55,6 +55,9 @@ type AgentStartRequest struct {
 	AgentConfig   *AgentConfig
 	Restorable    bool
 	Standing      bool
+	// Adhoc is an agent a person leads (qits-4756): a worktree of its own as a work agent has, but
+	// WorkID may be blank, now or for good.
+	Adhoc bool
 }
 
 // AgentStarted is the result of POST /agent-worktrees.
@@ -73,6 +76,8 @@ type AgentTurnResult struct {
 	CommandID string
 	Kind      string
 	Restarted bool
+	// Held: the turn waits until the person's input line is free; only an ad-hoc agent holds one.
+	Held bool
 }
 
 // AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
@@ -85,6 +90,7 @@ type AgentView struct {
 	CommandID      *string
 	SessionID      *string
 	Repositories   []RepoState
+	Adhoc          bool
 }
 
 // AgentSeat holds everything needed to construct a per-agent AgentLaunchService.
@@ -171,6 +177,8 @@ type runtimeAgent struct {
 	launch        *codingagents.AgentLaunchService
 	configDir     string
 	restoreAsked  string
+	adhoc         bool
+	person        personTurns
 }
 
 type agentMetadata struct {
@@ -181,6 +189,7 @@ type agentMetadata struct {
 	Harness       *string `json:"harness"`
 	SessionID     *string `json:"sessionId"`
 	Standing      bool    `json:"standing,omitempty"`
+	Adhoc         bool    `json:"adhoc,omitempty"`
 }
 
 // AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
@@ -200,8 +209,10 @@ type AgentRuntime struct {
 	plugins       PluginCache
 	inFlight      func(commandID string) bool
 	logger        *slog.Logger
+	heldTurnRetry time.Duration
 
 	mu            sync.Mutex
+	closed        bool
 	agents        map[string]*runtimeAgent
 	stopped       map[string]*KillWatchOwner
 	daemonStops   map[string]struct{}
@@ -221,6 +232,8 @@ type AgentRuntimeConfig struct {
 	Configs      *AgentConfigCheckout
 	Plugins      PluginCache
 	Logger       *slog.Logger
+	// HeldTurnRetry is how often a turn held for a person is tried again.
+	HeldTurnRetry time.Duration
 }
 
 // NewAgentRuntime constructs an AgentRuntime.
@@ -228,6 +241,10 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	readyTimeout := cfg.ReadyTimeout
 	if readyTimeout <= 0 {
 		readyTimeout = DefaultAgentReadyTimeout
+	}
+	heldTurnRetry := cfg.HeldTurnRetry
+	if heldTurnRetry <= 0 {
+		heldTurnRetry = DefaultHeldTurnRetry
 	}
 	inFlight := cfg.InFlight
 	if inFlight == nil {
@@ -250,6 +267,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		plugins:       cfg.Plugins,
 		inFlight:      inFlight,
 		logger:        logger,
+		heldTurnRetry: heldTurnRetry,
 		agents:        make(map[string]*runtimeAgent),
 		stopped:       make(map[string]*KillWatchOwner),
 		daemonStops:   make(map[string]struct{}),
@@ -257,8 +275,11 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	}
 }
 
-// Close shuts down the terminal turn gate timers.
+// Close shuts down the terminal turn gate timers and stops retrying held turns.
 func (r *AgentRuntime) Close() {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 	if r.terminalTurns != nil {
 		r.terminalTurns.Close()
 	}
@@ -268,7 +289,10 @@ func (r *AgentRuntime) Close() {
 func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !req.Standing && isJavaBlank(req.WorkID) {
+	if req.Standing && req.Adhoc {
+		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "An agent is standing or adhoc, not both")
+	}
+	if !req.Standing && !req.Adhoc && isJavaBlank(req.WorkID) {
 		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "workId is required")
 	}
 	if !isJavaBlank(req.SessionID) && !runtimeSessionIDPattern.MatchString(req.SessionID) {
@@ -305,7 +329,9 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	}
 	stored, hasStored := r.readMetadata(req.AgentID)
 	agent.standing = req.Standing
+	agent.adhoc = req.Adhoc
 	agent.workID = req.WorkID
+	entityChanged := agent.entityID != req.EntityID
 	agent.entityID = req.EntityID
 	agent.wrapperBranch = req.WrapperBranch
 	agent.directory = directory
@@ -319,9 +345,13 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 		agent.surface = req.Surface
 	} else if req.Standing {
 		agent.surface = codingagents.AgentSurfaceProjectAgent
+	} else if req.Adhoc {
+		agent.surface = codingagents.AgentSurfaceWorkspaceAgent
 	}
 	if req.Mode != "" {
 		agent.mode = req.Mode
+	} else if req.Adhoc {
+		agent.mode = codingagents.AgentLaunchModeInteractive
 	}
 	if req.Harness != "" {
 		agent.harness = req.Harness
@@ -341,6 +371,10 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	}
 	if req.Entity != nil {
 		agent.launch.SetEntity(*req.Entity)
+	}
+	if req.Adhoc && entityChanged && !isJavaBlank(req.EntityID) {
+		// An ad-hoc agent may get its work item later, after its launch service was built.
+		agent.launch.SetEntityForKey("", req.EntityID, agent.launch.Entity())
 	}
 	if !req.Standing && req.AgentConfig != nil && r.configs != nil &&
 		(agent.harness == "" || agent.harness == codingagents.AgentTypeClaude) {
@@ -469,7 +503,11 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	if err != nil {
 		return AgentTurnResult{}, err
 	}
-	if cmd := r.runningLocked(agent); cmd != nil {
+	cmd := r.runningLocked(agent)
+	if agent.adhoc && cmd != nil && cmd.Kind == commands.CommandKindTerminal {
+		return r.personTurnLocked(agent, cmd, text), nil
+	}
+	if cmd != nil {
 		var delivered bool
 		if cmd.Kind == commands.CommandKindChat {
 			delivered = r.registry.ChatSend(cmd.ID, text)
@@ -485,9 +523,18 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 			}, nil
 		}
 	}
-	started, err := r.launchLocked(agent, text)
+	// Turns a stopped harness left behind go first.
+	opening, after := text, len(agent.person.held) > 0
+	if after {
+		opening = agent.person.held[0]
+	}
+	started, err := r.launchLocked(agent, opening)
 	if err != nil {
 		return AgentTurnResult{}, err
+	}
+	if after {
+		agent.person.held = append(agent.person.held[1:], text)
+		r.retryHeldLocked(agent)
 	}
 	kind := ""
 	if cmd, ok := r.store.Find(started.CommandID); ok {
@@ -498,6 +545,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		CommandID: started.CommandID,
 		Kind:      kind,
 		Restarted: true,
+		Held:      after,
 	}, nil
 }
 
@@ -639,17 +687,19 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 	r.mu.Lock()
 	agent := r.agents[agentID]
 	var workID, wrapperBranch, cmdID, sessionID *string
-	var running bool
+	var running, adhoc bool
 	if agent != nil {
 		workID = optStrPtr(agent.workID)
 		wrapperBranch = optStrPtr(agent.wrapperBranch)
 		cmdID = optStrPtr(agent.commandID)
 		sessionID = optStrPtr(agent.sessionID)
 		running = r.runningLocked(agent) != nil
+		adhoc = agent.adhoc
 	} else if stored, ok := r.readMetadata(agentID); ok {
 		workID = stored.WorkID
 		wrapperBranch = stored.WrapperBranch
 		sessionID = stored.SessionID
+		adhoc = stored.Adhoc
 	}
 	standing := r.isStandingLocked(agentID)
 	r.mu.Unlock()
@@ -672,6 +722,7 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 		CommandID:      cmdID,
 		SessionID:      sessionID,
 		Repositories:   repos,
+		Adhoc:          adhoc,
 	}, nil
 }
 
@@ -795,6 +846,10 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.terminalTurns.Forget(commandID)
 	}
 	agent := r.agents[agentID]
+	if agent != nil && agent.commandID == commandID {
+		// An idle_prompt is WAITING too, but opens no dialog and carries no awaitingInput.
+		agent.person.dialogOpen = V(activity.State) == StateWaiting && activity.AwaitingInput != nil && *activity.AwaitingInput
+	}
 	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&
 		*activity.SessionID != agent.sessionID {
 		agent.sessionID = *activity.SessionID
@@ -892,7 +947,10 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 		ResumeSessionID: resumeID,
 		AgentType:       agent.harness,
 		AgentConfigDir:  agent.configDir,
+		// A person's agent starts on an empty prompt, whatever its surface is configured to say first.
+		SkipInitialPrompt: agent.adhoc,
 	}
+	agent.person.dialogOpen = false
 	// Release r.mu while calling into AgentLaunchService: the seatFor closures
 	// (environment, ownedSession, harness, launched) re-acquire r.mu.
 	launch := agent.launch
@@ -913,6 +971,8 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string) (AgentS
 		agent.sessionID = cur.SessionID
 	}
 	r.writeMetadata(agent)
+	agent.person.launchedAt = time.Now()
+	r.retryHeldLocked(agent)
 	return AgentStarted{
 		AgentID:   agentID,
 		Path:      dir,
@@ -1135,6 +1195,7 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		Harness:       harness,
 		SessionID:     optStrPtr(agent.sessionID),
 		Standing:      agent.standing,
+		Adhoc:         agent.adhoc,
 	}
 	raw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

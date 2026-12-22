@@ -819,6 +819,8 @@ type AgentLaunchRequest struct {
 	SessionKey        string
 	EntityID          string
 	EntityFacts       *EntityFacts
+	// SkipInitialPrompt leaves out the surface's configured first turn; InitialContext still counts.
+	SkipInitialPrompt bool
 }
 
 // Validate checks environment variable names are valid POSIX identifiers.

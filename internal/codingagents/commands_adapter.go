@@ -106,6 +106,10 @@ func (c *CommandsAgentCommands) SendKeystrokesUnlessDraft(commandID, text string
 }
 
 func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) commands.GuardedInput {
+	if guarded {
+		// Nobody's keystrokes may land between the turn's text and its Enter.
+		defer c.registry.HoldPersonInput(commandID)()
+	}
 	chunks := TurnChunks(text)
 	for i, chunk := range chunks {
 		if i > 0 {

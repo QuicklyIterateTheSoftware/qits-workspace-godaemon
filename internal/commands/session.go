@@ -42,9 +42,10 @@ type CommandSession struct {
 	logSeq  atomic.Int64
 	outLine strings.Builder // reader goroutine only
 
-	stdinLock sync.Mutex
-	inLine    strings.Builder // guarded by stdinLock
-	draft     DraftTracker
+	personLock sync.Mutex // held while the server types a whole turn; taken before stdinLock
+	stdinLock  sync.Mutex
+	inLine     strings.Builder // guarded by stdinLock
+	draft      DraftTracker
 
 	transcriptMu sync.Mutex
 	transcript   []byte
@@ -228,6 +229,8 @@ func (s *CommandSession) Input(data []byte) {
 // PersonInput forwards keystrokes typed in an attached browser terminal and
 // updates the draft tracker from them.
 func (s *CommandSession) PersonInput(data []byte) error {
+	s.personLock.Lock()
+	defer s.personLock.Unlock()
 	s.stdinLock.Lock()
 	defer s.stdinLock.Unlock()
 	err := s.writeLocked(data)
