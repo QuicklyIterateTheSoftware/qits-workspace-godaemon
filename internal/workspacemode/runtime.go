@@ -26,19 +26,19 @@ const (
 
 // RuntimeOptions allows tests and contract fixtures to inject seams into Runtime.
 type RuntimeOptions struct {
-	Logger        *slog.Logger
-	WorkspaceDir  string
-	BaseDir       string
-	AgentsDir     string
-	AgentCfgDir   string
-	CgroupDir     string
-	Processes     codingagents.ProcessRunner
+	Logger       *slog.Logger
+	WorkspaceDir string
+	BaseDir      string
+	AgentsDir    string
+	AgentCfgDir  string
+	CgroupDir    string
+	Processes    codingagents.ProcessRunner
 	// CheckoutBinary is the qits CLI the release checkout is followed with; qits when blank.
 	CheckoutBinary string
 	// OtherProjectsDir is where the checkouts of the other projects go; OtherProjectsDir when blank.
 	OtherProjectsDir string
-	SkipProvision  bool
-	SkipLoops     bool
+	SkipProvision    bool
+	SkipLoops        bool
 }
 
 // Runtime owns the full workspace-mode daemon lifecycle:
@@ -64,22 +64,22 @@ type Runtime struct {
 	surfaces         *codingagents.AgentSurfaceConfigurations
 	sessionStore     *codingagents.AgentSessionStore
 
-	mu                 sync.RWMutex
-	worktrees          *AgentWorktrees
-	originSync         *OriginSync
-	checkout           *follower.CheckoutFollower
-	otherProjects      *OtherProjects
-	agentConfigs       *AgentConfigCheckout
-	commandsRegistry   *commands.CommandRegistry
-	agents             *AgentRuntime
-	transcriptTail     *codingagents.AgentTranscriptTailService
-	harnessAuth        *HarnessAuthOverlay
-	harnessCaps        []codingagents.HarnessCapabilities
-	provisionStarted   atomic.Bool
-	shipQueued         atomic.Bool
-	stopCh             chan struct{}
-	closed             atomic.Bool
-	bgWG               sync.WaitGroup
+	mu               sync.RWMutex
+	worktrees        *AgentWorktrees
+	originSync       *OriginSync
+	checkout         *follower.CheckoutFollower
+	otherProjects    *OtherProjects
+	agentConfigs     *AgentConfigCheckout
+	commandsRegistry *commands.CommandRegistry
+	agents           *AgentRuntime
+	transcriptTail   *codingagents.AgentTranscriptTailService
+	harnessAuth      *HarnessAuthOverlay
+	harnessCaps      []codingagents.HarnessCapabilities
+	provisionStarted atomic.Bool
+	shipQueued       atomic.Bool
+	stopCh           chan struct{}
+	closed           atomic.Bool
+	bgWG             sync.WaitGroup
 }
 
 // NewRuntime constructs a workspace-mode Runtime, materializing and parsing any
@@ -573,17 +573,17 @@ func (r *Runtime) wireAgents(
 	agentConfigs.SetLogger(r.logger)
 
 	agents := NewAgentRuntime(AgentRuntimeConfig{
-		Worktrees:   worktrees,
-		ReadOnly:    r.cfg.ReleaseCheckout,
-		Store:       store,
-		Registry:    cmdReg,
-		Commands:    shared,
-		ClaudeMount: r.cfg.ClaudeMount,
+		Worktrees:    worktrees,
+		ReadOnly:     r.cfg.ReleaseCheckout,
+		Store:        store,
+		Registry:     cmdReg,
+		Commands:     shared,
+		ClaudeMount:  r.cfg.ClaudeMount,
 		ReadyTimeout: r.cfg.AgentReadyTimeout,
-		InFlight:    r.harnessInFlight,
-		Configs:     agentConfigs,
-		Plugins:     pluginServiceCache{svc: plugins},
-		Logger:      r.logger,
+		InFlight:     r.harnessInFlight,
+		Configs:      agentConfigs,
+		Plugins:      pluginServiceCache{svc: plugins},
+		Logger:       r.logger,
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(
 				seat.Commands,
