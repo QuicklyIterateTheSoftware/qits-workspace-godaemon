@@ -202,7 +202,7 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 		t.Error("expected replacement")
 	}
 	cmd = cmd.Finished(CommandStatusExited, 0, now)
-	j := cmd.ToJSON("r1", "w1")
+	j := cmd.ToJSON("w1")
 	if j.ShortCommitHash != "abc1234" || j.FinishedAt == "" || len(j.AgentLaunchRecord) == 0 {
 		t.Errorf("unexpected CommandJSON: %+v", j)
 	}
@@ -213,15 +213,15 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 		t.Error("expected empty formatISO for zero time")
 	}
 	cmd.AgentLaunchRecord = "not-json"
-	if len(cmd.ToJSON("r1", "w1").AgentLaunchRecord) != 0 {
+	if len(cmd.ToJSON("w1").AgentLaunchRecord) != 0 {
 		t.Error("expected invalid launch record omitted")
 	}
 
-	env := ToCommandResponse(cmd, "r1", "w1")
+	env := ToCommandResponse(cmd, "w1")
 	if env.Command.ID != "c1" {
 		t.Error("unexpected ToCommandResponse")
 	}
-	list := ToListCommandsResponse([]Command{cmd}, "r1", "w1")
+	list := ToListCommandsResponse([]Command{cmd}, "w1")
 	if len(list.Entries) != 1 {
 		t.Error("unexpected ToListCommandsResponse")
 	}

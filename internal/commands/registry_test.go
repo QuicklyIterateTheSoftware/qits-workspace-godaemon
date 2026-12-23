@@ -294,7 +294,7 @@ func TestCommandStoreEvictionAndServiceWireJSON(t *testing.T) {
 	}
 
 	// Golden JSON shape check.
-	payload := ToCommandResponse(updated, "repo-1", "ws-1")
+	payload := ToCommandResponse(updated, "ws-1")
 	rawJSON, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -304,10 +304,13 @@ func TestCommandStoreEvictionAndServiceWireJSON(t *testing.T) {
 		t.Fatalf("Unmarshal: %v", err)
 	}
 	cmdObj := m["command"].(map[string]any)
-	for _, key := range []string{"id", "repoId", "workspaceId", "branch", "actionName", "status", "interactive", "kind", "launchedAt", "agentSessions", "commitHash", "shortCommitHash", "agentSurface", "agentLaunchRecord"} {
+	for _, key := range []string{"id", "workspaceId", "branch", "actionName", "status", "interactive", "kind", "launchedAt", "agentSessions", "commitHash", "shortCommitHash", "agentSurface", "agentLaunchRecord"} {
 		if _, ok := cmdObj[key]; !ok {
 			t.Fatalf("missing JSON key %q in %s", key, string(rawJSON))
 		}
+	}
+	if _, ok := cmdObj["repoId"]; ok {
+		t.Fatalf("the repository's technical id is in %s", rawJSON)
 	}
 	if cmdObj["shortCommitHash"] != "0123456" {
 		t.Fatalf("shortCommitHash = %v, want 0123456", cmdObj["shortCommitHash"])

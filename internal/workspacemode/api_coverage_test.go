@@ -105,7 +105,7 @@ func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *
 	t.Cleanup(func() { reg.Shutdown(time.Second) })
 	logs := commands.NewCommandLogService(store, nil)
 	life := commands.NewCommandLifecycleService(store, nil)
-	wsCtx := NewDaemonWorkspaceContext("repo-1", "ws-1", func() string { return "main" }, func() string { return "abc" })
+	wsCtx := NewDaemonWorkspaceContext("ws-1", func() string { return "main" }, func() string { return "abc" })
 	cmdSvc := commands.NewCommandService(store, reg, life, logs, wsCtx, noActions{})
 	fakeCmds := &covAPIFakeCmds{store: store}
 

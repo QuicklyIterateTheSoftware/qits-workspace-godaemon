@@ -36,8 +36,7 @@
           "file": "a-workspace-daemon-with-a-harness-nobody-signed-in/openSignInTerminal.json",
           "frozen": {
             "ids": [
-              "$.command.id",
-              "$.command.repoId"
+              "$.command.id"
             ],
             "instants": [
               "$.command.launchedAt"
@@ -285,7 +284,6 @@
           "frozen": {
             "ids": [
               "$.entries[*].command.id",
-              "$.entries[*].command.repoId",
               "$.entries[*].command.agentSessions[*].sessionId"
             ],
             "instants": [
@@ -307,7 +305,6 @@
           "frozen": {
             "ids": [
               "$.id",
-              "$.repoId",
               "$.agentSessions[*].sessionId"
             ],
             "instants": [
@@ -415,7 +412,6 @@
           "frozen": {
             "ids": [
               "$.id",
-              "$.repoId",
               "$.agentSessions[*].sessionId"
             ],
             "instants": [
@@ -475,7 +471,6 @@
           "frozen": {
             "ids": [
               "$.entries[*].command.id",
-              "$.entries[*].command.repoId",
               "$.entries[*].command.agentSessions[*].sessionId"
             ],
             "instants": [

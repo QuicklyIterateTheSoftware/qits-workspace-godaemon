@@ -318,7 +318,7 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 	auth := codingagents.NewAgentAuthStatus(procs, fx.claudeMount, fx.tmp)
 	defaults := &DaemonAgentDefaults{daemonDefault: codingagents.AgentTypeClaude}
 	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("http://mcp.local/mcp", "tok-1")}
-	wsCtx := NewDaemonWorkspaceContext("repo-1", "ws-1", func() string { return "ticket/t-1" }, func() string { return "deadbeef" })
+	wsCtx := NewDaemonWorkspaceContext("ws-1", func() string { return "ticket/t-1" }, func() string { return "deadbeef" })
 
 	var cfgCheckout *AgentConfigCheckout
 	if withConfigs {
@@ -1112,8 +1112,8 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 	}
 
 	// DaemonWorkspaceContext with nil callbacks.
-	wsCtx := NewDaemonWorkspaceContext("r1", "w1", nil, nil)
-	if wsCtx.RepoID() != "r1" || wsCtx.WorkspaceID() != "w1" || wsCtx.Branch() != "" || wsCtx.CommitHash() != "" {
+	wsCtx := NewDaemonWorkspaceContext("w1", nil, nil)
+	if wsCtx.WorkspaceID() != "w1" || wsCtx.Branch() != "" || wsCtx.CommitHash() != "" {
 		t.Fatalf("unexpected DaemonWorkspaceContext")
 	}
 

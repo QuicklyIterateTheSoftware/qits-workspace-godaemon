@@ -2162,14 +2162,13 @@ components:
     Command:
       type: object
       description: |
-        `repoId` and `workspaceId` are **synthesized**: they are on the host's DTO but not on the
-        daemon's record, because inside the container they are ambient. `shortCommitHash` is
-        likewise reproduced here — it was a mapper expression on the host rather than a stored
-        column, and leaving it out would silently empty the Commands list's commit column.
-      required: [id, repoId, workspaceId, branch, actionName, status, interactive, kind, launchedAt, agentSessions]
+        `workspaceId` is **synthesized**: it is on the host's DTO but not on the daemon's record,
+        because inside the container it is ambient. `shortCommitHash` is likewise reproduced here —
+        it was a mapper expression on the host rather than a stored column, and leaving it out
+        would silently empty the Commands list's commit column.
+      required: [id, workspaceId, branch, actionName, status, interactive, kind, launchedAt, agentSessions]
       properties:
         id: {type: string}
-        repoId: {type: string}
         workspaceId: {type: string}
         branch: {type: string}
         actionName: {type: string}

@@ -92,7 +92,7 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 	reg := commands.NewCommandRegistry(tmp, time.Second)
 	logs := commands.NewCommandLogService(store, nil)
 	life := commands.NewCommandLifecycleService(store, nil)
-	wsCtx := NewDaemonWorkspaceContext("repo-1", "ws-1", func() string { return "main" }, func() string { return "0123456789abcdef" })
+	wsCtx := NewDaemonWorkspaceContext("ws-1", func() string { return "main" }, func() string { return "0123456789abcdef" })
 	cmdSvc := commands.NewCommandService(store, reg, life, logs, wsCtx, noActions{})
 	shared := codingagents.NewCommandsAgentCommands(cmdSvc, reg, store)
 

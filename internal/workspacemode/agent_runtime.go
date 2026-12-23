@@ -1651,9 +1651,8 @@ func (a *AgentScopedCommands) AgentTypeForSession(sessionID string) (string, boo
 
 // --- DaemonWorkspaceContext ---
 
-// DaemonWorkspaceContext supplies repo/workspace/branch/commit context to commands and agents.
+// DaemonWorkspaceContext supplies workspace/branch/commit context to commands and agents.
 type DaemonWorkspaceContext struct {
-	repoID      string
 	workspaceID string
 	branchFn    func() string
 	commitFn    func() string
@@ -1662,7 +1661,7 @@ type DaemonWorkspaceContext struct {
 var _ commands.CheckoutContext = (*DaemonWorkspaceContext)(nil)
 
 // NewDaemonWorkspaceContext creates a DaemonWorkspaceContext.
-func NewDaemonWorkspaceContext(repoID, workspaceID string, branchFn, commitFn func() string) *DaemonWorkspaceContext {
+func NewDaemonWorkspaceContext(workspaceID string, branchFn, commitFn func() string) *DaemonWorkspaceContext {
 	if branchFn == nil {
 		branchFn = func() string { return "" }
 	}
@@ -1670,14 +1669,12 @@ func NewDaemonWorkspaceContext(repoID, workspaceID string, branchFn, commitFn fu
 		commitFn = func() string { return "" }
 	}
 	return &DaemonWorkspaceContext{
-		repoID:      repoID,
 		workspaceID: workspaceID,
 		branchFn:    branchFn,
 		commitFn:    commitFn,
 	}
 }
 
-func (c *DaemonWorkspaceContext) RepoID() string      { return c.repoID }
 func (c *DaemonWorkspaceContext) WorkspaceID() string { return c.workspaceID }
 func (c *DaemonWorkspaceContext) Branch() string      { return c.branchFn() }
 func (c *DaemonWorkspaceContext) CommitHash() string  { return c.commitFn() }

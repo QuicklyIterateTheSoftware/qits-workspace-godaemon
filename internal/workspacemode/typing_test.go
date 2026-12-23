@@ -45,7 +45,7 @@ func workAgent(t *testing.T, send func(rt *AgentRuntime, activity AgentActivity)
 	fx := covARSetupRepo(t)
 	rt, store, reg, _, _ := covARNewHarness(t, fx, nil, nil, false)
 	service := commands.NewCommandService(store, reg, commands.NewCommandLifecycleService(store, nil),
-		commands.NewCommandLogService(store, nil), NewDaemonWorkspaceContext("repo-1", "ws-1", nil, nil), nil)
+		commands.NewCommandLogService(store, nil), NewDaemonWorkspaceContext("ws-1", nil, nil), nil)
 	pty := &ptyHarness{CommandsAgentCommands: codingagents.NewCommandsAgentCommands(service, reg, store),
 		entered: filepath.Join(fx.tmp, "entered")}
 	rt.commands, rt.terminalTurns.typist = pty, pty.SendKeystrokes

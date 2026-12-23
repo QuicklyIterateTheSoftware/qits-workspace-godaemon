@@ -48,7 +48,6 @@ const (
 	wsMarketplace     = "@claude-plugins-official"
 	wsRefinedPrompt   = "Fix the login form so a user name with surrounding spaces still signs in."
 	wsHarnessVersion  = "2.1.0 (Claude Code)"
-	wsRepositoryID    = "00000000-0000-4000-8000-000000000003"
 	wsWorkspaceID     = "ticket-contract-1"
 	wsBranch          = "ticket/contract-1"
 	wsCommit          = "0123456789abcdef0123456789abcdef01234567"
@@ -129,7 +128,6 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 	sessStore := codingagents.NewAgentSessionStore(100)
 	reg := commands.NewCommandRegistry(volume, 2*time.Second)
 	wsCtx := workspacemode.NewDaemonWorkspaceContext(
-		wsRepositoryID,
 		wsWorkspaceID,
 		func() string { return wsBranch },
 		func() string { return wsCommit },

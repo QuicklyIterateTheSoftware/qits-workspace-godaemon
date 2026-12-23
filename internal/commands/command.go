@@ -361,7 +361,6 @@ func NewInvalidCommandRequestError(msg string) error {
 // CommandJSON matches Java's CommandJson.command(...) / host CommandDto wire shape.
 type CommandJSON struct {
 	ID                string                `json:"id"`
-	RepoID            string                `json:"repoId"`
 	WorkspaceID       string                `json:"workspaceId"`
 	Branch            string                `json:"branch"`
 	ActionName        string                `json:"actionName"`
@@ -429,8 +428,8 @@ func formatISO(t time.Time) string {
 }
 
 // ToJSON converts a Command into the exact CommandDto wire representation,
-// injecting repoID and workspaceID as Java's CommandJson does.
-func (c Command) ToJSON(repoID, workspaceID string) CommandJSON {
+// with the workspace's id beside the command's own fields.
+func (c Command) ToJSON(workspaceID string) CommandJSON {
 	sessions := make([]AgentSessionRefJSON, len(c.AgentSessions))
 	for i, s := range c.AgentSessions {
 		sessions[i] = AgentSessionRefJSON{
@@ -443,7 +442,6 @@ func (c Command) ToJSON(repoID, workspaceID string) CommandJSON {
 	}
 	out := CommandJSON{
 		ID:              c.ID,
-		RepoID:          repoID,
 		WorkspaceID:     workspaceID,
 		Branch:          c.Branch,
 		ActionName:      c.ActionName,
@@ -472,17 +470,17 @@ func (c Command) ToJSON(repoID, workspaceID string) CommandJSON {
 }
 
 // ToListCommandsResponse wraps commands in {"entries": [{"command": ...}]}.
-func ToListCommandsResponse(cmds []Command, repoID, workspaceID string) ListCommandsResponse {
+func ToListCommandsResponse(cmds []Command, workspaceID string) ListCommandsResponse {
 	entries := make([]CommandEnvelope, len(cmds))
 	for i, c := range cmds {
-		entries[i] = CommandEnvelope{Command: c.ToJSON(repoID, workspaceID)}
+		entries[i] = CommandEnvelope{Command: c.ToJSON(workspaceID)}
 	}
 	return ListCommandsResponse{Entries: entries}
 }
 
 // ToCommandResponse wraps a single command in {"command": ...}.
-func ToCommandResponse(c Command, repoID, workspaceID string) CommandEnvelope {
-	return CommandEnvelope{Command: c.ToJSON(repoID, workspaceID)}
+func ToCommandResponse(c Command, workspaceID string) CommandEnvelope {
+	return CommandEnvelope{Command: c.ToJSON(workspaceID)}
 }
 
 // ToCommandLogResponse converts captured lines into {"lines": [...]}.

@@ -214,9 +214,9 @@ func (a *WorkspaceAPI) handleCommand(w http.ResponseWriter, r *http.Request, pat
 		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	repoID, workspaceID := "", ""
+	workspaceID := ""
 	if wsCtx != nil {
-		repoID, workspaceID = wsCtx.RepoID(), wsCtx.WorkspaceID()
+		workspaceID = wsCtx.WorkspaceID()
 	}
 
 	rest := strings.TrimPrefix(path, CommandsPath)
@@ -234,7 +234,7 @@ func (a *WorkspaceAPI) handleCommand(w http.ResponseWriter, r *http.Request, pat
 			}
 			status = parsed
 		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToListCommandsResponse(cmdSvc.List(status), repoID, workspaceID))
+		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToListCommandsResponse(cmdSvc.List(status), workspaceID))
 		return
 	}
 
@@ -256,7 +256,7 @@ func (a *WorkspaceAPI) handleCommand(w http.ResponseWriter, r *http.Request, pat
 			a.writeDomainError(w, path, err)
 			return
 		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, cmd.ToJSON(repoID, workspaceID))
+		_ = httpapi.WriteJSON(w, http.StatusOK, cmd.ToJSON(workspaceID))
 	case "log":
 		if r.Method != http.MethodGet {
 			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -296,7 +296,7 @@ func (a *WorkspaceAPI) handleCommand(w http.ResponseWriter, r *http.Request, pat
 			a.writeDomainError(w, path, err)
 			return
 		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, cmd.ToJSON(repoID, workspaceID))
+		_ = httpapi.WriteJSON(w, http.StatusOK, cmd.ToJSON(workspaceID))
 	default:
 		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
 	}
@@ -782,9 +782,9 @@ func (a *WorkspaceAPI) handleAgent(w http.ResponseWriter, r *http.Request, path 
 		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	repoID, workspaceID := "", ""
+	workspaceID := ""
 	if wsCtx != nil {
-		repoID, workspaceID = wsCtx.RepoID(), wsCtx.WorkspaceID()
+		workspaceID = wsCtx.WorkspaceID()
 	}
 	agentID := r.URL.Query().Get("agentId")
 
@@ -834,7 +834,7 @@ func (a *WorkspaceAPI) handleAgent(w http.ResponseWriter, r *http.Request, path 
 			a.writeDomainError(w, path, err)
 			return
 		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToCommandResponse(cmd, repoID, workspaceID))
+		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToCommandResponse(cmd, workspaceID))
 	case path == AgentSessionsPath:
 		if r.Method != http.MethodGet {
 			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")

@@ -464,7 +464,7 @@ func (r *Runtime) syncOrigin(worktrees *AgentWorktrees) *OriginSync {
 }
 
 func (r *Runtime) wireCommands(worktrees *AgentWorktrees) {
-	wsCtx := NewDaemonWorkspaceContext(r.cfg.RepoID, r.cfg.WorkspaceID, nil, nil)
+	wsCtx := NewDaemonWorkspaceContext(r.cfg.WorkspaceID, nil, nil)
 	store := commands.NewCommandStore()
 	logs := commands.NewCommandLogService(store, nil)
 	logs.SetRedactor(redact.FromEnviron(os.Environ()))
@@ -560,7 +560,7 @@ func (r *Runtime) wireAgents(
 				tail,
 				r.defaultsFor(seat.WrapperBranch, seat.EntityID, seat.Entity),
 				agentMCPServersAdapter{inner: NewWorkspaceMCPServers(r.cfg.PlatformMCPURL, seat.Credential)},
-				NewDaemonWorkspaceContext(r.cfg.RepoID, r.cfg.WorkspaceID,
+				NewDaemonWorkspaceContext(r.cfg.WorkspaceID,
 					func() string { return seat.WrapperBranch },
 					func() string { return repoHead(seat.Directory) }),
 				r.cfg.ClaudeMount,
