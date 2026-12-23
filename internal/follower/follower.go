@@ -66,6 +66,7 @@ type CheckoutFollower struct {
 	termGrace      time.Duration
 	inheritedEnv   []string
 	emit           func(level, message string)
+	now            func() time.Time // measures how long a run stayed up
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -128,6 +129,7 @@ func NewCheckoutFollower(cfg CheckoutFollowerConfig) *CheckoutFollower {
 		termGrace:      termGrace,
 		inheritedEnv:   inherited,
 		emit:           emit,
+		now:            time.Now,
 	}
 }
 
@@ -313,7 +315,7 @@ func (f *CheckoutFollower) supervise(ctx context.Context) {
 		f.cmd = cmd
 		f.mu.Unlock()
 
-		startedAt := time.Now()
+		startedAt := f.now()
 		var lastErrMu sync.Mutex
 		lastStderrLine := ""
 
@@ -388,7 +390,7 @@ func (f *CheckoutFollower) supervise(ctx context.Context) {
 			return
 		}
 
-		if time.Since(startedAt) > f.runReset {
+		if f.now().Sub(startedAt) > f.runReset {
 			consecutiveFailures = 0
 			backoff = f.backoffInitial
 		}
