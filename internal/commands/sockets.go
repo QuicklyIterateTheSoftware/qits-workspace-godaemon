@@ -216,23 +216,34 @@ func (s *CommandSockets) release(commandID string, sink *wsSink) {
 }
 
 // leaderLocked is the viewer whose size the terminal has: of those that told one, the last to
-// resize or type. A terminal has one size, so other viewers may see it cropped until they type.
+// resize or type, and one that is a terminal itself before a browser. A terminal has one size, so
+// other viewers may see it cropped.
 func (s *CommandSockets) leaderLocked(commandID string) *wsSink {
 	var leader *wsSink
 	for sink := range s.attached[commandID] {
-		if sink.used > 0 && (leader == nil || sink.used > leader.used) {
+		if sink.used > 0 && (leader == nil || sink.before(leader)) {
 			leader = sink
 		}
 	}
 	return leader
 }
 
-func (s *CommandSockets) resize(sink *wsSink, commandID string, cols, rows int) {
+// before says whether this viewer's size counts rather than the other's.
+func (s *wsSink) before(other *wsSink) bool {
+	if s.terminal != other.terminal {
+		return s.terminal
+	}
+	return s.used > other.used
+}
+
+func (s *CommandSockets) resize(sink *wsSink, commandID string, cols, rows int, terminal bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.uses++
-	sink.cols, sink.rows, sink.used = cols, rows, s.uses
-	s.registry.Resize(commandID, cols, rows)
+	sink.cols, sink.rows, sink.used, sink.terminal = cols, rows, s.uses, terminal
+	if s.leaderLocked(commandID) == sink {
+		s.registry.Resize(commandID, cols, rows)
+	}
 }
 
 // typed gives the terminal the size of the viewer that types.
@@ -245,11 +256,12 @@ func (s *CommandSockets) typed(sink *wsSink, commandID, data string) {
 	if sink.used == 0 {
 		return
 	}
-	if s.leaderLocked(commandID) != sink {
-		s.registry.Resize(commandID, sink.cols, sink.rows)
-	}
+	led := s.leaderLocked(commandID) == sink
 	s.uses++
 	sink.used = s.uses
+	if !led && s.leaderLocked(commandID) == sink {
+		s.registry.Resize(commandID, sink.cols, sink.rows)
+	}
 }
 
 func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload []byte) {
@@ -258,6 +270,8 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 		Data string `json:"data"`
 		Cols *int   `json:"cols"`
 		Rows *int   `json:"rows"`
+		// "terminal" for the qits CLI; a browser says nothing.
+		Viewer string `json:"viewer"`
 	}
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		return
@@ -275,7 +289,7 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 		if frame.Rows != nil {
 			rows = *frame.Rows
 		}
-		s.resize(sink, commandID, cols, rows)
+		s.resize(sink, commandID, cols, rows, frame.Viewer == "terminal")
 	default:
 		// Unknown frame types are silently ignored for forward compatibility.
 	}
@@ -318,6 +332,7 @@ type wsSink struct {
 	// Under CommandSockets.mu: the viewer's size, and when it last used the terminal (0: no size yet).
 	cols, rows int
 	used       uint64
+	terminal   bool // a terminal itself, not a browser
 }
 
 func newWSSink(conn *websocket.Conn) *wsSink {

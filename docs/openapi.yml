@@ -3066,10 +3066,11 @@ x-websockets:
           shape: '{"type":"data","data":"<text>"}'
           description: Keystrokes, written to the PTY.
         - type: resize
-          shape: '{"type":"resize","cols":<int>,"rows":<int>}'
+          shape: '{"type":"resize","cols":<int>,"rows":<int>,"viewer":"terminal"?}'
           description: |
             A missing dimension falls back to 80x24 rather than producing a zero-sized terminal.
-            The terminal has one size: that of the viewer that resized or typed last. When it
+            The terminal has one size: that of the viewer that resized or typed last. A viewer that
+            says "viewer":"terminal", as the qits CLI does, comes before all that do not. When it
             detaches, the size of the last one before it comes back. A viewer that sends no size
             never changes it. The program repaints only when the size changes, so a viewer that
             wants a repaint sends another size first.

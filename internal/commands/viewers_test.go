@@ -90,6 +90,34 @@ func TestTerminalHasTheSizeOfTheViewerInUse(t *testing.T) {
 	}
 }
 
+func TestATerminalComesBeforeABrowser(t *testing.T) {
+	reg, _, attach := viewerTerminal(t, "exec sleep 60")
+	browser, cli, other := attach(), attach(), attach()
+
+	send(t, browser, `{"type":"resize","cols":150,"rows":50}`)
+	awaitSize(t, reg, 150, 50)
+	send(t, cli, `{"type":"resize","cols":90,"rows":30,"viewer":"terminal"}`)
+	awaitSize(t, reg, 90, 30)
+
+	// Neither a new size of the browser nor typing there takes it.
+	send(t, browser, `{"type":"resize","cols":140,"rows":45}`)
+	send(t, browser, `{"type":"data","data":"x"}`)
+	time.Sleep(100 * time.Millisecond)
+	awaitSize(t, reg, 90, 30)
+
+	// Of two terminals the one used last has it.
+	send(t, other, `{"type":"resize","cols":60,"rows":25,"viewer":"terminal"}`)
+	awaitSize(t, reg, 60, 25)
+	send(t, cli, `{"type":"data","data":"x"}`)
+	awaitSize(t, reg, 90, 30)
+
+	// The browser gets it once no terminal is left.
+	cli.Close(websocket.StatusNormalClosure, "")
+	awaitSize(t, reg, 60, 25)
+	other.Close(websocket.StatusNormalClosure, "")
+	awaitSize(t, reg, 140, 45)
+}
+
 func TestDetachAndAttachAgainReplaysTheScreen(t *testing.T) {
 	_, _, attach := viewerTerminal(t, "echo before; read x; echo got-$x; exec sleep 60")
 	first := attach()
