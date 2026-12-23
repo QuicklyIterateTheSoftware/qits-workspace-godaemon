@@ -3,10 +3,12 @@ package projectmode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,8 +213,8 @@ func RootURL(gitBase string, env ProvisionEnv) string {
 	return gitBase + "/" + env.ProjectID + "/" + env.RepoName
 }
 
-// SiblingURL redirects an absolute submodule URL to the sibling repository of the same basename
-// under this project's segment (or flat when projectId is blank).
+// SiblingURL redirects a submodule URL, absolute or relative, to the sibling repository of the
+// same basename under this project's segment (or flat when projectId is blank).
 func SiblingURL(gitBase string, env ProvisionEnv, submoduleURL string) string {
 	sibling := Basename(submoduleURL)
 	if ProjectScoped(env) {
@@ -232,7 +234,7 @@ func NameAddressed(env ProvisionEnv) bool {
 }
 
 // MaterializeSubmodules discovers submodules from .gitmodules in a depth-capped walk (max 10),
-// redirects absolute URLs to project siblings, pins updates to --checkout, skips unfetchable
+// redirects every URL to a project sibling, pins updates to --checkout, skips unfetchable
 // submodules with a WARN log, and recurses into successfully materialized submodules.
 func MaterializeSubmodules(gitBase string, env ProvisionEnv, root, rel string, depth int, emit func(Message)) {
 	if depth >= MaxSubmoduleDepth {
@@ -252,26 +254,20 @@ func MaterializeSubmodules(gitBase string, env ProvisionEnv, root, rel string, d
 		return
 	}
 
+	gitlinks := gitlinksOf(root, rel)
+	if err := bindSubmoduleURLs(gitBase, env, root, rel, gitmodules, gitlinks); err != nil {
+		emit(DaemonLog{
+			Level: "WARN",
+			Message: "skipping the submodules of " + rel + ": their urls could not be bound to the git host (" +
+				err.Error() + ")",
+		})
+		return
+	}
+
 	var present []Submodule
 	for _, sub := range ParseSubmodules(listed.stdout) {
-		if capture([]string{"git", "-C", rel, "ls-files", "--error-unmatch", "--", sub.Path}, root).exitCode != 0 {
+		if !gitlinks[sub.Path] {
 			continue
-		}
-		committedURL := capture([]string{
-			"git", "config", "--file", gitmodules, "--get", "submodule." + sub.Name + ".url",
-		}, root)
-		url := ""
-		if committedURL.exitCode == 0 {
-			url = strings.TrimSpace(committedURL.stdout)
-		}
-		relative := url == "" || strings.HasPrefix(url, "./") || strings.HasPrefix(url, "../")
-		if !relative {
-			runStreaming(
-				[]string{"git", "-C", rel, "config", "submodule." + sub.Name + ".url", SiblingURL(gitBase, env, url)},
-				nil,
-				root,
-				emit,
-			)
 		}
 		update := runStreaming(
 			[]string{"git", "-C", rel, "submodule", "update", "--init", "--checkout", "--", sub.Path},
@@ -293,6 +289,78 @@ func MaterializeSubmodules(gitBase string, env ProvisionEnv, root, rel string, d
 	for _, sub := range present {
 		MaterializeSubmodules(gitBase, env, root, childRel(rel, sub.Path), depth+1, emit)
 	}
+}
+
+// gitlinksOf returns the paths of the submodules that the checkout at rel has in its index.
+func gitlinksOf(root, rel string) map[string]bool {
+	out := map[string]bool{}
+	for _, line := range strings.Split(capture([]string{"git", "-C", rel, "ls-files", "--stage", "-z"}, root).stdout, "\x00") {
+		if stage, path, ok := strings.Cut(line, "\t"); ok && strings.HasPrefix(stage, "160000 ") {
+			out[path] = true
+		}
+	}
+	return out
+}
+
+// bindSubmoduleURLs makes every URL that git can take for a submodule of rel its sibling on the
+// git host (qits-5078): `submodule.<name>.url`, which a clone uses, and the submodule's own
+// `remote.origin.url`, which a later fetch uses. A volume can hold either from an earlier
+// version. A relative URL is no exception: with enough "../" it names any host. All entries are
+// bound before the first update, because git finds the entry of a path by its own rules. An empty
+// or missing URL becomes one that names no repository, so nothing stored is used in its place.
+func bindSubmoduleURLs(gitBase string, env ProvisionEnv, root, rel, gitmodules string, gitlinks map[string]bool) error {
+	names := capture([]string{
+		"git", "config", "--file", gitmodules, "--name-only", "--get-regexp", `^submodule\..*\.path$`,
+	}, root)
+	gitDir := capture([]string{"git", "-C", rel, "rev-parse", "--absolute-git-dir"}, root)
+	if names.exitCode != 0 || gitDir.exitCode != 0 {
+		return errors.New("the checkout cannot be read")
+	}
+	declared := func(key string) string {
+		return strings.TrimSpace(capture([]string{"git", "config", "--file", gitmodules, "--get", key}, root).stdout)
+	}
+	for _, key := range strings.Split(strings.TrimSpace(names.stdout), "\n") {
+		section := strings.TrimSuffix(key, ".path")
+		name := strings.TrimPrefix(section, "submodule.")
+		if slices.Contains(strings.Split(name, "/"), "..") {
+			continue // git ignores such an entry; its name would lead out of .git/modules
+		}
+		url := SiblingURL(gitBase, env, declared(section+".url"))
+		if err := bindURL(filepath.Join(strings.TrimSpace(gitDir.stdout), "config"), section+".url", url); err != nil {
+			return err
+		}
+		clones := []string{filepath.Join(strings.TrimSpace(gitDir.stdout), "modules", name)}
+		if path := declared(section + ".path"); gitlinks[path] {
+			// --resolve-git-dir, unlike -C, never answers with the parent repository.
+			own := capture([]string{"git", "rev-parse", "--resolve-git-dir", filepath.Join(root, rel, path, ".git")}, root)
+			if own.exitCode == 0 {
+				clones = append(clones, strings.TrimSpace(own.stdout))
+			}
+		}
+		for _, clone := range clones {
+			config := filepath.Join(clone, "config")
+			if _, err := os.Stat(config); err != nil {
+				continue
+			}
+			if err := bindURL(config, "remote.origin.url", url); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// bindURL makes url the only value of key in the git configuration file. It writes nothing when
+// the file already names that repository.
+func bindURL(file, key, url string) error {
+	stored := capture([]string{"git", "config", "--file", file, "--get-all", key}, "")
+	if stored.exitCode == 0 && SameRemote(stored.stdout, url) {
+		return nil
+	}
+	if capture([]string{"git", "config", "--file", file, "--replace-all", key, url}, "").exitCode != 0 {
+		return errors.New("cannot write " + key + " in " + file)
+	}
+	return nil
 }
 
 // ParseSubmodules parses `git config --get-regexp '^submodule\..*\.path$'` output.
@@ -339,17 +407,26 @@ func Basename(rawURL string) string {
 	return strings.TrimSuffix(u, ".git")
 }
 
-// GitEnvironment passes GitAuthorization via GIT_CONFIG_* environment variables so it never
-// touches argv, remote URLs, or checkout config.
+// GitEnvironment is the configuration of every git command that talks to the git host. The
+// environment is the last word over every configuration file. GitAuthorization goes this way so it
+// never touches argv, remote URLs, or checkout config; it is bound to the git base, so git sends
+// it to no other address. A redirect is refused, and a fetch does not go on into the submodules
+// of what it fetched: their URLs are bound only when their own turn comes.
 func GitEnvironment(env ProvisionEnv) map[string]string {
-	if strings.TrimSpace(env.GitAuthorization) == "" {
-		return map[string]string{}
+	out := map[string]string{
+		"GIT_CONFIG_COUNT":   "2",
+		"GIT_CONFIG_KEY_0":   "http.followRedirects",
+		"GIT_CONFIG_VALUE_0": "false",
+		"GIT_CONFIG_KEY_1":   "fetch.recurseSubmodules",
+		"GIT_CONFIG_VALUE_1": "false",
 	}
-	return map[string]string{
-		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "http.extraHeader",
-		"GIT_CONFIG_VALUE_0": "Authorization: " + env.GitAuthorization,
+	base, ok := GitBase(env, nil)
+	if ok && strings.TrimSpace(env.GitAuthorization) != "" {
+		out["GIT_CONFIG_COUNT"] = "3"
+		out["GIT_CONFIG_KEY_2"] = "http." + base + "/.extraHeader"
+		out["GIT_CONFIG_VALUE_2"] = "Authorization: " + env.GitAuthorization
 	}
+	return out
 }
 
 func headOf(workspaceDir string) string {

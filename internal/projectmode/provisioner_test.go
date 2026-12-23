@@ -82,15 +82,20 @@ func TestProvisionerPureHelpers(t *testing.T) {
 		}
 	}
 
-	if env := GitEnvironment(ProvisionEnv{}); len(env) != 0 {
-		t.Fatalf("expected empty env, got %v", env)
-	}
-	authEnv := GitEnvironment(ProvisionEnv{GitAuthorization: "Bearer tok"})
 	wantAuth := map[string]string{
-		"GIT_CONFIG_COUNT":   "1",
-		"GIT_CONFIG_KEY_0":   "http.extraHeader",
-		"GIT_CONFIG_VALUE_0": "Authorization: Bearer tok",
+		"GIT_CONFIG_COUNT":   "2",
+		"GIT_CONFIG_KEY_0":   "http.followRedirects",
+		"GIT_CONFIG_VALUE_0": "false",
+		"GIT_CONFIG_KEY_1":   "fetch.recurseSubmodules",
+		"GIT_CONFIG_VALUE_1": "false",
 	}
+	if env := GitEnvironment(ProvisionEnv{GitBaseURL: base}); !reflect.DeepEqual(env, wantAuth) {
+		t.Fatalf("GitEnvironment without a token = %v, want %v", env, wantAuth)
+	}
+	authEnv := GitEnvironment(ProvisionEnv{GitBaseURL: base + "/", GitAuthorization: "Bearer tok"})
+	wantAuth["GIT_CONFIG_COUNT"] = "3"
+	wantAuth["GIT_CONFIG_KEY_2"] = "http." + base + "/.extraHeader"
+	wantAuth["GIT_CONFIG_VALUE_2"] = "Authorization: Bearer tok"
 	if !reflect.DeepEqual(authEnv, wantAuth) {
 		t.Fatalf("GitEnvironment = %v, want %v", authEnv, wantAuth)
 	}
