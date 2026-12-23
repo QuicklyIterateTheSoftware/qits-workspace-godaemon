@@ -160,7 +160,11 @@ func TestADraftIsWhatIsLeftInTheLine(t *testing.T) {
 		{[]string{"half a line", "\x15"}, true, 0}, // a part of a long line may be left
 		{[]string{"!", "\x03"}, true, 1},           // still the shell mode
 		{[]string{"!ls", "\x7f\x7f\x7f"}, true, 1},
-		{[]string{"no!", "\x7f\x7f\x7f"}, false, 0},
+		{[]string{"a", "\x15", "!", "\x7f\x7f"}, true, 1},
+		{[]string{"!", "\r"}, true, 2},
+		{[]string{"!ls", "\x15", "\r"}, true, 2},
+		{[]string{"!", "\r", "ls\r"}, false, 3},
+		{[]string{"!ls\r"}, false, 2},
 		{[]string{"half a line", "\x03"}, false, 0},
 		{[]string{"half a line", "\x1b[99;5u"}, false, 0},
 		{[]string{"\x1b[Z", "\x1b[5~", "\x1b[6~"}, false, 0},

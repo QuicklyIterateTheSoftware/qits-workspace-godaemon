@@ -91,6 +91,7 @@ type DraftTracker struct {
 	mu      sync.Mutex
 	typed   int  // characters in the line
 	unknown bool // the line may hold more than typed says
+	shell   bool // a "!" may have set the harness to its shell mode, where a turn would be a command
 	pasting bool
 	before  byte   // the person's last byte, for an Enter that only breaks the line
 	keys    uint64 // inputs
@@ -148,15 +149,21 @@ func (t *DraftTracker) keyedLocked(text string) {
 			t.other++
 			// xterm.js sends one frame per keystroke, so the backslash or ESC before a
 			// continuation Enter is usually the previous frame's last byte.
-			t.unknown = t.before == 0x1b || t.before == '\\'
+			// An Enter that sends nothing leaves the shell mode on.
+			t.shell = t.shell && t.typed <= 1
+			t.unknown = t.before == 0x1b || t.before == '\\' || t.shell
 			t.typed = 0
 		case c == 0x7f || c == 0x08:
 			t.typed = max(0, t.typed-1)
 		case c == 0x03:
 			t.typed = 0
 		case c == 0x15: // clears a part of the line at least, and never adds to it
-		case c == '!' && t.typed == 0: // the harness's shell mode, where a turn would be a command
-			t.typed, t.unknown = 1, true
+			if t.shell {
+				t.typed = min(t.typed, 1)
+			}
+		case c == '!': // typed says too much at times, so any may be the first of the line
+			t.typed++
+			t.shell, t.unknown = true, true
 			t.other++
 		case c < 0x20: // Tab completes, ESC begins every special key
 			t.other++
@@ -205,6 +212,6 @@ func (t *DraftTracker) SetDraft(hasDraft bool) {
 	defer t.mu.Unlock()
 	t.unknown = hasDraft
 	if !hasDraft {
-		t.typed, t.before = 0, 0
+		t.typed, t.before, t.shell = 0, 0, false
 	}
 }

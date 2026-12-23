@@ -1158,7 +1158,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 
 func TestAPersonsNameIsNeverAnOption(t *testing.T) {
 	var s AgentLaunchService
-	if got := s.remoteName(PinnedSession{PersonName: "--settings\x1b x "}, "", ""); got == "" || got[0] == '-' {
+	if got := s.remoteName(PinnedSession{PersonName: "\u00a0--settings\x1b x "}, "", ""); got == "" || got[0] == '-' {
 		t.Fatalf("%q", got)
 	}
 }
