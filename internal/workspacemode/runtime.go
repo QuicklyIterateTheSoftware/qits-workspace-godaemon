@@ -35,6 +35,8 @@ type RuntimeOptions struct {
 	Processes     codingagents.ProcessRunner
 	// CheckoutBinary is the qits CLI the release checkout is followed with; qits when blank.
 	CheckoutBinary string
+	// OtherProjectsDir is where the checkouts of the other projects go; OtherProjectsDir when blank.
+	OtherProjectsDir string
 	SkipProvision  bool
 	SkipLoops     bool
 }
@@ -66,6 +68,7 @@ type Runtime struct {
 	worktrees          *AgentWorktrees
 	originSync         *OriginSync
 	checkout           *follower.CheckoutFollower
+	otherProjects      *OtherProjects
 	agentConfigs       *AgentConfigCheckout
 	commandsRegistry   *commands.CommandRegistry
 	agents             *AgentRuntime
@@ -324,6 +327,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 	tail := r.transcriptTail
 	originSync := r.originSync
 	checkout := r.checkout
+	others := r.otherProjects
 	cs := r.controlSocket
 	r.mu.RUnlock()
 
@@ -351,6 +355,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if checkout != nil {
 		checkout.Stop()
+	}
+	if others != nil {
+		others.Stop()
 	}
 	if r.apiServer != nil {
 		_ = r.apiServer.Close(ctx)
@@ -385,6 +392,7 @@ func (r *Runtime) startWorkspace() {
 	var sync *OriginSync
 	if r.cfg.ReleaseCheckout {
 		r.followReleases()
+		r.checkOutOtherProjects()
 	} else {
 		sync = r.syncOrigin(worktrees)
 	}
@@ -424,6 +432,30 @@ func (r *Runtime) followReleases() {
 		return
 	}
 	checkout.Start()
+}
+
+// checkOutOtherProjects keeps a checkout of every other project beside the platform's own, for the
+// one delivery desk (qits-5058). No other project's workspace has them.
+func (r *Runtime) checkOutOtherProjects() {
+	if r.cfg.RepoName != PlatformProject+"-"+PlatformProject || r.cfg.ProjectID == "" || r.cfg.GitBaseURL == "" {
+		return
+	}
+	dir := r.opts.OtherProjectsDir
+	if dir == "" {
+		dir = OtherProjectsDir
+	}
+	others := NewOtherProjects(OtherProjectsConfig{
+		Dir: dir, OwnProjectID: r.cfg.ProjectID, GitBaseURL: r.cfg.GitBaseURL, Binary: r.opts.CheckoutBinary,
+		TermGrace: time.Duration(r.cfg.TermGraceMS) * time.Millisecond,
+		Log:       func(level, message string) { r.sendControl(DaemonLog{Level: S(level), Message: S(message)}) },
+	})
+	r.mu.Lock()
+	r.otherProjects = others
+	r.mu.Unlock()
+	if r.closed.Load() {
+		return
+	}
+	others.Start()
 }
 
 // syncOrigin keeps the base clone current and pushes what the agents commit.

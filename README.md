@@ -26,3 +26,20 @@ agent's terminal, and answers its path (`internal/workspacemode/agent_images.go`
 images are in `/var/tmp/qits-agent-images/<agentId>/`, on the container's own disk, so no commit can
 hold one. One image is at most 20 MB. An agent keeps its 50 newest, and removing the agent removes
 them.
+
+## Checkouts of the other projects
+
+The platform has one delivery desk, that of the project `qits`, and it serves every project
+(qits-5058). So the container of that project's agents also holds a checkout of each other project:
+`/var/tmp/qits-projects/<slug>`, the wrapper with its submodules, read-only
+(`internal/workspacemode/other_projects.go`). No other container has them.
+
+- `qits projects list` says which projects there are, at the start and every 5 minutes, so a project
+  that is new or gone needs no new container.
+- Each checkout has its own `qits checkout-daemon`, which moves it to each release as it comes. A
+  wrapper without a release stays at the head of `main`.
+- They are on the container's own disk, outside `/workspace`, so they never make that checkout dirty.
+  A new container clones them again.
+- A failure is logged and tried again at the next pass; it stops neither the desk nor `/workspace`.
+- Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
+  A list that cannot be read, or that lacks this container's own project, deletes nothing.
