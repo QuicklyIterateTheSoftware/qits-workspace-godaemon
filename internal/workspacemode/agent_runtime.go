@@ -1386,19 +1386,21 @@ func (g *TerminalTurnGate) Type(commandID, text string) commands.GuardedInput {
 	return commands.GuardedInputWritten
 }
 
-// Started marks commandID ready and flushes held turns in order off the caller's goroutine.
+// Started marks commandID ready at once and types its held turns in order off the caller's goroutine.
 func (g *TerminalTurnGate) Started(commandID string) {
 	if commandID == "" {
 		return
 	}
 	g.mu.Lock()
-	_, already := g.started[commandID]
-	closed := g.closed
-	g.mu.Unlock()
-	if already || closed {
+	if _, already := g.started[commandID]; already || g.closed {
+		g.mu.Unlock()
 		return
 	}
-	go g.flush(commandID)
+	h := g.markStartedLocked(commandID)
+	g.mu.Unlock()
+	if h != nil {
+		go g.typeHeld(commandID, h)
+	}
 }
 
 // Forget drops held turns and started state for an ended command.
@@ -1448,22 +1450,23 @@ func (g *TerminalTurnGate) timedOut(commandID string, expected *heldTurns) {
 		return
 	}
 	count := len(expected.turns)
+	h := g.markStartedLocked(commandID)
 	g.mu.Unlock()
 	g.logger.Warn("no SessionStart received within timeout; typing held turns anyway",
 		"commandId", commandID, "timeout", g.timeout, "count", count)
-	g.flush(commandID)
+	g.typeHeld(commandID, h)
 }
 
-func (g *TerminalTurnGate) flush(commandID string) {
-	g.mu.Lock()
+// markStartedLocked returns the held turns, nil when there are none. The caller types them.
+func (g *TerminalTurnGate) markStartedLocked(commandID string) *heldTurns {
 	g.started[commandID] = struct{}{}
 	h := g.held[commandID]
 	delete(g.held, commandID)
+	return h
+}
+
+func (g *TerminalTurnGate) typeHeld(commandID string, h *heldTurns) {
 	typist := g.typist
-	g.mu.Unlock()
-	if h == nil {
-		return
-	}
 	if h.fallback != nil {
 		h.fallback.Stop()
 	}
