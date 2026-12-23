@@ -8,7 +8,7 @@ require (
 	github.com/pact-foundation/pact-go/v2 v2.9.1
 	golang.org/x/sys v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
-	qits.wohlben.eu/qits-integrations-golib v0.20261223.225307
+	qits.wohlben.eu/qits-integrations-golib v0.20261223.231824
 )
 
 require (
