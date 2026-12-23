@@ -1,6 +1,10 @@
 package commands
 
-import "testing"
+import (
+	"io"
+	"testing"
+	"time"
+)
 
 func TestDraftTrackerAndTerminalReportStripping(t *testing.T) {
 	var dt DraftTracker
@@ -106,5 +110,35 @@ func TestDraftTrackerAndTerminalReportStripping(t *testing.T) {
 	dt.SetDraft(true)
 	if !dt.HasDraft() {
 		t.Fatal("SetDraft(true) should set draft")
+	}
+}
+
+// writePty is a terminal that only tells of what is written to it.
+type writePty struct{ onWrite func(data []byte) }
+
+func (p writePty) Read([]byte) (int, error) { return 0, io.EOF }
+func (p writePty) Write(data []byte) (int, error) {
+	p.onWrite(data)
+	return len(data), nil
+}
+func (writePty) Close() error      { return nil }
+func (writePty) SlavePath() string { return "" }
+func (writePty) Resize(int, int)   {}
+
+// The terminal echoes a key as soon as it has it, and who sees the echo may ask for the draft at
+// once (qits-4835).
+func TestADraftIsKnownBeforeTheTerminalHasIt(t *testing.T) {
+	var s *CommandSession
+	var drafts []bool
+	pty := writePty{onWrite: func([]byte) { drafts = append(drafts, s.HasDraft()) }}
+	s = newCommandSession("c", nil, pty, time.Second, nil, nil, nil, nil, nil)
+	if err := s.PersonInput([]byte("half")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PersonInput([]byte(" done\r")); err != nil {
+		t.Fatal(err)
+	}
+	if len(drafts) != 2 || !drafts[0] || drafts[1] {
+		t.Fatalf("draft at each write = %v, want [true false]", drafts)
 	}
 }

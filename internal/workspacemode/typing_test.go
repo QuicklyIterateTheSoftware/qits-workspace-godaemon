@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,39 @@ func TestAHeldTurnWaitsOnForTheInputLine(t *testing.T) {
 	gate.Type("c", "two")
 	gate.flush("c")
 	if !slices.Equal(typed, []string{"one", "two"}) {
+		t.Fatalf("typed %q", typed)
+	}
+}
+
+func TestAHarnessIsStartedOnceItsHookWasHandled(t *testing.T) {
+	gate := NewTerminalTurnGate(func(string, string) commands.GuardedInput {
+		return commands.GuardedInputWritten
+	}, time.Hour, nil)
+	defer gate.Close()
+	for i := range 200 {
+		id := strconv.Itoa(i)
+		if i%2 == 0 {
+			gate.Type(id, "held")
+		}
+		if gate.Started(id); !gate.IsStarted(id) {
+			t.Fatalf("command %s has not started after its SessionStart", id)
+		}
+	}
+}
+
+// The held turns are typed on another goroutine, and a new turn may come before that runs.
+func TestATurnDoesNotOvertakeHeldOnes(t *testing.T) {
+	var typed []string
+	gate := NewTerminalTurnGate(func(_, text string) commands.GuardedInput {
+		typed = append(typed, text)
+		return commands.GuardedInputWritten
+	}, time.Hour, nil)
+	gate.Type("c", "one")
+	gate.started["c"] = struct{}{} // as Started does, but its goroutine does not run yet
+	gate.Type("c", "two")
+	gate.flush("c")
+	gate.Type("c", "three")
+	if !slices.Equal(typed, []string{"one", "two", "three"}) {
 		t.Fatalf("typed %q", typed)
 	}
 }

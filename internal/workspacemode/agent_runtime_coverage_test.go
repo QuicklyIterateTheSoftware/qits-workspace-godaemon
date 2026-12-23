@@ -731,12 +731,7 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	if out, err := rt.Interrupt("stand-1"); err != nil || out != InterruptOutcomeNotStarted {
 		t.Fatalf("expected NotStarted, got %v err=%v", out, err)
 	}
-	// Mark started via terminalTurns.Started and wait for flush.
 	rt.terminalTurns.Started(started.CommandID)
-	deadline := time.Now().Add(time.Second)
-	for !rt.terminalTurns.IsStarted(started.CommandID) && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
 	// Registry doesn't own the fake command, so Interrupt returns NoHarness.
 	if out, err := rt.Interrupt("stand-1"); err != nil || out != InterruptOutcomeNoHarness {
 		t.Fatalf("expected NoHarness for fake registry cmd, got %v err=%v", out, err)
@@ -818,11 +813,9 @@ func TestCovARInterruptWithRealPTY(t *testing.T) {
 		commandID: ptyID,
 		launch:    &codingagents.AgentLaunchService{},
 	}
-	rt.terminalTurns.Started(ptyID)
-	deadline := time.Now().Add(time.Second)
-	for !rt.terminalTurns.IsStarted(ptyID) && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	rt.commandAgents[ptyID] = "pty-1"
+	// Whoever learns of the session start from the hook may interrupt at once (qits-4845).
+	rt.Tag(AgentActivity{CommandID: S(ptyID), HookEvent: S("SessionStart"), State: S(StateIdle)})
 	out, err := rt.Interrupt("pty-1")
 	if err != nil || out != InterruptOutcomeInterrupted {
 		t.Fatalf("expected InterruptOutcomeInterrupted, got %v err=%v", out, err)
