@@ -948,9 +948,10 @@ func (s *AgentLaunchService) trackRenameable(commandID string, surface AgentSurf
 	}
 }
 
-// remoteName is the session's name on claude.ai: the person's own name for it, if it has one.
+// remoteName is the session's name on claude.ai: the person's own name for it, if it has one,
+// without what would make it an option.
 func (s *AgentLaunchService) remoteName(pinned PinnedSession, entityKey, surfaceKey string) string {
-	if name := strings.TrimSpace(withoutControls(pinned.PersonName)); name != "" {
+	if name := strings.TrimLeft(withoutControls(pinned.PersonName), "- "); name != "" {
 		return name
 	}
 	return s.sessionName(entityKey, surfaceKey)

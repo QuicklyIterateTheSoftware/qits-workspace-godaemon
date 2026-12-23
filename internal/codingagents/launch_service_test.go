@@ -1155,3 +1155,10 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 		t.Fatalf("unexpected withLaunchBearer headers: %v", b.Headers)
 	}
 }
+
+func TestAPersonsNameIsNeverAnOption(t *testing.T) {
+	var s AgentLaunchService
+	if got := s.remoteName(PinnedSession{PersonName: "--settings\x1b x "}, "", ""); got == "" || got[0] == '-' {
+		t.Fatalf("%q", got)
+	}
+}

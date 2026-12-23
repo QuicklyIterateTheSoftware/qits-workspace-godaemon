@@ -82,7 +82,7 @@ func StripTerminalReports(text string) string {
 // started as Java's CommandSession.personInput draft rule.
 //
 // Text that was typed and erased again is no draft (qits-4979). The tracker counts what is typed
-// and what Backspace, Ctrl-U and Ctrl-C take away, and may count too much but never too little. A
+// and what Backspace and Ctrl-C take away, and may count too much but never too little. A
 // key whose effect on the line is not known, such as an arrow that recalls an older prompt, leaves a
 // draft until Enter.
 //
@@ -152,8 +152,12 @@ func (t *DraftTracker) keyedLocked(text string) {
 			t.typed = 0
 		case c == 0x7f || c == 0x08:
 			t.typed = max(0, t.typed-1)
-		case c == 0x03 || c == 0x15:
+		case c == 0x03:
 			t.typed = 0
+		case c == 0x15: // clears a part of the line at least, and never adds to it
+		case c == '!' && t.typed == 0: // the harness's shell mode, where a turn would be a command
+			t.typed, t.unknown = 1, true
+			t.other++
 		case c < 0x20: // Tab completes, ESC begins every special key
 			t.other++
 			t.unknown = true
