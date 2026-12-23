@@ -268,14 +268,20 @@ sleep 30
 func TestCheckoutFollowerRunResetClearsFailureCount(t *testing.T) {
 	countFile := filepath.Join(t.TempDir(), "count.txt")
 	// Matches Java CheckoutFollower: a run longer than RunReset resets the counter to 0 before
-	// incrementing to 1 (that exit is the first incident). Runs 1..2 sleep > RunReset then exit 1
+	// incrementing to 1 (that exit is the first incident). Runs 1..2 outlast RunReset then exit 1
 	// (each ends with consecutiveFailures=1); runs 3..6 exit 1 immediately (2, 3, 4, 5 -> give up).
 	// Without reset it would have given up after run 5.
+	//
+	// The test owns the clock, so a rapid run that the machine makes slow stays a rapid run. It moves
+	// only on a healthy run's output line, which the follower emits after it noted that run's start
+	// and before it looks at that run's end.
+	var mu sync.Mutex
+	clock := time.Unix(0, 0)
 	script := writeFakeScript(t, `
 echo x >> "`+countFile+`"
 n=$(wc -l < "`+countFile+`" | tr -d ' ')
 if [ "$n" -le 2 ]; then
-  sleep 0.08
+  echo healthy
 fi
 exit 1
 `)
@@ -286,10 +292,22 @@ exit 1
 		GitBase:        "http://git:8080/git",
 		BackoffInitial: 5 * time.Millisecond,
 		BackoffMax:     20 * time.Millisecond,
-		RunReset:       50 * time.Millisecond,
+		RunReset:       DefaultFollowerRunReset,
 		MaxRuns:        5,
 		TermGrace:      100 * time.Millisecond,
+		Emit: func(_, message string) {
+			if message == checkoutLinePrefix+"healthy" {
+				mu.Lock()
+				clock = clock.Add(DefaultFollowerRunReset + time.Second)
+				mu.Unlock()
+			}
+		},
 	})
+	f.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	}
 	f.Run(context.Background())
 
 	data, err := os.ReadFile(countFile)
