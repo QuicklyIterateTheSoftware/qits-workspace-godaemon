@@ -265,15 +265,15 @@ func (s *CommandSession) Input(data []byte) {
 }
 
 // PersonInput forwards keystrokes typed in an attached browser terminal and
-// updates the draft tracker from them.
+// updates the draft tracker from them. The tracker comes first: once the
+// terminal has the text, nobody may read that the input line is empty.
 func (s *CommandSession) PersonInput(data []byte) error {
 	s.personLock.Lock()
 	defer s.personLock.Unlock()
 	s.stdinLock.Lock()
 	defer s.stdinLock.Unlock()
-	err := s.writeLocked(data)
 	s.draft.ObservePersonInput(data)
-	return err
+	return s.writeLocked(data)
 }
 
 // InputUnlessDraft writes data only when the person has nothing unsent in the
