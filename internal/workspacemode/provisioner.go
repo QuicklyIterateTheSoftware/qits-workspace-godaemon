@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -307,11 +308,11 @@ func materializeSubmodulesWhere(gitBase string, env ProvisionEnv, rel string, de
 		if url != "" {
 			RunStreaming([]string{"git", "-C", rel, "config", "submodule." + sub.Name + ".url", SiblingURL(gitBase, env, url)}, emit)
 		}
-		updateExit := RunStreaming(SubmoduleUpdateArgv(rel, sub.Path), emit)
+		updateExit, said := updateSubmodule(rel, sub, emit)
 		if updateExit != 0 {
 			emit(DaemonLog{
 				Level:   S("WARN"),
-				Message: S(fmt.Sprintf("skipping submodule '%s' at %s (update exited %d)", sub.Name, rel+"/"+sub.Path, updateExit)),
+				Message: S(fmt.Sprintf("skipping submodule '%s' at %s (update exited %d): %s", sub.Name, rel+"/"+sub.Path, updateExit, said)),
 			})
 			continue
 		}
@@ -321,6 +322,64 @@ func materializeSubmodulesWhere(gitBase string, env ProvisionEnv, rel string, de
 	for _, sub := range present {
 		materializeSubmodules(gitBase, env, rel+"/"+sub.Path, depth+1, emit)
 	}
+}
+
+// submoduleRetryPauses are the waits before a failed submodule update is tried again.
+var submoduleRetryPauses = []time.Duration{time.Second, 3 * time.Second}
+
+// updateSubmodule updates sub, again when it fails: a clone or a fetch that breaks off once
+// leaves a submodule without its files, which keeps a checkout that follows the releases from
+// moving at all. One that was fetched but never checked out is forced, since git takes it for
+// up to date when its HEAD is the wanted commit already. It returns the last exit code and git's last word on it.
+func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string) {
+	for try := 0; ; try++ {
+		var said strings.Builder
+		argv := SubmoduleUpdateArgv(rel, sub.Path)
+		if neverCheckedOut(filepath.Join(rel, sub.Path)) {
+			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--force")
+		}
+		exit := RunStreaming(argv, func(m Message) {
+			if c, ok := m.(CommandChunk); ok && c.Stream == StreamStderr {
+				said.WriteString(V(c.Text))
+			}
+			emit(m)
+		})
+		if exit == 0 || try == len(submoduleRetryPauses) {
+			return exit, gitsWord(said.String())
+		}
+		emit(DaemonLog{
+			Level:   S("INFO"),
+			Message: S(fmt.Sprintf("submodule '%s' failed (update exited %d), trying again: %s", sub.Name, exit, gitsWord(said.String()))),
+		})
+		time.Sleep(submoduleRetryPauses[try])
+	}
+}
+
+// neverCheckedOut tells a clone without a single file, nor an index: nobody's work is in it.
+func neverCheckedOut(path string) bool {
+	files, err := os.ReadDir(path)
+	if err != nil || len(files) != 1 || files[0].Name() != ".git" {
+		return false
+	}
+	index := captureGit([]string{"git", "-C", path, "rev-parse", "--path-format=absolute", "--git-path", "index"})
+	if index.exit != 0 {
+		return false
+	}
+	_, err = os.Lstat(strings.TrimSpace(index.stdout))
+	return os.IsNotExist(err)
+}
+
+// gitsWord is why git gave up: its last fatal line, else its last line; progress rewrites one
+// line with \r.
+func gitsWord(text string) string {
+	last := "git said nothing"
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		line = strings.TrimSpace(line)
+		if line != "" && (!strings.HasPrefix(last, "fatal: ") || strings.HasPrefix(line, "fatal: ")) {
+			last = line
+		}
+	}
+	return last
 }
 
 // ParseSubmodules parses `git config --get-regexp` output lines of the form

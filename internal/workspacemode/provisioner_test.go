@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func initBareRepoWithCommit(t *testing.T, barePath string) string {
@@ -123,5 +124,74 @@ func TestProvisionerHelpers(t *testing.T) {
 	wantSubs := []Submodule{{Name: "a", Path: "components/a"}, {Name: "b", Path: "libs/b"}}
 	if !reflect.DeepEqual(subs, wantSubs) {
 		t.Errorf("ParseSubmodules = %+v, want %+v", subs, wantSubs)
+	}
+}
+
+// A clone that breaks off once must not leave the checkout without a submodule: one that follows
+// the releases does not move while a submodule is not whole (the first move of a desk, qits-4851).
+func TestASubmoduleThatBreaksOffIsTriedAgain(t *testing.T) {
+	pauses := submoduleRetryPauses
+	submoduleRetryPauses = []time.Duration{0, 0}
+	t.Cleanup(func() { submoduleRetryPauses = pauses })
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+
+	tmp := t.TempDir()
+	base := filepath.Join(tmp, "git")
+	root, sub := filepath.Join(base, "proj-1", "repo-a"), filepath.Join(base, "proj-1", "sub")
+	initBareRepoWithCommit(t, root)
+	initBareRepoWithCommit(t, sub)
+	w := filepath.Join(tmp, "w")
+	runTestGit(t, tmp, "clone", "--quiet", root, w)
+	runTestGit(t, w, "submodule", "--quiet", "add", "../sub", "parts/sub")
+	runTestGit(t, w, "commit", "--quiet", "-m", "a part")
+	runTestGit(t, w, "push", "--quiet", "origin", "main")
+
+	env := ProvisionEnv{WorkspaceID: "ws-1", ProjectID: "proj-1", RepoName: "repo-a", GitBaseURL: "file://" + base}
+	away := sub + "-away"
+	target := filepath.Join(tmp, "base")
+	file := filepath.Join(target, "parts", "sub", "README.md")
+	provision := func(back bool) (logs []string) {
+		ProvisionDir(target, env, func(m Message) {
+			if l, ok := m.(DaemonLog); ok {
+				logs = append(logs, V(l.Level)+" "+V(l.Message))
+				if back && strings.Contains(V(l.Message), "trying again") {
+					_ = os.Rename(away, sub)
+				}
+			}
+		})
+		return logs
+	}
+
+	// Gone for good: tried again, then skipped with git's own word.
+	if err := os.Rename(sub, away); err != nil {
+		t.Fatal(err)
+	}
+	logs := strings.Join(provision(false), "\n")
+	if strings.Count(logs, "trying again: ") != 2 || strings.Count(logs, "WARN skipping submodule") != 1 || strings.Contains(logs, "said nothing") {
+		t.Fatalf("logs:\n%s", logs)
+	}
+	// Gone once: whole in the end, and nothing is skipped.
+	logs = strings.Join(provision(true), "\n")
+	if _, err := os.Stat(file); err != nil || strings.Contains(logs, "WARN") {
+		t.Fatalf("%v, logs:\n%s", err, logs)
+	}
+	// Fetched but never checked out: the next start checks it out.
+	if err := os.Remove(filepath.Join(target, ".git", "modules", "parts/sub", "index")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	provision(false)
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	}
+	// Somebody's change is not a broken clone: it stays.
+	if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provision(false)
+	if got, _ := os.ReadFile(file); string(got) != "mine" {
+		t.Fatalf("a change was overwritten with %q", got)
 	}
 }
