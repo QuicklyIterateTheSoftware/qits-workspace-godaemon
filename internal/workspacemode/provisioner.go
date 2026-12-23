@@ -329,14 +329,15 @@ var submoduleRetryPauses = []time.Duration{time.Second, 3 * time.Second}
 
 // updateSubmodule updates sub, again when it fails: a clone or a fetch that breaks off once
 // leaves a submodule without its files, which keeps a checkout that follows the releases from
-// moving at all. One that was fetched but never checked out is forced, since git takes it for
-// up to date when its HEAD is the wanted commit already. It returns the last exit code and git's last word on it.
+// moving at all. One that was fetched but never checked out is checked out by force: git
+// takes it for up to date when its HEAD is the wanted commit already, and with `update = merge`,
+// which the wrapper's .gitmodules says, also when its HEAD is a later one. It returns the last exit code and git's last word on it.
 func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string) {
 	for try := 0; ; try++ {
 		var said strings.Builder
 		argv := SubmoduleUpdateArgv(rel, sub.Path)
 		if neverCheckedOut(filepath.Join(rel, sub.Path)) {
-			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--force")
+			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--checkout", "--force")
 		}
 		exit := RunStreaming(argv, func(m Message) {
 			if c, ok := m.(CommandChunk); ok && c.Stream == StreamStderr {
@@ -355,17 +356,17 @@ func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string
 	}
 }
 
-// neverCheckedOut tells a clone without a single file, nor an index: nobody's work is in it.
+// neverCheckedOut tells a submodule that was cloned but has no index: its checkout broke off, or
+// never began, and nobody has worked in it, since the first git add writes one.
 func neverCheckedOut(path string) bool {
-	files, err := os.ReadDir(path)
-	if err != nil || len(files) != 1 || files[0].Name() != ".git" {
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		return false
 	}
 	index := captureGit([]string{"git", "-C", path, "rev-parse", "--path-format=absolute", "--git-path", "index"})
 	if index.exit != 0 {
 		return false
 	}
-	_, err = os.Lstat(strings.TrimSpace(index.stdout))
+	_, err := os.Lstat(strings.TrimSpace(index.stdout))
 	return os.IsNotExist(err)
 }
 

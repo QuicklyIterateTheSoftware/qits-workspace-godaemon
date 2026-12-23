@@ -143,8 +143,18 @@ func TestASubmoduleThatBreaksOffIsTriedAgain(t *testing.T) {
 	w := filepath.Join(tmp, "w")
 	runTestGit(t, tmp, "clone", "--quiet", root, w)
 	runTestGit(t, w, "submodule", "--quiet", "add", "../sub", "parts/sub")
+	// As the wrapper has it: git merges into a submodule that is there, and does not check it out.
+	runTestGit(t, w, "config", "--file", ".gitmodules", "submodule.parts/sub.update", "merge")
+	runTestGit(t, w, "add", ".gitmodules")
 	runTestGit(t, w, "commit", "--quiet", "-m", "a part")
 	runTestGit(t, w, "push", "--quiet", "origin", "main")
+	// The submodule is ahead of the commit the wrapper names, as after any release.
+	pinned := strings.TrimSpace(runTestGit(t, filepath.Join(w, "parts", "sub"), "rev-parse", "HEAD"))
+	ahead := filepath.Join(tmp, "ahead")
+	runTestGit(t, tmp, "clone", "--quiet", sub, ahead)
+	writeTestFile(t, filepath.Join(ahead, "README.md"), "later\n")
+	runTestGit(t, ahead, "commit", "--quiet", "-am", "later")
+	runTestGit(t, ahead, "push", "--quiet", "origin", "main")
 
 	env := ProvisionEnv{WorkspaceID: "ws-1", ProjectID: "proj-1", RepoName: "repo-a", GitBaseURL: "file://" + base}
 	away := sub + "-away"
@@ -175,16 +185,28 @@ func TestASubmoduleThatBreaksOffIsTriedAgain(t *testing.T) {
 	if _, err := os.Stat(file); err != nil || strings.Contains(logs, "WARN") {
 		t.Fatalf("%v, logs:\n%s", err, logs)
 	}
-	// Fetched but never checked out: the next start checks it out.
-	if err := os.Remove(filepath.Join(target, ".git", "modules", "parts/sub", "index")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(file); err != nil {
-		t.Fatal(err)
-	}
-	provision(false)
-	if _, err := os.Stat(file); err != nil {
-		t.Fatal(err)
+	// Fetched but never checked out: the next start checks the named commit out, wherever HEAD is,
+	// and whatever files the broken checkout left.
+	part := filepath.Join(target, "parts", "sub")
+	for _, c := range []struct {
+		head  string
+		clear bool
+	}{{pinned, true}, {"origin/main", true}, {"origin/main", false}} {
+		runTestGit(t, part, "reset", "--quiet", "--hard", c.head)
+		if err := os.Remove(filepath.Join(target, ".git", "modules", "parts/sub", "index")); err != nil {
+			t.Fatal(err)
+		}
+		if c.clear {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		provision(false)
+		got, _ := os.ReadFile(file)
+		at := strings.TrimSpace(runTestGit(t, part, "rev-parse", "HEAD"))
+		if status := runTestGit(t, part, "status", "--porcelain"); string(got) != "hello\n" || at != pinned || strings.TrimSpace(status) != "" {
+			t.Fatalf("%+v: %q at %s, want %s, status %q", c, got, at, pinned, status)
+		}
 	}
 	// Somebody's change is not a broken clone: it stays.
 	if err := os.WriteFile(file, []byte("mine"), 0o600); err != nil {
