@@ -61,7 +61,8 @@ type chatName struct {
 }
 
 const (
-	renameCommand = "/rename "
+	// RenameCommand and a name after it rename a Claude Code session from its prompt.
+	RenameCommand = "/rename "
 
 	// maxLaunchScript is the longest launch script. The shell gets it as one argument, for which Linux
 	// allows 128 KiB; the rest is for what is written in front of it.
@@ -305,7 +306,7 @@ func (s *AgentLaunchService) deliverRename(commandID string, sess *interactiveNa
 	if sess.pending == "" || sess.state != "IDLE" {
 		return true
 	}
-	switch s.commands.SendKeystrokesUnlessDraft(commandID, renameCommand+sess.pending) {
+	switch s.commands.SendKeystrokesUnlessDraft(commandID, RenameCommand+sess.pending) {
 	case commands.GuardedInputWritten:
 		sess.carried = sess.pending
 		sess.pending = ""
@@ -486,7 +487,8 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		return commands.Command{}, err
 	}
 	var tracked *interactiveName
-	// A person's terminal keeps its first name: a rename is typed, and could answer a dialog there.
+	// Not for a person's terminal: typed on a guess of its state, a rename could answer a dialog there.
+	// Such a session is renamed as it gets a notice (workspacemode/session_name.go).
 	if rendered.Record.RemoteControlName != "" && !req.PersonLed {
 		tracked = &interactiveName{
 			entityKey:  entityKey,

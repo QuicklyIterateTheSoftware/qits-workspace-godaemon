@@ -464,3 +464,18 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 		t.Fatal("expected importBuffer auto-flushed at importFlushSize")
 	}
 }
+
+func TestSessionNameIsOneSafeLine(t *testing.T) {
+	long := strings.Repeat("ä", sessionNameLimit+1)
+	for in, want := range map[string]string{
+		"adhoc-indigo-ferret 2/5":      "adhoc-indigo-ferret 2/5",
+		" - --x\r\n\ty\u2028z \x1b[0m": "x y z [0m",
+		"ends in \\ \\":                "ends in",
+		" -\\\n":                       "",
+		long:                           strings.Repeat("ä", sessionNameLimit-1) + "\u2026",
+	} {
+		if got := SessionName(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}

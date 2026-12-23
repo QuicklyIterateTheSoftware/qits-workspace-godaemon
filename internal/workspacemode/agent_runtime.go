@@ -25,10 +25,10 @@ import (
 
 // Constants matching Java's AgentRuntime.
 const (
-	AgentMetadataFile        = "agent.json"
-	AgentMarketplaceSuffix   = "@claude-plugins-official"
-	AgentIDEnvVar            = "QITS_AGENT_ID"
-	WorkIDEnvVar             = "QITS_WORK_ID"
+	AgentMetadataFile      = "agent.json"
+	AgentMarketplaceSuffix = "@claude-plugins-official"
+	AgentIDEnvVar          = "QITS_AGENT_ID"
+	WorkIDEnvVar           = "QITS_WORK_ID"
 	WorktreeCheckoutEnvVar = "QITS_WORKTREE_CHECKOUT"
 	WorktreeWrapperEnvVar  = "QITS_WORKTREE_WRAPPER"
 	// WorktreeCommandsEnvVar switches the `qits worktree` commands off when "false".
@@ -62,6 +62,8 @@ type AgentStartRequest struct {
 	Adhoc bool
 	// InstructionID makes Instruction a message with an id, as Say has it.
 	InstructionID string
+	// SessionName is what the host calls an ad-hoc agent's session (qits-5063); "" keeps the name.
+	SessionName string
 }
 
 // AgentStarted is the result of POST /agent-worktrees.
@@ -195,6 +197,10 @@ type runtimeAgent struct {
 	lastTaken     string // the id of the last message that a session took, also on disk
 	lastTakenAt   string
 	unconfirmed   bool // it was logged that nothing confirms this harness's messages
+	// sessionName is what an ad-hoc agent's session has to be called, "" when the host said nothing.
+	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
+	sessionName string
+	carriedName string
 }
 
 type agentMetadata struct {
@@ -208,6 +214,7 @@ type agentMetadata struct {
 	Adhoc         bool    `json:"adhoc,omitempty"`
 	LastTaken     string  `json:"lastTakenMessage,omitempty"`
 	LastTakenAt   string  `json:"lastTakenAt,omitempty"`
+	SessionName   string  `json:"sessionName,omitempty"`
 }
 
 // AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
@@ -243,14 +250,14 @@ type AgentRuntime struct {
 
 // AgentRuntimeConfig configures AgentRuntime.
 type AgentRuntimeConfig struct {
-	Worktrees    *AgentWorktrees
+	Worktrees *AgentWorktrees
 	// ReadOnly: every agent reads the one checkout, and none gets a worktree (qits-4851).
-	ReadOnly     bool
-	Store        *commands.CommandStore
-	Registry     *commands.CommandRegistry
-	Commands     codingagents.AgentCommands
-	Factory      LaunchServiceFactory
-	ClaudeMount  string
+	ReadOnly    bool
+	Store       *commands.CommandStore
+	Registry    *commands.CommandRegistry
+	Commands    codingagents.AgentCommands
+	Factory     LaunchServiceFactory
+	ClaudeMount string
 	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
 	ImagesDir    string
 	ReadyTimeout time.Duration
@@ -365,9 +372,13 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	stored, hasStored := r.readMetadata(req.AgentID)
 	if !ok {
 		agent.lastTaken, agent.lastTakenAt = stored.LastTaken, stored.LastTakenAt
+		agent.carriedName = stored.SessionName
 	}
 	agent.standing = req.Standing
 	agent.adhoc = req.Adhoc
+	if name := codingagents.SessionName(req.SessionName); req.Adhoc && name != "" {
+		agent.sessionName = name
+	}
 	agent.workID = req.WorkID
 	entityChanged := agent.entityID != req.EntityID
 	agent.entityID = req.EntityID
@@ -432,6 +443,7 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 		}
 	}
 	if cmd := r.runningLocked(agent); cmd != nil {
+		r.renameSoonLocked(agent)
 		return AgentStarted{
 			AgentID:          agent.agentID,
 			Path:             directory,
@@ -1030,15 +1042,6 @@ func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directo
 	return err == nil && info.Mode().IsRegular()
 }
 
-// personName is an ad-hoc agent's name, which its branch external/<name> carries; "" when it has a
-// work item, whose title says more.
-func personName(agent *runtimeAgent) string {
-	if !agent.adhoc || agent.entityID != "" {
-		return ""
-	}
-	return strings.TrimPrefix(agent.wrapperBranch, "external/")
-}
-
 // launchLocked starts the agent's harness. said is the message with an id that opening is, or nil. It
 // releases r.mu meanwhile.
 func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
@@ -1083,6 +1086,7 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 	launch := agent.launch
 	dir := agent.directory
 	agentID := agent.agentID
+	carried := nameAfterLaunch(agent, resume)
 	if said != nil {
 		r.giveLocked(agent, said, "")
 		said.giving = true
@@ -1104,6 +1108,7 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 	if cur := cmd.CurrentSession(); cur != nil && cur.SessionID != "" {
 		agent.sessionID = cur.SessionID
 	}
+	agent.carriedName = carried
 	r.writeMetadata(agent)
 	if said != nil {
 		r.givenLocked(agent, said, cmd.ID)
@@ -1337,6 +1342,7 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		Adhoc:         agent.adhoc,
 		LastTaken:     agent.lastTaken,
 		LastTakenAt:   agent.lastTakenAt,
+		SessionName:   agent.carriedName,
 	}
 	raw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -1818,10 +1824,10 @@ func (d *DaemonAgentDefaults) AmbientFacts() map[string]string {
 	return maps.Clone(d.ambientFacts)
 }
 
-func (d *DaemonAgentDefaults) EntityID() string      { return d.entityID }
-func (d *DaemonAgentDefaults) EntityBlocked() bool   { return d.entityBlocked }
-func (d *DaemonAgentDefaults) EntityTitle() string   { return d.entityTitle }
-func (d *DaemonAgentDefaults) EntityStatus() string  { return d.entityStatus }
+func (d *DaemonAgentDefaults) EntityID() string       { return d.entityID }
+func (d *DaemonAgentDefaults) EntityBlocked() bool    { return d.entityBlocked }
+func (d *DaemonAgentDefaults) EntityTitle() string    { return d.entityTitle }
+func (d *DaemonAgentDefaults) EntityStatus() string   { return d.entityStatus }
 func (d *DaemonAgentDefaults) PlatformDomain() string { return d.platformDomain }
 func (d *DaemonAgentDefaults) WorkLinksEnabled() bool {
 	return !isJavaBlank(d.platformDomain)
@@ -2033,5 +2039,7 @@ func pumpStream(r io.ReadCloser, corrID *string, stream string, emit func(Messag
 // noActions is the empty ActionResolver (actions were removed in qits-1152).
 type noActions struct{}
 
-func (noActions) Resolve(string) (commands.ResolvedAction, bool) { return commands.ResolvedAction{}, false }
-func (noActions) Actions() []commands.ResolvedAction             { return nil }
+func (noActions) Resolve(string) (commands.ResolvedAction, bool) {
+	return commands.ResolvedAction{}, false
+}
+func (noActions) Actions() []commands.ResolvedAction { return nil }

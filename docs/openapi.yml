@@ -794,6 +794,46 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/session-name:
+    post:
+      tags: [agent worktrees]
+      operationId: setAgentSessionName
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Set what an ad-hoc agent's session is called (qits-5063).
+      description: |
+        A running Claude Code session gets the name as a typed `/rename`, as soon as it is idle at an
+        empty prompt without an open dialog and no turn waits. Only the newest name waits. Nothing is
+        typed when the session has the name already. A name starts no harness, is no message, and is
+        used by the agent's next launch too. The daemon does not keep it over its own restart: say it
+        again after a reconnect. A Kimi session and a chat keep the name they have.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AgentSessionName"}
+      responses:
+        "200":
+          description: The name as it is used. The session may get it later.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentSessionName"}
+        "400":
+          description: A missing, blank or non-string `name`, or an unparseable body.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "409":
+          description: The agent is not an ad-hoc agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/cleanup-check:
     get:
       tags: [agent worktrees]
@@ -2010,7 +2050,7 @@ components:
         No worktree for that agent here, or (for a turn, the entity and yield) an agent this process
         has not started since it came up. Start it with `POST /agent-worktrees`. The `code` tells the
         two apart: `NO_SUCH_AGENT`, nothing of it is held here; `AGENT_NOT_STARTED` (a turn, the
-        entity, blocked, yield, interrupt, session files and images), its worktrees may be here all the same.
+        entity, blocked, the session name, yield, interrupt, session files and images), its worktrees may be here all the same.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -2550,6 +2590,15 @@ components:
           description: |
             Live chats renamed now, plus live interactive sessions renamed now, queued for their
             next idle moment, or already carrying the name. `0` is a normal answer and always present.
+    AgentSessionName:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: |
+            One line. Line breaks and controls become spaces, a longer name is cut to 200 characters,
+            and a leading `-` or trailing `\` is dropped.
     AgentBlockedResult:
       type: object
       description: |
@@ -2904,6 +2953,11 @@ components:
         blockSource:
           type: string
           description: Why it is blocked, as on `POST …/entity`.
+        sessionName:
+          type: string
+          description: |
+            What an ad-hoc agent's session is called, as on `POST …/session-name`. A launch uses it; a
+            running session gets it as that route says. Left out, the agent keeps the name it has.
         agentConfig:
           type: object
           required: [repositoryId, repositoryPath]

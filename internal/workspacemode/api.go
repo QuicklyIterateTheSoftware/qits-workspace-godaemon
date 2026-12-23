@@ -28,6 +28,7 @@ const (
 	TurnPath             = "/turn"
 	EntityPath           = "/entity"
 	BlockedPath          = "/blocked"
+	SessionNamePath      = "/session-name"
 	CleanupCheckPath     = "/cleanup-check"
 	SessionFilesPath     = "/session-files"
 	ImagesPath           = "/images"
@@ -525,6 +526,17 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 		a.handleSetBlocked(w, path, agents, agentID, body)
+	case SessionNamePath:
+		if r.Method != http.MethodPost {
+			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		body, err := readBodyString(r)
+		if err != nil {
+			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
+			return
+		}
+		a.handleSetSessionName(w, path, agents, agentID, body)
 	case CleanupCheckPath:
 		if r.Method != http.MethodGet {
 			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -641,6 +653,27 @@ func (a *WorkspaceAPI) handleSetBlocked(w http.ResponseWriter, path string, agen
 		Blocked bool `json:"blocked"`
 		Renamed int  `json:"renamed"`
 	}{Blocked: blocked, Renamed: renamed})
+}
+
+func (a *WorkspaceAPI) handleSetSessionName(w http.ResponseWriter, path string, agents *AgentRuntime, agentID, body string) {
+	obj, err := parseJSONObject(body)
+	if err != nil {
+		a.writeDomainError(w, path, err)
+		return
+	}
+	name, ok := objRequiredString(obj, "name")
+	if !ok {
+		httpapi.WriteError(w, http.StatusBadRequest, "name is required and must be a string")
+		return
+	}
+	kept, err := agents.SetSessionName(agentID, name)
+	if err != nil {
+		a.writeDomainError(w, path, err)
+		return
+	}
+	_ = httpapi.WriteJSON(w, http.StatusOK, struct {
+		Name string `json:"name"`
+	}{Name: kept})
 }
 
 func (a *WorkspaceAPI) handleRestoreSessionFile(w http.ResponseWriter, path string, agents *AgentRuntime, agentID, body string) {
@@ -1258,6 +1291,10 @@ func parseStartRequest(body string) (AgentStartRequest, error) {
 	entityID, _ := objString(obj, "entityId")
 	sessionID, _ := objString(obj, "sessionId")
 	instruction, _ := objString(obj, "instruction")
+	sessionName, ok := objNullableString(obj, "sessionName")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("sessionName must be a string")
+	}
 	instructionID, ok := objNullableString(obj, "instructionId")
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("instructionId must be a string")
@@ -1280,6 +1317,7 @@ func parseStartRequest(body string) (AgentStartRequest, error) {
 		Standing:      standing,
 		Adhoc:         adhoc,
 		InstructionID: V(instructionID),
+		SessionName:   V(sessionName),
 	}, nil
 }
 

@@ -18,6 +18,7 @@ const DefaultHeldTurnRetry = 2 * time.Second
 // harness is idle at its prompt.
 type personTurns struct {
 	held     []*heldTurn
+	rename   heldTurn // the /rename that is typed when no turn waits (session_name.go)
 	retrying bool
 
 	// atPrompt is the command whose harness is idle at its prompt, or "": it works, asks, or is not
@@ -111,14 +112,14 @@ func (r *AgentRuntime) personTurn(agent *runtimeAgent, cmd *commands.Command, te
 	}
 }
 
-// typeHeld types the oldest held turn if the harness is idle at its prompt. It types one only: that
-// turn sets the harness to work.
+// typeHeld types the oldest held turn if the harness is idle at its prompt, or without one the
+// session's new name. It types one only: a turn sets the harness to work.
 func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	p := &agent.person
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cmd := r.runningLocked(agent)
-	if r.closed || cmd == nil || len(p.held) == 0 {
+	if r.closed || cmd == nil || (len(p.held) == 0 && !r.renameWaitsLocked(agent)) {
 		return
 	}
 	if cmd.Kind == commands.CommandKindChat { // the agent's next session was started as a chat
@@ -132,7 +133,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		return
 	}
 	if !r.atPromptLocked(agent, cmd.ID) {
-		if p.hooked != cmd.ID && p.warned != cmd.ID && time.Since(p.held[0].since) > r.terminalTurns.timeout {
+		if len(p.held) > 0 && p.hooked != cmd.ID && p.warned != cmd.ID && time.Since(p.held[0].since) > r.terminalTurns.timeout {
 			p.warned = cmd.ID
 			r.logger.Warn("no hook from the harness yet; its turns stay held until one tells that it is idle",
 				"agentId", agent.agentID, "commandId", cmd.ID, "held", len(p.held), "timeout", r.terminalTurns.timeout)
@@ -148,12 +149,30 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		return
 	}
 	defer end()
-	if len(p.held) == 0 {
+	renames := len(p.held) == 0
+	if renames && (!r.renameWaitsLocked(agent) || agent.unheardLocked()) {
 		return
 	}
-	turn := p.held[0]
+	turn := &p.rename
+	name := agent.sessionName
+	if renames {
+		turn.text = codingagents.RenameCommand + name
+	} else {
+		turn = p.held[0]
+		if turn.typedIn != cmd.ID && p.rename.typedIn == cmd.ID {
+			// What is left of a rename is in the input line, and this turn takes its place.
+			turn.typed, turn.typedIn, turn.keys = p.rename.typed, cmd.ID, p.rename.keys
+		}
+		p.rename = heldTurn{}
+	}
 	ready := func() bool {
-		return r.atPromptLocked(agent, cmd.ID) && len(p.held) > 0 && p.held[0] == turn
+		if !r.atPromptLocked(agent, cmd.ID) {
+			return false
+		}
+		if renames {
+			return len(p.held) == 0 && agent.sessionName == name && r.runningLocked(agent) != nil
+		}
+		return len(p.held) > 0 && p.held[0] == turn
 	}
 	if turn.typedIn != cmd.ID {
 		turn.typed = ""
@@ -180,6 +199,12 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 			if !enter() {
 				return false
 			}
+			if renames { // no hook tells of a /rename: the harness stays idle at its prompt
+				p.rename = heldTurn{}
+				agent.carriedName = name
+				r.writeMetadata(agent)
+				return true
+			}
 			p.atPrompt = "" // until a hook says otherwise
 			p.held = p.held[1:]
 			if m != nil {
@@ -190,6 +215,9 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	}
 	r.mu.Unlock()
 	typed, sure, submitted := codingagents.TypePersonTurn(r.registry, cmd.ID, attempt)
+	if renames && submitted {
+		time.Sleep(codingagents.SubmitPause) // the harness takes the command before the next text comes
+	}
 	r.mu.Lock()
 	if !submitted {
 		turn.typed, turn.typedIn = typed, cmd.ID
@@ -199,10 +227,10 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	}
 }
 
-// retryHeldLocked tries the held turns again until none is left or the harness has stopped. Turns
-// left by a stopped harness go to the next one.
+// retryHeldLocked tries the held turns and the session's new name again until none is left or the
+// harness has stopped. Turns left by a stopped harness go to the next one.
 func (r *AgentRuntime) retryHeldLocked(agent *runtimeAgent) {
-	if agent.person.retrying || len(agent.person.held) == 0 {
+	if agent.person.retrying || (len(agent.person.held) == 0 && !r.renameWaitsLocked(agent)) {
 		return
 	}
 	agent.person.retrying = true

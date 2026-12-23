@@ -43,3 +43,11 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
 - A failure is logged and tried again at the next pass; it stops neither the desk nor `/workspace`.
 - Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
   A list that cannot be read, or that lacks this container's own project, deletes nothing.
+
+## Session names
+
+An ad-hoc agent's Claude session shows the work it has (`internal/workspacemode/session_name.go`,
+qits-5063). qits-workspaces works the name out and sends it with
+`POST <base>/agent-worktrees/{agentId}/session-name`, or as `sessionName` on the start. The daemon types
+it as `/rename <name>`, under the rules for a notice to a person: only at an idle, empty prompt, and
+after a notice that waits.

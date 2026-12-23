@@ -40,7 +40,7 @@ type goldenOp struct {
 }
 
 // TestGoldenMasters replays every interaction in golden-masters/index.json
-// (13 workspace states + 7 project states = 20 states) against the dual-mode
+// (14 workspace states + 7 project states = 21 states) against the dual-mode
 // HTTP front and verifies status code and frozen JSON body parity.
 func TestGoldenMasters(t *testing.T) {
 	root := contracts.RepositoryRoot(".")

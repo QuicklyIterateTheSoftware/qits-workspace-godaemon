@@ -193,6 +193,23 @@
           }
         },
         {
+          "operationId": "setAgentSessionName",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/session-name",
+          "body": {
+            "name": "adhoc-indigo-ferret 2/5"
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/setAgentSessionName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "startAgentWorktree",
           "method": "POST",
           "path": "/workspaces/container/{workspaceRowId}/agent-worktrees",
@@ -551,6 +568,23 @@
           }
         },
         {
+          "operationId": "setAgentSessionName",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/session-name",
+          "body": {
+            "name": "adhoc-indigo-ferret 2/5"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-running/setAgentSessionName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "yieldAgent",
           "method": "POST",
           "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield",
@@ -581,6 +615,35 @@
             "strings": [
               "$.path"
             ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an ad-hoc agent running",
+      "slug": "a-workspace-daemon-with-an-ad-hoc-agent-running",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "setAgentSessionName",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/session-name",
+          "body": {
+            "name": "adhoc-indigo-ferret 2/5"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-ad-hoc-agent-running/setAgentSessionName.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
             "numbers": [],
             "listFilteredTo": null
           }

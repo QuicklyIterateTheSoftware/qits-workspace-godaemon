@@ -952,6 +952,7 @@ const (
 	DeliveryDeskName   = "\U0001F69A qits delivery desk"
 	UIBuilderName      = "\U0001F3A8 qits ui-builder"
 	RemoteTitleLimit   = 120
+	sessionNameLimit   = RemoteTitleLimit + 80 // a title and its item's id
 )
 
 // RemoteControlDisablingVariables lists env vars that disable Remote Control feature-flag evaluation.
@@ -1042,9 +1043,14 @@ func entityLessName(surfaceKey, branch string) string {
 
 // SanitisedTitle collapses whitespace/controls and truncates to RemoteTitleLimit runes.
 func SanitisedTitle(title string) string {
+	return cutTo(oneLine(title), RemoteTitleLimit)
+}
+
+// oneLine collapses whitespace and controls to single spaces.
+func oneLine(text string) string {
 	var sb strings.Builder
 	pendingSpace := false
-	for _, r := range title {
+	for _, r := range text {
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			pendingSpace = true
 			continue
@@ -1055,13 +1061,24 @@ func SanitisedTitle(title string) string {
 		pendingSpace = false
 		sb.WriteRune(r)
 	}
-	clean := sb.String()
-	if utf8.RuneCountInString(clean) <= RemoteTitleLimit {
+	return sb.String()
+}
+
+func cutTo(clean string, limit int) string {
+	if utf8.RuneCountInString(clean) <= limit {
 		return clean
 	}
 	runes := []rune(clean)
-	cut := strings.TrimRightFunc(string(runes[:RemoteTitleLimit-1]), unicode.IsSpace)
-	return cut + "\u2026"
+	return strings.TrimRightFunc(string(runes[:limit-1]), unicode.IsSpace) + "\u2026"
+}
+
+// SessionName is what a host's name for a session is typed and launched as, "" when nothing is left of
+// it. It may hold a person's title: it stays one line of at most sessionNameLimit runes, does not begin
+// as an option, and does not end in a backslash, after which Enter does not submit the line.
+func SessionName(name string) string {
+	name = cutTo(oneLine(name), sessionNameLimit)
+	name = strings.TrimLeftFunc(name, func(r rune) bool { return r == '-' || unicode.IsSpace(r) })
+	return strings.TrimRightFunc(name, func(r rune) bool { return r == '\\' || unicode.IsSpace(r) })
 }
 
 func withoutControls(name string) string {

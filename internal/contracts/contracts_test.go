@@ -128,6 +128,7 @@ func registerWorkspaceRoutes(m contracts.Mux) {
 		"POST " + p + "/agent-worktrees/{agentId}/turn",
 		"POST " + p + "/agent-worktrees/{agentId}/entity",
 		"POST " + p + "/agent-worktrees/{agentId}/blocked",
+		"POST " + p + "/agent-worktrees/{agentId}/session-name",
 		"GET " + p + "/agent-worktrees/{agentId}/cleanup-check",
 		"POST " + p + "/agent-worktrees/{agentId}/session-files",
 		"POST " + p + "/agent-worktrees/{agentId}/images",
@@ -340,9 +341,11 @@ func (s *stateTB) Cleanup(fn func()) {
 	s.mu.Unlock()
 }
 
-func (s *stateTB) FailNow()                          { panic(stateFailure("failed")) }
-func (s *stateTB) Fatal(args ...any)                 { panic(stateFailure(fmt.Sprint(args...))) }
-func (s *stateTB) Fatalf(format string, args ...any) { panic(stateFailure(fmt.Sprintf(format, args...))) }
+func (s *stateTB) FailNow()          { panic(stateFailure("failed")) }
+func (s *stateTB) Fatal(args ...any) { panic(stateFailure(fmt.Sprint(args...))) }
+func (s *stateTB) Fatalf(format string, args ...any) {
+	panic(stateFailure(fmt.Sprintf(format, args...)))
+}
 
 func (s *stateTB) close() {
 	s.mu.Lock()

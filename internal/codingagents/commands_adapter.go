@@ -150,7 +150,7 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 	if !c.registry.Input(commandID, TurnEnter()) {
 		return commands.GuardedInputNotRunning
 	}
-	if strings.HasPrefix(text, renameCommand) {
+	if strings.HasPrefix(text, RenameCommand) {
 		time.Sleep(SubmitPause) // the harness takes the command before the next text comes
 	}
 	return commands.GuardedInputWritten

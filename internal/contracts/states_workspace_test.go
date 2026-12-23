@@ -17,19 +17,20 @@ import (
 
 // Workspace provider state names matching qits-workspace-daemon's ProviderStates.java.
 const (
-	wsSignedIn                = "a workspace daemon with a signed-in harness"
-	wsAgentRunning            = "a workspace daemon with an agent running"
-	wsSignedOut               = "a workspace daemon with a harness nobody signed in"
-	wsAgentChatting           = "a workspace daemon with an agent chatting"
-	wsAgentWithTranscript     = "a workspace daemon with an agent that has taken turns"
-	wsAgentTookMessage        = "a workspace daemon with an agent that took a message"
-	wsAgentWithFiles          = "a workspace daemon with an agent whose worktree holds files"
-	wsAgentWithIgnoredDir     = "a workspace daemon with an agent whose worktree has an ignored directory"
-	wsPluginsInstalled        = "a workspace daemon with plugins installed"
-	wsAgentWithLeftoverWork   = "a workspace daemon with an agent whose worktree holds uncommitted work"
-	wsAgentBusy               = "a workspace daemon with an agent busy in the background"
-	wsAgentWithComponent      = "a workspace daemon with an agent whose worktree holds an Angular component"
-	wsSessionFilesGone        = "a workspace daemon with an agent whose session files are gone"
+	wsSignedIn              = "a workspace daemon with a signed-in harness"
+	wsAgentRunning          = "a workspace daemon with an agent running"
+	wsAdhocRunning          = "a workspace daemon with an ad-hoc agent running"
+	wsSignedOut             = "a workspace daemon with a harness nobody signed in"
+	wsAgentChatting         = "a workspace daemon with an agent chatting"
+	wsAgentWithTranscript   = "a workspace daemon with an agent that has taken turns"
+	wsAgentTookMessage      = "a workspace daemon with an agent that took a message"
+	wsAgentWithFiles        = "a workspace daemon with an agent whose worktree holds files"
+	wsAgentWithIgnoredDir   = "a workspace daemon with an agent whose worktree has an ignored directory"
+	wsPluginsInstalled      = "a workspace daemon with plugins installed"
+	wsAgentWithLeftoverWork = "a workspace daemon with an agent whose worktree holds uncommitted work"
+	wsAgentBusy             = "a workspace daemon with an agent busy in the background"
+	wsAgentWithComponent    = "a workspace daemon with an agent whose worktree holds an Angular component"
+	wsSessionFilesGone      = "a workspace daemon with an agent whose session files are gone"
 )
 
 // Workspace state constants matching qits-workspace-daemon's ProviderStates.java.
@@ -69,6 +70,7 @@ var workspaceStateNames = map[string]bool{
 	wsSignedIn:              true,
 	wsSignedOut:             true,
 	wsAgentRunning:          true,
+	wsAdhocRunning:          true,
 	wsAgentChatting:         true,
 	wsAgentWithTranscript:   true,
 	wsAgentTookMessage:      true,
@@ -259,6 +261,14 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 			At:        1,
 		})
 		return wsParamsWithCommand(cmdID)
+	case wsAdhocRunning:
+		started, err := i.runtime.Start(workspacemode.AgentStartRequest{
+			AgentID: wsAgentID, WrapperBranch: "external/adhoc-indigo-ferret", Adhoc: true, Env: map[string]string{},
+		})
+		if err != nil {
+			t.Fatalf("start the ad-hoc agent: %v", err)
+		}
+		return wsParamsWithCommand(started.CommandID)
 	case wsAgentChatting:
 		cmdID := i.startAgent(t, codingagents.AgentLaunchModeChat)
 		// Wait until bash has installed `trap '' TERM` so terminate closes stdin
@@ -622,8 +632,8 @@ func (wsContractDefaults) SurfaceConfigurations() *codingagents.AgentSurfaceConf
 func (wsContractDefaults) AmbientFacts() map[string]string { return nil }
 func (wsContractDefaults) EntityID() string                { return "" }
 func (wsContractDefaults) EntityBlocked() bool             { return false }
-func (wsContractDefaults) EntityTitle() string               { return "" }
-func (wsContractDefaults) EntityStatus() string              { return "" }
+func (wsContractDefaults) EntityTitle() string             { return "" }
+func (wsContractDefaults) EntityStatus() string            { return "" }
 func (wsContractDefaults) WorkLinksEnabled() bool          { return false }
 func (wsContractDefaults) WorkLinkProjects() []string      { return nil }
 func (wsContractDefaults) PlatformDomain() string          { return "" }
@@ -636,12 +646,12 @@ func (wsEmptyMCP) ServerFor(string, codingagents.AgentMcpScope) (codingagents.Sc
 }
 func (wsEmptyMCP) LocalServers() []codingagents.LocalMcp {
 	return []codingagents.LocalMcp{{
-		Key:     "browser",
-		Command: "qits-browser-mcp",
+		Key:          "browser",
+		Command:      "qits-browser-mcp",
 		AllowedTools: []string{"mcp__browser__*"},
 	}}
 }
-func (wsEmptyMCP) PlatformHeaders() map[string]string    { return nil }
+func (wsEmptyMCP) PlatformHeaders() map[string]string { return nil }
 
 // Compile-time guard verifying all state constants match the slug list.
 func _() {
