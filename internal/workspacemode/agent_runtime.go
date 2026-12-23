@@ -1369,12 +1369,13 @@ func NewTerminalTurnGate(typist func(commandID, text string) commands.GuardedInp
 // GuardedInputWritten.
 func (g *TerminalTurnGate) Type(commandID, text string) commands.GuardedInput {
 	g.mu.Lock()
-	if _, ok := g.started[commandID]; ok {
+	h, ok := g.held[commandID]
+	// Turns that are still held go first, also when the harness has started.
+	if _, started := g.started[commandID]; started && !ok {
 		typist := g.typist
 		g.mu.Unlock()
 		return typist(commandID, text)
 	}
-	h, ok := g.held[commandID]
 	if !ok {
 		h = &heldTurns{}
 		g.held[commandID] = h
@@ -1386,19 +1387,21 @@ func (g *TerminalTurnGate) Type(commandID, text string) commands.GuardedInput {
 	return commands.GuardedInputWritten
 }
 
-// Started marks commandID ready and flushes held turns in order off the caller's goroutine.
+// Started marks commandID ready before it returns, and flushes held turns in order off the caller's
+// goroutine.
 func (g *TerminalTurnGate) Started(commandID string) {
 	if commandID == "" {
 		return
 	}
 	g.mu.Lock()
-	_, already := g.started[commandID]
-	closed := g.closed
-	g.mu.Unlock()
-	if already || closed {
+	defer g.mu.Unlock()
+	if _, already := g.started[commandID]; already || g.closed {
 		return
 	}
-	go g.flush(commandID)
+	g.started[commandID] = struct{}{}
+	if g.held[commandID] != nil {
+		go g.flush(commandID)
+	}
 }
 
 // Forget drops held turns and started state for an ended command.
@@ -1456,14 +1459,15 @@ func (g *TerminalTurnGate) timedOut(commandID string, expected *heldTurns) {
 
 func (g *TerminalTurnGate) flush(commandID string) {
 	g.mu.Lock()
-	g.started[commandID] = struct{}{}
 	h := g.held[commandID]
+	if h == nil { // taken, or the command ended meanwhile
+		g.mu.Unlock()
+		return
+	}
+	g.started[commandID] = struct{}{}
 	delete(g.held, commandID)
 	typist := g.typist
 	g.mu.Unlock()
-	if h == nil {
-		return
-	}
 	if h.fallback != nil {
 		h.fallback.Stop()
 	}
