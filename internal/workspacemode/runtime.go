@@ -15,6 +15,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
@@ -32,7 +33,9 @@ type RuntimeOptions struct {
 	AgentCfgDir   string
 	CgroupDir     string
 	Processes     codingagents.ProcessRunner
-	SkipProvision bool
+	// CheckoutBinary is the qits CLI the release checkout is followed with; qits when blank.
+	CheckoutBinary string
+	SkipProvision  bool
 	SkipLoops     bool
 }
 
@@ -62,6 +65,7 @@ type Runtime struct {
 	mu                 sync.RWMutex
 	worktrees          *AgentWorktrees
 	originSync         *OriginSync
+	checkout           *follower.CheckoutFollower
 	agentConfigs       *AgentConfigCheckout
 	commandsRegistry   *commands.CommandRegistry
 	agents             *AgentRuntime
@@ -110,10 +114,18 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 	baseDir := opt.BaseDir
 	if baseDir == "" {
 		baseDir = ProvisionBaseDir
+		if cfg.ReleaseCheckout {
+			// Claude keeps a session under the directory it ran in, and the desk's ran in /workspace.
+			baseDir = wsDir
+		}
 	}
 	agentsDir := opt.AgentsDir
 	if agentsDir == "" {
 		agentsDir = filepath.Join(wsDir, "agents")
+		if cfg.ReleaseCheckout {
+			// Only the agents' records: inside .git, where they are no part of the checkout.
+			agentsDir = filepath.Join(baseDir, ".git", "qits-agents")
+		}
 	}
 	agentCfgDir := opt.AgentCfgDir
 	if agentCfgDir == "" {
@@ -311,6 +323,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 	configs := r.agentConfigs
 	tail := r.transcriptTail
 	originSync := r.originSync
+	checkout := r.checkout
 	cs := r.controlSocket
 	r.mu.RUnlock()
 
@@ -335,6 +348,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if originSync != nil {
 		originSync.Close()
+	}
+	if checkout != nil {
+		checkout.Stop()
 	}
 	if r.apiServer != nil {
 		_ = r.apiServer.Close(ctx)
@@ -366,6 +382,52 @@ func (r *Runtime) startWorkspace() {
 	worktrees.SetLogger(r.logger)
 	worktrees.InstallGuards()
 
+	var sync *OriginSync
+	if r.cfg.ReleaseCheckout {
+		r.followReleases()
+	} else {
+		sync = r.syncOrigin(worktrees)
+	}
+
+	r.mu.Lock()
+	r.worktrees = worktrees
+	r.originSync = sync
+	r.mu.Unlock()
+
+	r.api.WireWorktrees(worktrees, func() []detection.DeclaredFramework {
+		cfg := r.configState.Config()
+		out := make([]detection.DeclaredFramework, 0, len(cfg.Frameworks))
+		for _, f := range cfg.Frameworks {
+			out = append(out, detection.DeclaredFramework{Kind: f.Kind, Root: V(f.Root)})
+		}
+		return out
+	})
+	r.wireCommands(worktrees)
+}
+
+// followReleases keeps the checkout at the wrapper's newest released version. Nothing else moves
+// it, and nothing is pushed from it.
+func (r *Runtime) followReleases() {
+	checkout := follower.NewCheckoutFollower(follower.CheckoutFollowerConfig{
+		Enabled:      true,
+		Binary:       r.opts.CheckoutBinary,
+		CheckoutPath: r.baseDir,
+		GitBase:      r.cfg.GitBaseURL,
+		RunReset:     follower.DefaultFollowerRunReset,
+		TermGrace:    time.Duration(r.cfg.TermGraceMS) * time.Millisecond,
+		Emit:         func(level, message string) { r.sendControl(DaemonLog{Level: S(level), Message: S(message)}) },
+	})
+	r.mu.Lock()
+	r.checkout = checkout
+	r.mu.Unlock()
+	if r.closed.Load() {
+		return
+	}
+	checkout.Start()
+}
+
+// syncOrigin keeps the base clone current and pushes what the agents commit.
+func (r *Runtime) syncOrigin(worktrees *AgentWorktrees) *OriginSync {
 	sync := NewOriginSync(OriginSyncConfig{
 		Worktrees: worktrees,
 		AgentEnvironment: func(agentID string) (map[string]string, bool) {
@@ -398,21 +460,7 @@ func (r *Runtime) startWorkspace() {
 		return ag.StandingAgentID()
 	})
 	sync.Start()
-
-	r.mu.Lock()
-	r.worktrees = worktrees
-	r.originSync = sync
-	r.mu.Unlock()
-
-	r.api.WireWorktrees(worktrees, func() []detection.DeclaredFramework {
-		cfg := r.configState.Config()
-		out := make([]detection.DeclaredFramework, 0, len(cfg.Frameworks))
-		for _, f := range cfg.Frameworks {
-			out = append(out, detection.DeclaredFramework{Kind: f.Kind, Root: V(f.Root)})
-		}
-		return out
-	})
-	r.wireCommands(worktrees)
+	return sync
 }
 
 func (r *Runtime) wireCommands(worktrees *AgentWorktrees) {
@@ -494,6 +542,7 @@ func (r *Runtime) wireAgents(
 
 	agents := NewAgentRuntime(AgentRuntimeConfig{
 		Worktrees:   worktrees,
+		ReadOnly:    r.cfg.ReleaseCheckout,
 		Store:       store,
 		Registry:    cmdReg,
 		Commands:    shared,

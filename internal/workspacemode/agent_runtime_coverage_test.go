@@ -908,7 +908,7 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 	}
 
 	// harnessEnvironment helper.
-	envNil := harnessEnvironment(&runtimeAgent{agentID: "a1", workID: "w1", standing: true, directory: "/d"}, "wrap")
+	envNil := harnessEnvironment(&runtimeAgent{agentID: "a1", workID: "w1", standing: true, directory: "/d"}, "wrap", false)
 	if envNil[AgentIDEnvVar] != "a1" || envNil[WorkIDEnvVar] != "w1" || envNil[WorktreeCheckoutEnvVar] != "/d" || envNil[WorktreeWrapperEnvVar] != "wrap" {
 		t.Fatalf("unexpected standing harnessEnvironment: %v", envNil)
 	}
@@ -916,7 +916,7 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 		agentID:  "a2",
 		standing: true,
 		env:      map[string]string{WorktreeCheckoutEnvVar: "/custom", WorktreeWrapperEnvVar: "cw"},
-	}, "wrap")
+	}, "wrap", false)
 	if envPreset[WorktreeCheckoutEnvVar] != "/custom" || envPreset[WorktreeWrapperEnvVar] != "cw" {
 		t.Fatalf("expected preset env preserved, got %v", envPreset)
 	}

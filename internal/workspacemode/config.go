@@ -30,6 +30,7 @@ const (
 	EnvDomainOverride               = "QITS_WORKSPACE_DAEMON_DOMAIN"
 	EnvAgentConfiguration           = "QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION"
 	EnvAgentConfigurationPath       = "QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION_PATH"
+	EnvCheckout                     = "QITS_WORKSPACE_DAEMON_CHECKOUT"
 	EnvAutoPushEnabled              = "QITS_WORKSPACE_DAEMON_AUTO_PUSH_ENABLED"
 	EnvAutoPushCoalesceMS           = "QITS_WORKSPACE_DAEMON_AUTO_PUSH_COALESCE_MS"
 	EnvAutoPushPollMS               = "QITS_WORKSPACE_DAEMON_AUTO_PUSH_POLL_MS"
@@ -55,6 +56,10 @@ const (
 	EnvPlatformMCPURL               = "QITS_PLATFORM_MCP_URL"
 	EnvDomain                       = "QITS_DOMAIN"
 )
+
+// CheckoutRelease is the EnvCheckout of a project's own workspace: its desk, its named agents and
+// its refinement sessions read one checkout that follows the releases, and write nothing.
+const CheckoutRelease = "release"
 
 // Default configuration values matching Java's application.properties and @ConfigProperty defaults.
 const (
@@ -125,6 +130,10 @@ type Config struct {
 	APIBindAddress string
 	APIBasePath    string
 	APIToken       string
+
+	// ReleaseCheckout: the checkout is read-only, at the wrapper's newest released version, and
+	// its agents all work in it (CheckoutRelease, qits-4851).
+	ReleaseCheckout bool
 
 	AutoPushEnabled          bool
 	AutoPushCoalesceMS       int64
@@ -247,6 +256,7 @@ func LoadConfig(getenv func(string) string) Config {
 		APIBindAddress:               getStringDefault(EnvAPIBindAddress, DefaultAPIBindAddress),
 		APIBasePath:                  get(EnvAPIBasePath),
 		APIToken:                     get(EnvAPIToken),
+		ReleaseCheckout:              get(EnvCheckout) == CheckoutRelease,
 		AutoPushEnabled:              getBoolDefault(EnvAutoPushEnabled, DefaultAutoPushEnabled),
 		AutoPushCoalesceMS:           getInt64Default(EnvAutoPushCoalesceMS, DefaultAutoPushCoalesceMS),
 		AutoPushPollMS:               getInt64Default(EnvAutoPushPollMS, DefaultAutoPushPollMS),

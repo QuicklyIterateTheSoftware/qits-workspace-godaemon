@@ -38,29 +38,6 @@ type Submodule struct {
 	Path string
 }
 
-// scrubDaemonEnv strips delivery and loopback API tokens from base while preserving QITS_TOKEN
-// and QITS_TOKEN_SUBJECT so git's credential helper and `qits checkout-daemon` can authenticate
-// as the container (mirrors Java DaemonSecrets.scrubDaemon).
-func scrubDaemonEnv(base []string) []string {
-	drop := map[string]struct{}{
-		secrets.DeliveryToken:          {},
-		secrets.DeliveryTokenSubject:   {},
-		secrets.ProjectsDaemonAPIToken: {},
-		secrets.WorkspaceDaemonAPIToken: {},
-	}
-	out := make([]string, 0, len(base))
-	for _, entry := range base {
-		key, _, ok := strings.Cut(entry, "=")
-		if ok {
-			if _, blocked := drop[key]; blocked {
-				continue
-			}
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
 // Provision clones and submodule-materializes /workspace from env, emitting streamed output and
 // exactly one terminal Provisioned or ProvisionFailed frame. Returns true when Provisioned was
 // emitted. Never panics.
@@ -385,7 +362,7 @@ func headOf(workspaceDir string) string {
 
 func runStreaming(argv []string, envOverrides map[string]string, workingDir string, emit func(Message)) int {
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = secrets.ChildEnv(scrubDaemonEnv(os.Environ()), envOverrides, false)
+	cmd.Env = secrets.ChildEnv(secrets.ScrubDaemon(os.Environ()), envOverrides, false)
 	if workingDir != "" {
 		if info, err := os.Stat(workingDir); err == nil && info.IsDir() {
 			cmd.Dir = workingDir
@@ -462,7 +439,7 @@ func capture(argv []string, workingDir string) captureResult {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = scrubDaemonEnv(os.Environ())
+	cmd.Env = secrets.ScrubDaemon(os.Environ())
 	if workingDir != "" {
 		if info, err := os.Stat(workingDir); err == nil && info.IsDir() {
 			cmd.Dir = workingDir

@@ -451,7 +451,7 @@ func captureGit(dir string, argv ...string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = scrubDaemonEnv(os.Environ())
+	cmd.Env = secrets.ScrubDaemon(os.Environ())
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = io.Discard

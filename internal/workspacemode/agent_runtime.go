@@ -31,6 +31,8 @@ const (
 	WorkIDEnvVar             = "QITS_WORK_ID"
 	WorktreeCheckoutEnvVar = "QITS_WORKTREE_CHECKOUT"
 	WorktreeWrapperEnvVar  = "QITS_WORKTREE_WRAPPER"
+	// WorktreeCommandsEnvVar switches the `qits worktree` commands off when "false".
+	WorktreeCommandsEnvVar = "QITS_WORKTREE_COMMANDS"
 	runCommandBufSize      = 4096
 )
 
@@ -214,6 +216,7 @@ type agentMetadata struct {
 // 1:1 port of Java's AgentRuntime.
 type AgentRuntime struct {
 	worktrees     *AgentWorktrees
+	readOnly      bool
 	store         *commands.CommandStore
 	registry      *commands.CommandRegistry
 	commands      codingagents.AgentCommands
@@ -240,6 +243,8 @@ type AgentRuntime struct {
 // AgentRuntimeConfig configures AgentRuntime.
 type AgentRuntimeConfig struct {
 	Worktrees    *AgentWorktrees
+	// ReadOnly: every agent reads the one checkout, and none gets a worktree (qits-4851).
+	ReadOnly     bool
 	Store        *commands.CommandStore
 	Registry     *commands.CommandRegistry
 	Commands     codingagents.AgentCommands
@@ -274,6 +279,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	}
 	return &AgentRuntime{
 		worktrees:     cfg.Worktrees,
+		readOnly:      cfg.ReadOnly,
 		store:         cfg.Store,
 		registry:      cfg.Registry,
 		commands:      cfg.Commands,
@@ -312,6 +318,10 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	defer r.mu.Unlock()
 	if req.Standing && req.Adhoc {
 		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "An agent is standing or adhoc, not both")
+	}
+	if r.readOnly && !req.Standing {
+		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest,
+			"This workspace's checkout is read-only: only an agent without a worktree (standing) starts here")
 	}
 	if !req.Standing && !req.Adhoc && isJavaBlank(req.WorkID) {
 		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "workId is required")
@@ -1076,7 +1086,7 @@ func (r *AgentRuntime) seatFor(agent *runtimeAgent, entity *codingagents.EntityF
 		environment: func() map[string]string {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return harnessEnvironment(agent, r.worktrees.WrapperName())
+			return harnessEnvironment(agent, r.worktrees.WrapperName(), r.readOnly)
 		},
 		ownedSession: func() string {
 			r.mu.Lock()
@@ -1110,7 +1120,7 @@ func (r *AgentRuntime) seatFor(agent *runtimeAgent, entity *codingagents.EntityF
 	}
 }
 
-func harnessEnvironment(agent *runtimeAgent, wrapperName string) map[string]string {
+func harnessEnvironment(agent *runtimeAgent, wrapperName string, readOnly bool) map[string]string {
 	env := maps.Clone(agent.env)
 	if env == nil {
 		env = make(map[string]string)
@@ -1119,7 +1129,10 @@ func harnessEnvironment(agent *runtimeAgent, wrapperName string) map[string]stri
 	if !isJavaBlank(agent.workID) {
 		env[WorkIDEnvVar] = agent.workID
 	}
-	if agent.standing {
+	if readOnly {
+		// `qits worktree` makes worktrees to write in: there is none for these agents.
+		env[WorktreeCommandsEnvVar] = "false"
+	} else if agent.standing {
 		if _, ok := env[WorktreeCheckoutEnvVar]; !ok {
 			env[WorktreeCheckoutEnvVar] = agent.directory
 		}

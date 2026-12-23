@@ -1,6 +1,7 @@
 package projectmode
 
 import (
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -311,7 +312,7 @@ func TestScrubDaemonEnv(t *testing.T) {
 		"QITS_PROJECTS_DAEMON_API_TOKEN=drop-api",
 		"QITS_WORKSPACE_DAEMON_API_TOKEN=drop-ws-api",
 	}
-	got := scrubDaemonEnv(in)
+	got := secrets.ScrubDaemon(in)
 	joined := strings.Join(got, "\n")
 	for _, keep := range []string{"PATH=/usr/bin", "QITS_TOKEN=keep-me", "QITS_TOKEN_SUBJECT=keep-sub"} {
 		if !strings.Contains(joined, keep) {

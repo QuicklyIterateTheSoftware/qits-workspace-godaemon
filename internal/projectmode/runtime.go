@@ -17,6 +17,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
@@ -102,7 +103,7 @@ type Runtime struct {
 	provisionStarted atomic.Bool
 	started          bool
 	closed           bool
-	checkoutFollower *CheckoutFollower
+	checkoutFollower *follower.CheckoutFollower
 	frontDesk        *FrontDeskKeeper
 	frontDeskInbox   *FrontDeskInbox
 	sessionKeeper    *SessionKeeper
@@ -479,26 +480,26 @@ func (r *Runtime) followCheckout() {
 	if !r.provisioned.Load() {
 		return
 	}
-	follower := NewCheckoutFollower(CheckoutFollowerConfig{
+	checkout := follower.NewCheckoutFollower(follower.CheckoutFollowerConfig{
 		Enabled:        r.cfg.CheckoutFollow,
-		Binary:         DefaultCheckoutBinary,
+		Binary:         follower.DefaultCheckoutBinary,
 		CheckoutPath:   r.workspaceDir,
 		GitBase:        r.cfg.GitBase,
-		BackoffInitial: DefaultFollowerBackoffInitial,
-		BackoffMax:     DefaultFollowerBackoffMax,
-		RunReset:       DefaultFollowerRunReset,
-		MaxRuns:        DefaultFollowerMaxRuns,
+		BackoffInitial: follower.DefaultFollowerBackoffInitial,
+		BackoffMax:     follower.DefaultFollowerBackoffMax,
+		RunReset:       follower.DefaultFollowerRunReset,
+		MaxRuns:        follower.DefaultFollowerMaxRuns,
 		TermGrace:      r.cfg.TermGrace,
-		Emit:           r.controlSocket.Send,
+		Emit:           func(level, message string) { r.controlSocket.Send(DaemonLog{Level: level, Message: message}) },
 	})
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return
 	}
-	r.checkoutFollower = follower
+	r.checkoutFollower = checkout
 	r.mu.Unlock()
-	follower.Start()
+	checkout.Start()
 }
 
 func (r *Runtime) keepFrontDesk() {

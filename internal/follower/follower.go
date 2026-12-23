@@ -1,4 +1,6 @@
-package projectmode
+// Package follower keeps a read-only checkout at the project's newest released
+// version: it supervises `qits checkout-daemon`, which moves it.
+package follower
 
 import (
 	"bufio"
@@ -7,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -46,8 +49,8 @@ type CheckoutFollowerConfig struct {
 	TermGrace      time.Duration
 	// InheritedEnv overrides os.Environ() when non-nil (useful for tests).
 	InheritedEnv []string
-	// Emit receives DaemonLog messages for stdout, stderr, and supervision events.
-	Emit func(Message)
+	// Emit receives the log lines of stdout, stderr, and supervision events.
+	Emit func(level, message string)
 }
 
 // CheckoutFollower supervises `qits checkout-daemon --path /workspace`.
@@ -62,7 +65,7 @@ type CheckoutFollower struct {
 	maxRuns        int
 	termGrace      time.Duration
 	inheritedEnv   []string
-	emit           func(Message)
+	emit           func(level, message string)
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -107,7 +110,7 @@ func NewCheckoutFollower(cfg CheckoutFollowerConfig) *CheckoutFollower {
 	}
 	emit := cfg.Emit
 	if emit == nil {
-		emit = func(Message) {}
+		emit = func(string, string) {}
 	}
 	var inherited []string
 	if cfg.InheritedEnv != nil {
@@ -146,12 +149,9 @@ func (f *CheckoutFollower) Start() {
 		close(done)
 		f.done = done
 		f.mu.Unlock()
-		f.safeEmit(DaemonLog{
-			Level: "INFO",
-			Message: "checkout following is switched off (qits.projects-daemon.checkout-follow=false) —" +
-				" /workspace stays at whatever the boot clone left and will not follow what the" +
-				" repositories release.",
-		})
+		f.safeEmit("INFO", "checkout following is switched off (checkout-follow=false) —"+
+			" /workspace stays at whatever the boot clone left and will not follow what the"+
+			" repositories release.")
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -177,12 +177,9 @@ func (f *CheckoutFollower) Start() {
 // Run runs the supervision loop synchronously until permanent exit or ctx cancellation.
 func (f *CheckoutFollower) Run(ctx context.Context) {
 	if !f.enabled {
-		f.safeEmit(DaemonLog{
-			Level: "INFO",
-			Message: "checkout following is switched off (qits.projects-daemon.checkout-follow=false) —" +
-				" /workspace stays at whatever the boot clone left and will not follow what the" +
-				" repositories release.",
-		})
+		f.safeEmit("INFO", "checkout following is switched off (checkout-follow=false) —"+
+			" /workspace stays at whatever the boot clone left and will not follow what the"+
+			" repositories release.")
 		return
 	}
 	f.supervise(ctx)
@@ -262,7 +259,7 @@ func (f *CheckoutFollower) childEnv() []string {
 	if base == nil {
 		base = os.Environ()
 	}
-	scrubbed := scrubDaemonEnv(base)
+	scrubbed := secrets.ScrubDaemon(base)
 	inherited := make(map[string]string, len(scrubbed))
 	for _, entry := range scrubbed {
 		if k, v, ok := strings.Cut(entry, "="); ok {
@@ -289,20 +286,14 @@ func (f *CheckoutFollower) supervise(ctx context.Context) {
 
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
-			f.safeEmit(DaemonLog{
-				Level: "ERROR",
-				Message: "checkout-daemon could not be started (" + f.binary + ": " + err.Error() +
-					") — /workspace will not follow what the repositories release. Not retried.",
-			})
+			f.safeEmit("ERROR", "checkout-daemon could not be started ("+f.binary+": "+err.Error()+
+				") — /workspace will not follow what the repositories release. Not retried.")
 			return
 		}
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
-			f.safeEmit(DaemonLog{
-				Level: "ERROR",
-				Message: "checkout-daemon could not be started (" + f.binary + ": " + err.Error() +
-					") — /workspace will not follow what the repositories release. Not retried.",
-			})
+			f.safeEmit("ERROR", "checkout-daemon could not be started ("+f.binary+": "+err.Error()+
+				") — /workspace will not follow what the repositories release. Not retried.")
 			return
 		}
 
@@ -313,13 +304,10 @@ func (f *CheckoutFollower) supervise(ctx context.Context) {
 		}
 		if err := cmd.Start(); err != nil {
 			f.mu.Unlock()
-			f.safeEmit(DaemonLog{
-				Level: "ERROR",
-				Message: "checkout-daemon could not be started (" + f.binary + ": " + err.Error() +
-					") — /workspace will not follow what the repositories release. Not" +
-					" retried: a binary that is not in this image will not appear, and a retry" +
-					" loop would only repeat the fact.",
-			})
+			f.safeEmit("ERROR", "checkout-daemon could not be started ("+f.binary+": "+err.Error()+
+				") — /workspace will not follow what the repositories release. Not"+
+				" retried: a binary that is not in this image will not appear, and a retry"+
+				" loop would only repeat the fact.")
 			return
 		}
 		f.cmd = cmd
@@ -395,11 +383,8 @@ func (f *CheckoutFollower) supervise(ctx context.Context) {
 			if strings.TrimSpace(reason) == "" {
 				reason = "(no output)"
 			}
-			f.safeEmit(DaemonLog{
-				Level: "ERROR",
-				Message: "checkout-daemon exited 2 — its environment is wrong and a retry cannot fix it, so" +
-					" supervision stops. Last output: " + reason,
-			})
+			f.safeEmit("ERROR", "checkout-daemon exited 2 — its environment is wrong and a retry cannot fix it, so"+
+				" supervision stops. Last output: "+reason)
 			return
 		}
 
@@ -409,12 +394,9 @@ func (f *CheckoutFollower) supervise(ctx context.Context) {
 		}
 		consecutiveFailures++
 		if consecutiveFailures >= f.maxRuns {
-			f.safeEmit(DaemonLog{
-				Level: "ERROR",
-				Message: "checkout-daemon exited " + itoa(exitCode) + " on " + itoa(consecutiveFailures) +
-					" consecutive runs, none of which stayed up for " + itoa(int(f.runReset.Milliseconds())) +
-					"ms — giving up. /workspace no longer follows what the repositories release.",
-			})
+			f.safeEmit("ERROR", "checkout-daemon exited "+strconv.Itoa(exitCode)+" on "+strconv.Itoa(consecutiveFailures)+
+				" consecutive runs, none of which stayed up for "+strconv.Itoa(int(f.runReset.Milliseconds()))+
+				"ms — giving up. /workspace no longer follows what the repositories release.")
 			return
 		}
 
@@ -441,7 +423,7 @@ func (f *CheckoutFollower) pumpLines(r io.Reader, record func(string)) {
 			if record != nil {
 				record(line)
 			}
-			f.safeEmit(DaemonLog{Level: "INFO", Message: checkoutLinePrefix + line})
+			f.safeEmit("INFO", checkoutLinePrefix+line)
 		}
 		if err != nil {
 			return
@@ -449,8 +431,8 @@ func (f *CheckoutFollower) pumpLines(r io.Reader, record func(string)) {
 	}
 }
 
-func (f *CheckoutFollower) safeEmit(msg Message) {
+func (f *CheckoutFollower) safeEmit(level, message string) {
 	f.emitMu.Lock()
 	defer f.emitMu.Unlock()
-	f.emit(msg)
+	f.emit(level, message)
 }

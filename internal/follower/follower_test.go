@@ -1,4 +1,4 @@
-package projectmode
+package follower
 
 import (
 	"context"
@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 )
+
+// line is one emitted log line.
+type line struct{ Level, Message string }
 
 func writeFakeScript(t *testing.T, body string) string {
 	t.Helper()
@@ -62,18 +65,18 @@ func TestCheckoutFollowerHelpers(t *testing.T) {
 }
 
 func TestCheckoutFollowerDisabled(t *testing.T) {
-	var msgs []Message
+	var msgs []line
 	f := NewCheckoutFollower(CheckoutFollowerConfig{
 		Enabled: false,
 		Binary:  "/does/not/exist",
-		Emit:    func(m Message) { msgs = append(msgs, m) },
+		Emit:    func(level, message string) { m := line{level, message}; msgs = append(msgs, m) },
 	})
 	f.Start()
 	<-f.Done()
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 INFO message, got %#v", msgs)
 	}
-	log, ok := msgs[0].(DaemonLog)
+	log, ok := msgs[0], true
 	if !ok || log.Level != "INFO" || !strings.Contains(log.Message, "checkout-follow=false") {
 		t.Fatalf("unexpected log: %#v", msgs[0])
 	}
@@ -90,7 +93,7 @@ exit 2
 `)
 
 	var mu sync.Mutex
-	var msgs []Message
+	var msgs []line
 	f := NewCheckoutFollower(CheckoutFollowerConfig{
 		Enabled:        true,
 		Binary:         script,
@@ -106,7 +109,8 @@ exit 2
 			"QITS_DELIVERY_TOKEN=drop-del",
 			"QITS_PROJECTS_DAEMON_API_TOKEN=drop-api",
 		},
-		Emit: func(m Message) {
+		Emit: func(level, message string) {
+			m := line{level, message}
 			mu.Lock()
 			msgs = append(msgs, m)
 			mu.Unlock()
@@ -139,9 +143,9 @@ exit 2
 		}
 	}
 
-	var errLogs []DaemonLog
+	var errLogs []line
 	for _, m := range msgs {
-		if l, ok := m.(DaemonLog); ok && l.Level == "ERROR" {
+		if l, ok := m, true; ok && l.Level == "ERROR" {
 			errLogs = append(errLogs, l)
 		}
 	}
@@ -151,17 +155,17 @@ exit 2
 }
 
 func TestCheckoutFollowerSpawnErrorStopsPermanently(t *testing.T) {
-	var msgs []Message
+	var msgs []line
 	f := NewCheckoutFollower(CheckoutFollowerConfig{
 		Enabled: true,
 		Binary:  filepath.Join(t.TempDir(), "nonexistent-binary"),
-		Emit:    func(m Message) { msgs = append(msgs, m) },
+		Emit:    func(level, message string) { m := line{level, message}; msgs = append(msgs, m) },
 	})
 	f.Run(context.Background())
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 ERROR log, got %#v", msgs)
 	}
-	if log, ok := msgs[0].(DaemonLog); !ok || log.Level != "ERROR" {
+	if log, ok := msgs[0], true; !ok || log.Level != "ERROR" {
 		t.Fatalf("expected ERROR log, got %#v", msgs[0])
 	}
 }
@@ -174,7 +178,7 @@ exit 1
 `)
 
 	var mu sync.Mutex
-	var msgs []Message
+	var msgs []line
 	start := time.Now()
 	f := NewCheckoutFollower(CheckoutFollowerConfig{
 		Enabled:        true,
@@ -185,7 +189,8 @@ exit 1
 		RunReset:       10 * time.Second,
 		MaxRuns:        5,
 		TermGrace:      100 * time.Millisecond,
-		Emit: func(m Message) {
+		Emit: func(level, message string) {
+			m := line{level, message}
 			mu.Lock()
 			msgs = append(msgs, m)
 			mu.Unlock()
@@ -207,7 +212,7 @@ exit 1
 		t.Fatalf("expected doubling backoff delay >= 180ms, got %v", elapsed)
 	}
 
-	last, ok := msgs[len(msgs)-1].(DaemonLog)
+	last, ok := msgs[len(msgs)-1], true
 	if !ok || last.Level != "ERROR" || !strings.Contains(last.Message, "5 consecutive runs") {
 		t.Fatalf("expected give-up ERROR log, got %#v", msgs[len(msgs)-1])
 	}
@@ -229,8 +234,9 @@ sleep 30
 		RunReset:       100 * time.Millisecond,
 		MaxRuns:        5,
 		TermGrace:      300 * time.Millisecond,
-		Emit: func(m Message) {
-			if l, ok := m.(DaemonLog); ok && strings.Contains(l.Message, "alive") {
+		Emit: func(level, message string) {
+			m := line{level, message}
+			if l, ok := m, true; ok && strings.Contains(l.Message, "alive") {
 				select {
 				case started <- struct{}{}:
 				default:
@@ -320,8 +326,9 @@ sleep 30
 		BackoffInitial: 5 * time.Millisecond,
 		BackoffMax:     10 * time.Millisecond,
 		TermGrace:      40 * time.Millisecond,
-		Emit: func(m Message) {
-			if l, ok := m.(DaemonLog); ok && strings.Contains(l.Message, "stubborn") {
+		Emit: func(level, message string) {
+			m := line{level, message}
+			if l, ok := m, true; ok && strings.Contains(l.Message, "stubborn") {
 				select {
 				case started <- struct{}{}:
 				default:
@@ -334,8 +341,8 @@ sleep 30
 	<-started
 	stubborn.Stop() // escalates SIGTERM -> SIGKILL
 	// Disabled Run emits INFO and returns immediately.
-	var msgs []Message
-	dis := NewCheckoutFollower(CheckoutFollowerConfig{Enabled: false, Emit: func(m Message) { msgs = append(msgs, m) }})
+	var msgs []line
+	dis := NewCheckoutFollower(CheckoutFollowerConfig{Enabled: false, Emit: func(level, message string) { m := line{level, message}; msgs = append(msgs, m) }})
 	dis.Run(context.Background())
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 disabled log, got %d", len(msgs))
@@ -352,9 +359,9 @@ sleep 30
 	NewCheckoutFollower(CheckoutFollowerConfig{
 		Enabled: true,
 		Binary:  quiet2,
-		Emit:    func(m Message) { msgs = append(msgs, m) },
+		Emit:    func(level, message string) { m := line{level, message}; msgs = append(msgs, m) },
 	}).Run(context.Background())
-	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].(DaemonLog).Message, "(no output)") {
+	if len(msgs) == 0 || !strings.Contains(msgs[len(msgs)-1].Message, "(no output)") {
 		t.Fatalf("expected (no output) on quiet exit 2, got %#v", msgs)
 	}
 }
