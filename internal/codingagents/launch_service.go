@@ -80,8 +80,9 @@ type interactiveName struct {
 type PinnedSession struct {
 	CommandID string
 	Ref       *commands.AgentSessionRef
-	// TrackActivity is AgentLaunchRequest's.
-	TrackActivity bool
+	// TrackActivity and PersonLed are AgentLaunchRequest's, and PersonName is its name for the person.
+	TrackActivity, PersonLed bool
+	PersonName               string
 }
 
 // RenderedLaunch pairs the rendered LaunchSpec with its AgentLaunchRecord and secret redactions.
@@ -470,7 +471,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	if err != nil {
 		return commands.Command{}, err
 	}
-	pinned.TrackActivity = req.TrackActivity
+	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
 	cfg := s.configurationFor(surface)
 	// All that is said first is one launch prompt: text typed while the harness starts can be cut.
 	prompt := strings.Join(s.openingTurns(cfg, req), "\n\n")
@@ -744,6 +745,8 @@ func (s *AgentLaunchService) render(
 ) (RenderedLaunch, error) {
 	cfg := s.configurationFor(surface)
 	cfg.ActivityTracking = cfg.ActivityTracking || pinned.TrackActivity
+	// The person can go on with their agent from claude.ai and the phone, whatever its surface says.
+	cfg.RemoteControl = cfg.RemoteControl || pinned.PersonLed
 	agent, err := NewCodingAgent(agentType)
 	if err != nil {
 		return RenderedLaunch{}, err
@@ -801,7 +804,7 @@ func (s *AgentLaunchService) render(
 		return RenderedLaunch{}, err
 	}
 	spec = Overlaid(spec, environment)
-	rec := s.buildLaunchRecord(cfg, agentType, agent, attached, entityKey)
+	rec := s.buildLaunchRecord(cfg, agentType, agent, attached, pinned, entityKey)
 	redactions := collectRedactions(attached.Servers, ext)
 	return RenderedLaunch{Spec: spec, Record: rec, Redactions: redactions}, nil
 }
@@ -855,7 +858,7 @@ func (s *AgentLaunchService) configureAgent(
 		agent.Autocompact(ProjectWorkAutocompact)
 	}
 	if interactive && cfg.RemoteControl {
-		agent.RemoteControl(s.sessionName(entityKey, cfg.Surface))
+		agent.RemoteControl(s.remoteName(pinned, entityKey, cfg.Surface))
 	}
 }
 
@@ -864,6 +867,7 @@ func (s *AgentLaunchService) buildLaunchRecord(
 	agentType AgentType,
 	rendered CodingAgent,
 	attached AttachedServers,
+	pinned PinnedSession,
 	entityKey string,
 ) AgentLaunchRecord {
 	servers := make([]AttachedServer, 0, len(attached.Servers))
@@ -880,7 +884,7 @@ func (s *AgentLaunchService) buildLaunchRecord(
 	}
 	rcName := ""
 	if cfg.RemoteControl && agentType == AgentTypeClaude {
-		rcName = s.sessionName(entityKey, cfg.Surface)
+		rcName = s.remoteName(pinned, entityKey, cfg.Surface)
 	}
 	effort := ""
 	if agentType == AgentTypeClaude {
@@ -942,6 +946,14 @@ func (s *AgentLaunchService) trackRenameable(commandID string, surface AgentSurf
 	if current != named {
 		s.commands.ChatRename(commandID, current)
 	}
+}
+
+// remoteName is the session's name on claude.ai: the person's own name for it, if it has one.
+func (s *AgentLaunchService) remoteName(pinned PinnedSession, entityKey, surfaceKey string) string {
+	if name := strings.TrimSpace(withoutControls(pinned.PersonName)); name != "" {
+		return name
+	}
+	return s.sessionName(entityKey, surfaceKey)
 }
 
 func (s *AgentLaunchService) sessionName(entityKey, surfaceKey string) string {

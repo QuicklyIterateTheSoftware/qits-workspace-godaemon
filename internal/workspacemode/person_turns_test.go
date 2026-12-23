@@ -324,6 +324,25 @@ func TestAnUnsentDraftHoldsATurn(t *testing.T) {
 	s.submitted("half done", "one")
 }
 
+// qprgs-rr-142 (qits-4979): text that the person typed and erased again at the idle prompt held
+// every later notice.
+func TestErasedTextHoldsNoTurn(t *testing.T) {
+	s := newPersonSession(t)
+	s.starts()
+	s.works()
+	s.idles()
+	s.types("hm")
+	s.turn("one", true)
+	s.types("\x7f\x7f")
+	s.submitted("one")
+	s.works()
+	s.idles()
+	s.types("\x1b[A") // an older prompt may be in the line now
+	s.turn("two", true)
+	s.types("\x7f")
+	s.submitted("one")
+}
+
 func TestHeldTurnsGoToTheNextSession(t *testing.T) {
 	s := newPersonSession(t)
 	s.starts()
@@ -368,6 +387,10 @@ func TestAnAdhocAgentAlwaysHasActivityHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(fake.lastScript, "UserPromptSubmit") {
+		t.Fatal(fake.lastScript)
+	}
+	// The person goes on with it elsewhere, under its own name (qits-4980).
+	if !strings.Contains(fake.lastScript, "--remote-control 'one'") {
 		t.Fatal(fake.lastScript)
 	}
 }

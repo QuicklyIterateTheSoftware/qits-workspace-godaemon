@@ -1000,6 +1000,15 @@ func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directo
 	return err == nil && info.Mode().IsRegular()
 }
 
+// personName is an ad-hoc agent's name, which its branch external/<name> carries; "" when it has a
+// work item, whose title says more.
+func personName(agent *runtimeAgent) string {
+	if !agent.adhoc || agent.entityID != "" {
+		return ""
+	}
+	return strings.TrimPrefix(agent.wrapperBranch, "external/")
+}
+
 // launchLocked starts the agent's harness. said is the message with an id that opening is, or nil. It
 // releases r.mu meanwhile.
 func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
@@ -1035,6 +1044,7 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 		// Its hooks tell when a platform turn may be typed.
 		TrackActivity: agent.adhoc,
 		PersonLed:     agent.adhoc,
+		PersonName:    personName(agent),
 	}
 	agent.person.atPrompt = ""
 	agent.person.opening = !isJavaBlank(opening)

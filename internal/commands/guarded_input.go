@@ -78,15 +78,23 @@ func StripTerminalReports(text string) string {
 	return TerminalReportPattern.ReplaceAllString(text, "")
 }
 
-// DraftTracker tracks whether a browser terminal user has typed unsent text in
-// a terminal's input line. Port of Java's CommandSession.personInput draft rule.
+// DraftTracker tracks whether the person at a terminal has left unsent text in its input line. It
+// started as Java's CommandSession.personInput draft rule.
+//
+// Text that was typed and erased again is no draft (qits-4979). The tracker counts what is typed
+// and what Backspace, Ctrl-U and Ctrl-C take away, and may count too much but never too little. A
+// key whose effect on the line is not known, such as an arrow that recalls an older prompt, leaves a
+// draft until Enter.
 //
 // DraftTracker is safe for concurrent use.
 type DraftTracker struct {
-	mu             sync.Mutex
-	draft          bool
-	lastPersonChar byte
-	keys           uint64
+	mu      sync.Mutex
+	typed   int  // characters in the line
+	unknown bool // the line may hold more than typed says
+	pasting bool
+	before  byte   // the person's last byte, for an Enter that only breaks the line
+	keys    uint64 // inputs
+	other   uint64 // keys that do more than edit the line
 }
 
 // ObservePersonInput updates draft state from a chunk of bytes sent by the
@@ -97,39 +105,79 @@ func (t *DraftTracker) ObservePersonInput(data []byte) {
 	t.observeLocked(data)
 }
 
+const (
+	pasteStart = "\x1b[200~"
+	pasteEnd   = "\x1b[201~"
+)
+
+// controlKeys are Backspace, Ctrl-C and Ctrl-U as the kitty protocol and xterm's modifyOtherKeys send
+// them. Shift-Tab changes the harness's mode, and Page Up and Page Down scroll: none touches the line.
+var controlKeys = strings.NewReplacer(
+	"\x1b[99;5u", "\x03", "\x1b[117;5u", "\x15", "\x1b[127u", "\x7f",
+	"\x1b[27;5;99~", "\x03", "\x1b[27;5;117~", "\x15",
+	"\x1b[Z", "", "\x1b[5~", "", "\x1b[6~", "")
+
 // observeLocked updates draft state assuming caller holds any external lock
 // alongside t.mu (or calls via ObservePersonInput).
 func (t *DraftTracker) observeLocked(data []byte) {
-	text := StripTerminalReports(string(data))
-	if text == "" {
-		return
+	text := string(data)
+	if StripTerminalReports(text) != "" {
+		t.keys++
 	}
-	t.keys++
-	last := strings.LastIndexByte(text, '\r')
-	if nl := strings.LastIndexByte(text, '\n'); nl > last {
-		last = nl
-	}
-	if last < len(text)-1 {
-		t.draft = true
-	} else {
-		// xterm.js sends one frame per keystroke, so the backslash or ESC
-		// before a continuation Enter is usually the previous frame's last byte.
-		var before byte
-		if last > 0 {
-			before = text[last-1]
-		} else {
-			before = t.lastPersonChar
+	for text != "" {
+		if t.pasting { // no byte of a pasted text is a key
+			pasted, rest, ended := strings.Cut(text, pasteEnd)
+			if pasted != "" {
+				t.unknown = true
+				t.before = pasted[len(pasted)-1]
+			}
+			t.pasting, text = !ended, rest
+			continue
 		}
-		t.draft = before == '\x1b' || before == '\\'
+		keyed, rest, pastes := strings.Cut(text, pasteStart)
+		t.keyedLocked(controlKeys.Replace(StripTerminalReports(keyed)))
+		t.pasting, text = pastes, rest
 	}
-	t.lastPersonChar = text[len(text)-1]
+}
+
+func (t *DraftTracker) keyedLocked(text string) {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\r' || c == '\n':
+			t.other++
+			// xterm.js sends one frame per keystroke, so the backslash or ESC before a
+			// continuation Enter is usually the previous frame's last byte.
+			t.unknown = t.before == 0x1b || t.before == '\\'
+			t.typed = 0
+		case c == 0x7f || c == 0x08:
+			t.typed = max(0, t.typed-1)
+		case c == 0x03 || c == 0x15:
+			t.typed = 0
+		case c < 0x20: // Tab completes, ESC begins every special key
+			t.other++
+			t.unknown = true
+			if c == 0x1b && i+1 < len(text) && text[i+1] != '\r' && text[i+1] != '\n' {
+				t.before = text[len(text)-1]
+				if end := strings.IndexAny(text[i:], "\r\n"); end >= 0 {
+					i += end - 1
+					t.before = text[i]
+					continue
+				}
+				return
+			}
+		case c&0xc0 != 0x80: // not the rest of a character
+			t.typed++
+		}
+		t.before = c
+	}
 }
 
 // HasDraft reports whether the person left something typed but unsubmitted.
 func (t *DraftTracker) HasDraft() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.draft
+	return t.typed > 0 || t.unknown
 }
 
 // Keys counts the person's inputs so far.
@@ -139,12 +187,20 @@ func (t *DraftTracker) Keys() uint64 {
 	return t.keys
 }
 
+// OtherKeys counts the person's keys that do more than edit the input line: such a key may have
+// opened a menu.
+func (t *DraftTracker) OtherKeys() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.other
+}
+
 // SetDraft explicitly sets the draft flag (for CommandRegistry.MarkDraft).
 func (t *DraftTracker) SetDraft(hasDraft bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.draft = hasDraft
+	t.unknown = hasDraft
 	if !hasDraft {
-		t.lastPersonChar = 0
+		t.typed, t.before = 0, 0
 	}
 }

@@ -21,8 +21,8 @@ type personTurns struct {
 	retrying bool
 
 	// atPrompt is the command whose harness is idle at its prompt, or "": it works, asks, or is not
-	// known. keys is commands.PersonKeys at that time: keys pressed since then may have opened a
-	// menu, which no hook tells.
+	// known. keys is commands.OtherKeys at that time: such a key pressed since then may have opened
+	// a menu, which no hook tells. Text that is typed and erased again changes nothing (qits-4979).
 	atPrompt string
 	keys     uint64
 	opening  bool   // the launch gave a first turn that has not begun
@@ -82,7 +82,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 	}
 	if idle {
-		p.atPrompt, p.keys = commandID, r.registry.PersonKeys(commandID)
+		p.atPrompt, p.keys = commandID, r.registry.OtherKeys(commandID)
 	} else if p.atPrompt == commandID {
 		p.atPrompt = ""
 	}
@@ -91,7 +91,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 func (r *AgentRuntime) atPromptLocked(agent *runtimeAgent, commandID string) bool {
 	cmd := r.runningLocked(agent)
 	return !r.closed && r.agents[agent.agentID] == agent && cmd != nil && cmd.ID == commandID &&
-		agent.person.atPrompt == commandID && agent.person.keys == r.registry.PersonKeys(commandID)
+		agent.person.atPrompt == commandID && agent.person.keys == r.registry.OtherKeys(commandID)
 }
 
 // personTurn types text into the person's terminal, now or once the harness is idle. The caller
