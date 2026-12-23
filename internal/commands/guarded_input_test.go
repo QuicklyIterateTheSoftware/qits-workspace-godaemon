@@ -142,3 +142,43 @@ func TestADraftIsKnownBeforeTheTerminalHasIt(t *testing.T) {
 		t.Fatalf("draft at each write = %v, want [true false]", drafts)
 	}
 }
+
+// Text that was typed and erased again is no draft; a key that may have changed the line leaves one
+// until Enter (qits-4979).
+func TestADraftIsWhatIsLeftInTheLine(t *testing.T) {
+	for _, c := range []struct {
+		keys  []string
+		draft bool
+		other uint64
+	}{
+		{[]string{"a", "b", "\x7f", "\x7f"}, false, 0},
+		{[]string{"ab", "\x7f"}, true, 0},
+		{[]string{"\x7f"}, false, 0},
+		{[]string{"\x7f", "a"}, true, 0},
+		{[]string{"é", "\x7f"}, false, 0},
+		{[]string{"\xc3", "\xa9", "\x7f"}, false, 0},
+		{[]string{"half a line", "\x15"}, false, 0},
+		{[]string{"half a line", "\x03"}, false, 0},
+		{[]string{"half a line", "\x1b[99;5u"}, false, 0},
+		{[]string{"\x1b[Z", "\x1b[5~", "\x1b[6~"}, false, 0},
+		{[]string{"\x1b[<64;10;5M", "\x1b[I"}, false, 0},
+		{[]string{"\x1b[A"}, true, 1},
+		{[]string{"\x1b[A", "\x7f", "\x03"}, true, 1}, // the line may hold an older prompt
+		{[]string{"\x1b[A", "\r"}, false, 2},
+		{[]string{"\x1b[A\r"}, false, 2},
+		{[]string{"\t"}, true, 1},
+		{[]string{"/model\r"}, false, 1},
+		{[]string{"a\x1b", "\r"}, true, 2},
+		{[]string{"\x1b[200~a\n\x1b[201~"}, true, 0}, // its line break is no Enter
+		{[]string{"\x1b[200~a", "b\r", "\x1b[201~", "\x7f\x7f\x7f"}, true, 0},
+		{[]string{"\x1b[200~a\r\x1b[201~", "\r"}, false, 1},
+	} {
+		var dt DraftTracker
+		for _, k := range c.keys {
+			dt.ObservePersonInput([]byte(k))
+		}
+		if dt.HasDraft() != c.draft || dt.OtherKeys() != c.other {
+			t.Errorf("%q: draft %v, %d other keys; want %v, %d", c.keys, dt.HasDraft(), dt.OtherKeys(), c.draft, c.other)
+		}
+	}
+}

@@ -825,6 +825,8 @@ type AgentLaunchRequest struct {
 	TrackActivity bool
 	// PersonLed is a session whose terminal a person works in (qits-4756).
 	PersonLed bool
+	// PersonName is what that person calls the session, "" for the name every session gets.
+	PersonName string
 }
 
 // Validate checks environment variable names are valid POSIX identifiers.

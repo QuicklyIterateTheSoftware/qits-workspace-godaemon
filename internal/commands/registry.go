@@ -380,6 +380,15 @@ func (r *CommandRegistry) PersonKeys(commandID string) uint64 {
 	return s.draft.Keys()
 }
 
+// OtherKeys counts the person's keys to a running terminal that do more than edit its input line.
+func (r *CommandRegistry) OtherKeys(commandID string) uint64 {
+	s := r.Session(commandID)
+	if s == nil {
+		return 0
+	}
+	return s.draft.OtherKeys()
+}
+
 // HasDraft reports whether a running terminal session has an unsent browser draft.
 func (r *CommandRegistry) HasDraft(commandID string) bool {
 	s := r.Session(commandID)

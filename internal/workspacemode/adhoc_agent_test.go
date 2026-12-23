@@ -111,12 +111,11 @@ func TestAdhocAgentRefusals(t *testing.T) {
 func TestAdhocAgentGetsAWorkItemLater(t *testing.T) {
 	rt, terminal, _ := adhocRuntime(t)
 	req := adhocStart("one")
-	req.Surface = codingagents.AgentSurfaceWorkspaceChat // a surface with a Remote Control name
 	started, err := rt.Start(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(terminal.lastScript, "qits workspace.chat") {
+	if !strings.Contains(terminal.lastScript, "--remote-control 'one'") {
 		t.Fatalf("the session's name without an item: %s", terminal.lastScript)
 	}
 	req.WorkID, req.EntityID = "qits-7", "qits-7"
