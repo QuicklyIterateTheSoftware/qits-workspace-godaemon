@@ -354,5 +354,6 @@ func pidAliveNonZombie(pid int) bool {
 		return false
 	}
 	fields := strings.Fields(string(stat[idx+1:]))
-	return len(fields) > 0 && fields[0] != "Z"
+	// A process being reaped shows X for a moment after Z.
+	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
 }

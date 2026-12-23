@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,44 +205,25 @@ func KillProcessGroup(pgid int, sig syscall.Signal) bool {
 	return syscall.Kill(-pgid, sig) == nil
 }
 
-// resolveProcessGroup reads the digits-only pgid from the command's pid file,
-// falling back to cmd.Process.Pid (valid because commands start with Setsid: true).
-func resolveProcessGroup(commandID string, cmd *exec.Cmd) int {
-	if data, err := os.ReadFile(pidFile(commandID)); err == nil {
-		text := strings.TrimSpace(string(data))
-		if isDigits(text) {
-			if pgid, err := strconv.Atoi(text); err == nil && pgid > 0 {
-				return pgid
-			}
-		}
-	}
+// resolveProcessGroup returns the command's process group id, or 0 without a
+// started process. The group id is the pid because every command starts with
+// Setsid.
+func resolveProcessGroup(cmd *exec.Cmd) int {
 	if cmd != nil && cmd.Process != nil && cmd.Process.Pid > 0 {
 		return cmd.Process.Pid
 	}
 	return 0
 }
 
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // signalGroupByName delivers a named signal (e.g. "TERM", "INT", "KILL") to a
-// command's process group.
-func signalGroupByName(commandID string, cmd *exec.Cmd, signalName string) bool {
+// command's process group, whose id is the command's pid (see
+// resolveProcessGroup).
+func signalGroupByName(cmd *exec.Cmd, signalName string) bool {
 	sig, ok := parseSignalName(signalName)
 	if !ok {
 		return false
 	}
-	pgid := resolveProcessGroup(commandID, cmd)
-	return KillProcessGroup(pgid, sig)
+	return KillProcessGroup(resolveProcessGroup(cmd), sig)
 }
 
 func parseSignalName(name string) (syscall.Signal, bool) {

@@ -387,7 +387,7 @@ func (s *ChatSession) Terminate(grace time.Duration) {
 // group before closing stdin (so claude --remote-control can archive cleanly).
 func (s *ChatSession) BeginTerminate() {
 	s.terminatedManually.Store(true)
-	signalGroupByName(s.commandID, s.cmd, "TERM")
+	signalGroupByName(s.cmd, "TERM")
 }
 
 // FinishTerminate waits until deadline for SIGTERM exit, closes stdin and gives
@@ -401,7 +401,7 @@ func (s *ChatSession) FinishTerminate(deadline time.Time) {
 			eofWait = 500 * time.Millisecond
 		}
 		if !s.awaitFinished(eofWait) {
-			signalGroupByName(s.commandID, s.cmd, "KILL")
+			signalGroupByName(s.cmd, "KILL")
 			if s.cmd != nil && s.cmd.Process != nil {
 				_ = s.cmd.Process.Kill()
 			}
@@ -443,7 +443,7 @@ func (s *ChatSession) AwaitExit(timeout time.Duration) int {
 
 // Signal sends sig to the chat process group.
 func (s *ChatSession) Signal(sig syscall.Signal) bool {
-	return KillProcessGroup(resolveProcessGroup(s.commandID, s.cmd), sig)
+	return KillProcessGroup(resolveProcessGroup(s.cmd), sig)
 }
 
 func (s *ChatSession) finish() {

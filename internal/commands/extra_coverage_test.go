@@ -543,13 +543,10 @@ func TestPtyLinuxAndHelpersExtra(t *testing.T) {
 	if KillProcessGroup(0, syscall.SIGTERM) {
 		t.Error("KillProcessGroup(0) should be false")
 	}
-	if resolveProcessGroup("no-such-pid-file-xyz", nil) != 0 {
+	if resolveProcessGroup(nil) != 0 {
 		t.Error("expected 0 pgid")
 	}
-	if isDigits("") || isDigits("12a") || !isDigits("12345") {
-		t.Error("isDigits mismatch")
-	}
-	if signalGroupByName("x", nil, "NOTASIG") {
+	if signalGroupByName(nil, "NOTASIG") {
 		t.Error("expected false for unknown signal")
 	}
 	for _, name := range []string{"HUP", "INT", "QUIT", "KILL", "TERM", "USR1", "USR2", "WINCH", "CONT", "STOP"} {

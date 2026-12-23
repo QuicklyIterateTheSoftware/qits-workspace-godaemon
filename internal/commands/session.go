@@ -313,7 +313,7 @@ func (s *CommandSession) Resize(cols, rows int) {
 
 // Signal delivers a named signal (e.g. "TERM", "INT") to the command's process group.
 func (s *CommandSession) Signal(signalName string) bool {
-	return signalGroupByName(s.commandID, s.cmd, signalName)
+	return signalGroupByName(s.cmd, signalName)
 }
 
 // AppendTranscript appends raw transcript bytes retained for this session.
@@ -358,14 +358,14 @@ func (s *CommandSession) Terminate(grace time.Duration) {
 // BeginTerminate marks the exit as manual and sends SIGTERM to the process group.
 func (s *CommandSession) BeginTerminate() {
 	s.terminatedManually.Store(true)
-	signalGroupByName(s.commandID, s.cmd, "TERM")
+	signalGroupByName(s.cmd, "TERM")
 }
 
 // FinishTerminate waits until deadline, escalates to SIGKILL if still running,
 // closes the PTY to unblock the reader, and waits briefly for cleanup.
 func (s *CommandSession) FinishTerminate(deadline time.Time) {
 	if s.AwaitExit(remainingDuration(deadline)) < 0 {
-		signalGroupByName(s.commandID, s.cmd, "KILL")
+		signalGroupByName(s.cmd, "KILL")
 		if s.AwaitExit(2*time.Second) < 0 && s.cmd != nil && s.cmd.Process != nil {
 			_ = s.cmd.Process.Kill()
 		}

@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	pidFilePrefix  = "/tmp/qits-cmd-"
 	initialColumns = 80
 	initialRows    = 24
 )
@@ -54,10 +53,6 @@ func NewCommandRegistry(workspaceRoot string, grace time.Duration) *CommandRegis
 		sessions:      make(map[string]*CommandSession),
 		chats:         make(map[string]*ChatSession),
 	}
-}
-
-func pidFile(commandID string) string {
-	return pidFilePrefix + commandID + ".pid"
 }
 
 // RequireCheckout verifies that workspaceRoot exists and is a directory.
@@ -113,7 +108,7 @@ func (r *CommandRegistry) Start(spec CommandSpec) (*CommandSession, error) {
 		return nil, fmt.Errorf("failed to open slave terminal for command %s: %w", spec.ID, err)
 	}
 
-	cmd := r.buildShellCmd(spec.Script, spec.ID, spec.Env, true)
+	cmd := r.buildShellCmd(spec.Script, spec.Env, true)
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
@@ -184,7 +179,7 @@ func (r *CommandRegistry) StartChat(spec CommandSpec, factory ChatProtocolFactor
 		return nil, err
 	}
 
-	cmd := r.buildShellCmd(spec.Script, spec.ID, spec.Env, false)
+	cmd := r.buildShellCmd(spec.Script, spec.Env, false)
 	// Keep stderr off the JSON stdout stream so it cannot corrupt parsing.
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = pipeSysProcAttr()
@@ -245,13 +240,11 @@ func (r *CommandRegistry) StartChat(spec CommandSpec, factory ChatProtocolFactor
 }
 
 func (r *CommandRegistry) buildShellCmd(
-	script, commandID string,
+	script string,
 	env map[string]string,
 	controllingTerminal bool,
 ) *exec.Cmd {
-	// bash -lc records $$ to the pid file and runs the script in the same group.
-	wrapped := "echo $$ > " + pidFile(commandID) + "; " + script
-	cmd := exec.Command("bash", "-lc", wrapped)
+	cmd := exec.Command("bash", "-lc", script)
 	cmd.Dir = r.workspaceRoot
 
 	merged := make([]string, 0, len(os.Environ())+len(env)+1)
