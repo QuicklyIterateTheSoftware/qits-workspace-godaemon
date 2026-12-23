@@ -130,6 +130,7 @@ func registerWorkspaceRoutes(m contracts.Mux) {
 		"POST " + p + "/agent-worktrees/{agentId}/blocked",
 		"GET " + p + "/agent-worktrees/{agentId}/cleanup-check",
 		"POST " + p + "/agent-worktrees/{agentId}/session-files",
+		"POST " + p + "/agent-worktrees/{agentId}/images",
 		"GET " + p + "/agent-worktrees/{agentId}/files",
 		"GET " + p + "/agent-worktrees/{agentId}/files/content",
 		"GET " + p + "/agent-worktrees/{agentId}/detection",

@@ -223,6 +223,7 @@ type AgentRuntime struct {
 	factory       LaunchServiceFactory
 	claudeMount   string
 	sessionFiles  *SessionFiles
+	images        *AgentImages
 	terminalTurns *TerminalTurnGate
 	configs       *AgentConfigCheckout
 	plugins       PluginCache
@@ -250,6 +251,8 @@ type AgentRuntimeConfig struct {
 	Commands     codingagents.AgentCommands
 	Factory      LaunchServiceFactory
 	ClaudeMount  string
+	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
+	ImagesDir    string
 	ReadyTimeout time.Duration
 	InFlight     func(commandID string) bool
 	Configs      *AgentConfigCheckout
@@ -286,6 +289,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		factory:       cfg.Factory,
 		claudeMount:   cfg.ClaudeMount,
 		sessionFiles:  NewSessionFiles(cfg.ClaudeMount),
+		images:        NewAgentImages(cfg.ImagesDir),
 		terminalTurns: NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
 		configs:       cfg.Configs,
 		plugins:       cfg.Plugins,
@@ -508,6 +512,29 @@ func (r *AgentRuntime) RestoreSessionFile(
 			"agentId", agentID, "file", file, "sessionId", sessionID, "bytes", written.Size)
 	}
 	return written, nil
+}
+
+// Known fails unless this process has started the agent.
+func (r *AgentRuntime) Known(agentID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, err := r.knownLocked(agentID)
+	return err
+}
+
+// AddImage stores an image a person pasted into the agent's terminal and returns its path.
+func (r *AgentRuntime) AddImage(agentID string, data []byte) (string, error) {
+	extension := agentImageExtension(data)
+	if extension == "" {
+		return "", newAgentWorktreeError(http.StatusBadRequest, "The body must be a PNG or JPEG image")
+	}
+	// Under the lock, so that a removal at the same time leaves no folder behind.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return "", err
+	}
+	return r.images.Add(agentID, extension, data)
 }
 
 // Yield stops the agent's running harness while keeping worktrees, branches, and session.
@@ -733,6 +760,9 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		if r.configs != nil {
 			r.configs.Remove(agentID)
 		}
+	}
+	if err := r.images.Remove(agentID); err != nil {
+		r.logger.Warn("could not remove the agent's pasted images", "agentId", agentID, "err", err)
 	}
 	delete(r.agents, agentID)
 	for cmdID, ownerID := range r.commandAgents {

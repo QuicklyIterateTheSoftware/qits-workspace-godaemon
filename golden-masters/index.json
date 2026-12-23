@@ -222,6 +222,22 @@
             "numbers": [],
             "listFilteredTo": null
           }
+        },
+        {
+          "operationId": "uploadAgentImage",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images",
+          "contentType": "image/png",
+          "bodyBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==",
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/uploadAgentImage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
         }
       ]
     },
@@ -547,6 +563,24 @@
             ],
             "instants": [],
             "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "uploadAgentImage",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images",
+          "contentType": "image/png",
+          "bodyBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==",
+          "status": 201,
+          "file": "a-workspace-daemon-with-an-agent-running/uploadAgentImage.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [
+              "$.path"
+            ],
             "numbers": [],
             "listFilteredTo": null
           }

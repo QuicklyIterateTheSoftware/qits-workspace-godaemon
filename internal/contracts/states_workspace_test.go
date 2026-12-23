@@ -147,6 +147,7 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 		Registry:     reg,
 		Commands:     shared,
 		ClaudeMount:  claudeMount,
+		ImagesDir:    inst.imagesDir(),
 		ReadyTimeout: workspacemode.DefaultAgentReadyTimeout,
 		InFlight:     func(string) bool { return inst.harnessBusy },
 		Factory: func(seat workspacemode.AgentSeat) *codingagents.AgentLaunchService {
@@ -207,9 +208,13 @@ func (i *wsInstance) close() {
 	_ = os.RemoveAll(i.dir)
 }
 
+// imagesDir holds the images pasted into this instance's agents.
+func (i *wsInstance) imagesDir() string { return filepath.Join(i.dir, "images") }
+
 func (i *wsInstance) literals() map[string]string {
 	return map[string]string{
 		i.volume:      wsVolumeFrozen,
+		i.imagesDir(): workspacemode.DefaultAgentImagesDir,
 		i.claudeMount: wsClaudeHome,
 		wsCommit:      wsCommit,
 	}

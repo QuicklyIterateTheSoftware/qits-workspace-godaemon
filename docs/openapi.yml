@@ -883,6 +883,50 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images:
+    post:
+      tags: [agent worktrees]
+      operationId: uploadAgentImage
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Store an image that a person pastes into the agent's terminal (qits-5041).
+      description: |
+        The body is the image itself, at most 20 MB (20971520 bytes). Its first bytes say whether it
+        is a PNG or a JPEG; the `Content-Type` header is not read. The answer is the path to paste
+        into the prompt.
+
+        The image is on the container's own disk, outside every checkout and outside the shared
+        credential mount. An agent keeps its 50 newest images. Removing the agent removes them all.
+
+        A daemon from before this operation answers `404` with the message `No such endpoint` and no
+        `code`. An agent it does not know has a `code`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          image/png: {}
+          image/jpeg: {}
+      responses:
+        "201":
+          description: The image is stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentImage"}
+        "400":
+          description: The body is empty, or neither a PNG nor a JPEG.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "413":
+          description: The image is larger than 20 MB.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/files:
     get:
       tags: [files]
@@ -1966,7 +2010,7 @@ components:
         No worktree for that agent here, or (for a turn, the entity and yield) an agent this process
         has not started since it came up. Start it with `POST /agent-worktrees`. The `code` tells the
         two apart: `NO_SUCH_AGENT`, nothing of it is held here; `AGENT_NOT_STARTED` (a turn, the
-        entity, blocked, yield, interrupt and session files), its worktrees may be here all the same.
+        entity, blocked, yield, interrupt, session files and images), its worktrees may be here all the same.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -2999,6 +3043,14 @@ components:
         commits:
           type: integer
           description: Commits on HEAD in this state.
+    AgentImage:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          pattern: "^/[A-Za-z0-9/._-]+$"
+          description: The image's absolute path in the container.
     AgentYielded:
       type: object
       required: [agentId, yielded]

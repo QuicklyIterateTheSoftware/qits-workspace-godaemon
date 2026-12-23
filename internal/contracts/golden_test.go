@@ -26,6 +26,8 @@ type goldenOp struct {
 	Query       map[string]any    `json:"query"`
 	Headers     map[string]string `json:"headers"`
 	Body        json.RawMessage   `json:"body"`
+	BodyBase64  []byte            `json:"bodyBase64"` // a binary body, of ContentType
+	ContentType string            `json:"contentType"`
 	Status      int               `json:"status"`
 	File        *string           `json:"file"`
 	Frozen      struct {
@@ -139,12 +141,18 @@ func replayGolden(t *testing.T, f *dualFront, dir, state string, params, literal
 	if len(op.Body) > 0 && string(op.Body) != "null" {
 		body = strings.NewReader(expand(string(op.Body)))
 	}
+	if op.BodyBase64 != nil {
+		body = bytes.NewReader(op.BodyBase64)
+	}
 	req, err := http.NewRequestWithContext(t.Context(), op.Method, target, body)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if op.ContentType != "" {
+		req.Header.Set("Content-Type", op.ContentType)
 	}
 	if isProjectState(state) {
 		req.Header.Set("Authorization", "Bearer "+pjAPIToken)

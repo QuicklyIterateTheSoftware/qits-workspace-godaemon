@@ -30,6 +30,7 @@ const (
 	BlockedPath          = "/blocked"
 	CleanupCheckPath     = "/cleanup-check"
 	SessionFilesPath     = "/session-files"
+	ImagesPath           = "/images"
 	CommandsPath         = "/commands"
 	AgentsAvailablePath  = "/agents/available"
 	AgentsSignInPath     = "/agents/sign-in"
@@ -546,6 +547,12 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 		a.handleRestoreSessionFile(w, path, agents, agentID, body)
+	case ImagesPath:
+		if r.Method != http.MethodPost {
+			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		a.handleAddImage(w, r, path, agents, agentID)
 	case FilesPath, ContentPath, DetectionPath, ComponentMapPath:
 		if r.Method != http.MethodGet {
 			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -670,6 +677,32 @@ func (a *WorkspaceAPI) handleRestoreSessionFile(w http.ResponseWriter, path stri
 		Size:      written.Size,
 		Restored:  written.Restored,
 	})
+}
+
+func (a *WorkspaceAPI) handleAddImage(w http.ResponseWriter, r *http.Request, path string, agents *AgentRuntime, agentID string) {
+	if err := agents.Known(agentID); err != nil {
+		a.writeDomainError(w, path, err)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, MaxAgentImageBytes+1))
+	if err != nil {
+		httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
+		return
+	}
+	if len(data) > MaxAgentImageBytes {
+		// A caller still sending may miss the answer: the tunnel closes under it. Read on, up to a bound.
+		_, _ = io.CopyN(io.Discard, r.Body, MaxAgentImageBytes)
+		httpapi.WriteError(w, http.StatusRequestEntityTooLarge, "The image is larger than 20 MB")
+		return
+	}
+	stored, err := agents.AddImage(agentID, data)
+	if err != nil {
+		a.writeDomainError(w, path, err)
+		return
+	}
+	_ = httpapi.WriteJSON(w, http.StatusCreated, struct {
+		Path string `json:"path"`
+	}{Path: stored})
 }
 
 func (a *WorkspaceAPI) handleFiles(w http.ResponseWriter, path, agentID, verb, pathParam string) {

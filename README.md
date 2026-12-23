@@ -18,3 +18,11 @@ the project, and reconciling the wrapper is what puts a stray one back.
   chain. It is read in-container per workspace from your branch's checkout, so editing it is an
   ordinary commit.
 - `.gitignore` — build output and local state, per language. Add yours as the component grows.
+
+## Pasted images
+
+`POST <base>/agent-worktrees/{agentId}/images` stores a PNG or JPEG that a person pastes into an
+agent's terminal, and answers its path (`internal/workspacemode/agent_images.go`, qits-5041). The
+images are in `/var/tmp/qits-agent-images/<agentId>/`, on the container's own disk, so no commit can
+hold one. One image is at most 20 MB. An agent keeps its 50 newest, and removing the agent removes
+them.

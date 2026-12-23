@@ -334,6 +334,7 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 		Registry:     reg,
 		Commands:     fakeCmds,
 		ClaudeMount:  fx.claudeMount,
+		ImagesDir:    filepath.Join(fx.tmp, "images"),
 		ReadyTimeout: 50 * time.Millisecond,
 		InFlight:     func(string) bool { return inFlight.Load() },
 		Configs:      cfgCheckout,
