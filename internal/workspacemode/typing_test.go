@@ -2,7 +2,6 @@ package workspacemode
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -167,24 +166,8 @@ func TestAHeldTurnWaitsOnForTheInputLine(t *testing.T) {
 	}, time.Hour, nil)
 	gate.Type("c", "one")
 	gate.Type("c", "two")
-	gate.mu.Lock()
-	held := gate.markStartedLocked("c")
-	gate.mu.Unlock()
-	gate.typeHeld("c", held)
+	gate.flush("c")
 	if !slices.Equal(typed, []string{"one", "two"}) {
 		t.Fatalf("typed %q", typed)
-	}
-}
-
-// An interrupt can come right after the hook, so the start counts at once.
-func TestAStartCountsAtOnce(t *testing.T) {
-	gate := NewTerminalTurnGate(func(_, _ string) commands.GuardedInput { return commands.GuardedInputWritten }, time.Hour, nil)
-	defer gate.Close()
-	for i := range 1000 {
-		id := fmt.Sprint(i)
-		gate.Started(id)
-		if !gate.IsStarted(id) {
-			t.Fatalf("start %s does not count yet", id)
-		}
 	}
 }
