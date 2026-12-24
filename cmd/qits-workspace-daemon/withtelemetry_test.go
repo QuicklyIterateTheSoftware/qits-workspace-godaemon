@@ -90,6 +90,7 @@ func command(t *testing.T, port string, environ []string, args ...string) *exec.
 	cmd := exec.Command(link, args...)
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + dir, "GIT_CEILING_DIRECTORIES=/",
+		"GOCOVERDIR=" + t.TempDir(), // or a test binary built for coverage warns on stderr
 		"QITS_WORKSPACE_DAEMON_HOOKS_PORT=" + port, "QITS_AGENT_ID=agent-1", "QITS_WORK_ID=qits-5126"}, environ...)
 	return cmd
 }
