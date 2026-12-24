@@ -203,14 +203,11 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 	}
 	cmd = cmd.Finished(CommandStatusExited, 0, now)
 	j := cmd.ToJSON("w1")
-	if j.ShortCommitHash != "abc1234" || j.FinishedAt == "" || len(j.AgentLaunchRecord) == 0 {
+	if j.ShortCommitHash != "abc1234" || j.FinishedAt == nil || len(j.AgentLaunchRecord) == 0 {
 		t.Errorf("unexpected CommandJSON: %+v", j)
 	}
 	if ShortCommitHash("abc") != "abc" {
 		t.Error("unexpected ShortCommitHash")
-	}
-	if formatISO(time.Time{}) != "" {
-		t.Error("expected empty formatISO for zero time")
 	}
 	cmd.AgentLaunchRecord = "not-json"
 	if len(cmd.ToJSON("w1").AgentLaunchRecord) != 0 {

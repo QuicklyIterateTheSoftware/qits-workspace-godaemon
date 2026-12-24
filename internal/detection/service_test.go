@@ -66,16 +66,16 @@ func TestDetectionServiceFullScan(t *testing.T) {
 	}
 
 	jl := findLink(det, "src/main/java/com/App.java")
-	if jl.ProjectRoot == nil || *jl.ProjectRoot != "" {
-		t.Fatalf("java link projectRoot = %v, want \"\"", jl.ProjectRoot)
+	if string(jl.ProjectRoot) != `""` {
+		t.Fatalf("java link projectRoot = %s, want \"\"", jl.ProjectRoot)
 	}
 	if len(jl.Tests) != 1 || jl.Tests[0].Path != "src/test/java/com/AppTest.java" || !slices.Equal(jl.Tests[0].Kinds, []string{"junit"}) {
 		t.Fatalf("unexpected java tests: %+v", jl.Tests)
 	}
 
 	al := findLink(det, "web/src/foo.ts")
-	if al.ProjectRoot == nil || *al.ProjectRoot != "web" {
-		t.Fatalf("angular link projectRoot = %v, want web", al.ProjectRoot)
+	if string(al.ProjectRoot) != `"web"` {
+		t.Fatalf("angular link projectRoot = %s, want web", al.ProjectRoot)
 	}
 	if len(al.Tests) != 1 || al.Tests[0].Path != "web/src/foo.spec.ts" || !slices.Equal(al.Tests[0].Kinds, []string{"vitest"}) {
 		t.Fatalf("unexpected angular tests: %+v", al.Tests)

@@ -130,8 +130,8 @@ func (s pjFakeDeskSession) Send(commandID, _ string) commands.GuardedInput {
 	}
 	return commands.GuardedInputNotRunning
 }
-func (s pjFakeDeskSession) Submit(commandID string) bool   { return s.running[commandID] }
-func (s pjFakeDeskSession) HasDraft(string) bool           { return false }
+func (s pjFakeDeskSession) Submit(commandID string) bool { return s.running[commandID] }
+func (s pjFakeDeskSession) HasDraft(string) bool         { return false }
 
 type pjNoopScheduler struct{}
 
@@ -329,10 +329,10 @@ func startProjectState(t testing.TB, state string) (http.Handler, map[string]str
 		}
 		rt.Store().Put(agent)
 		rt.SessionStore().Replace([]string{pjAgentSessionID}, []codingagents.SessionStat{{
-			CommandID:       pjAgentCommandID,
-			SessionID:       pjAgentSessionID,
-			MessageCount:    12,
-			FirstTimestamp:  launchedAt,
+			CommandID:      pjAgentCommandID,
+			SessionID:      pjAgentSessionID,
+			MessageCount:   12,
+			FirstTimestamp: launchedAt,
 		}})
 		return rt.APIHandler(), params
 

@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/projectmode"
 	"strings"
 	"sync"
 	"testing"
@@ -99,72 +102,28 @@ func TestOpenAPI(t *testing.T) {
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
 		File: "docs/openapi.yml",
 		Register: func(m contracts.Mux) {
-			registerWorkspaceRoutes(m)
-			registerProjectRoutes(m)
+			for _, op := range []func(apicall.Mux){
+				func(m apicall.Mux) { apigen.RegisterCommands(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil) },
+				func(m apicall.Mux) {
+					apigen.RegisterCodingAgents(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil)
+				},
+				func(m apicall.Mux) {
+					apigen.RegisterAgentWorktrees(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil)
+				},
+				func(m apicall.Mux) { apigen.RegisterFiles(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil) },
+				func(m apicall.Mux) {
+					apigen.RegisterProjectCommands(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil)
+				},
+				func(m apicall.Mux) {
+					apigen.RegisterProjectCodingAgents(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil)
+				},
+				func(m apicall.Mux) { apigen.RegisterFrontDesk(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil) },
+				func(m apicall.Mux) { apigen.RegisterNamedAgents(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil) },
+			} {
+				op(m)
+			}
 		},
 	})
-}
-
-func registerWorkspaceRoutes(m contracts.Mux) {
-	noop := func(http.ResponseWriter, *http.Request) {}
-	const p = "/workspaces/container/{workspaceId}"
-	for _, route := range []string{
-		"GET " + p + "/commands",
-		"GET " + p + "/commands/{commandId}",
-		"GET " + p + "/commands/{commandId}/log",
-		"POST " + p + "/commands/{commandId}/terminate",
-		"POST " + p + "/agents/sign-in",
-		"GET " + p + "/agents/available",
-		"GET " + p + "/agent-sessions",
-		"GET " + p + "/agent-plugins",
-		"POST " + p + "/agent-plugins/{pluginId}/install",
-		"POST " + p + "/prompt-refinements",
-		"GET " + p + "/agent-worktrees",
-		"POST " + p + "/agent-worktrees",
-		"GET " + p + "/agent-worktrees/{agentId}",
-		"DELETE " + p + "/agent-worktrees/{agentId}",
-		"POST " + p + "/agent-worktrees/{agentId}/yield",
-		"POST " + p + "/agent-worktrees/{agentId}/interrupt",
-		"POST " + p + "/agent-worktrees/{agentId}/turn",
-		"POST " + p + "/agent-worktrees/{agentId}/entity",
-		"POST " + p + "/agent-worktrees/{agentId}/blocked",
-		"POST " + p + "/agent-worktrees/{agentId}/session-name",
-		"GET " + p + "/agent-worktrees/{agentId}/cleanup-check",
-		"POST " + p + "/agent-worktrees/{agentId}/session-files",
-		"POST " + p + "/agent-worktrees/{agentId}/images",
-		"GET " + p + "/agent-worktrees/{agentId}/files",
-		"GET " + p + "/agent-worktrees/{agentId}/files/content",
-		"GET " + p + "/agent-worktrees/{agentId}/detection",
-		"GET " + p + "/agent-worktrees/{agentId}/component-map",
-	} {
-		m.HandleFunc(route, noop)
-	}
-}
-
-func registerProjectRoutes(m contracts.Mux) {
-	noop := func(http.ResponseWriter, *http.Request) {}
-	const p = "/projects/container/{projectId}"
-	for _, route := range []string{
-		"GET " + p + "/commands",
-		"POST " + p + "/commands",
-		"GET " + p + "/commands/actions",
-		"GET " + p + "/commands/{commandId}",
-		"GET " + p + "/commands/{commandId}/log",
-		"POST " + p + "/commands/{commandId}/terminate",
-		"GET " + p + "/agents/available",
-		"POST " + p + "/agents",
-		"POST " + p + "/agents/sign-in",
-		"GET " + p + "/agent-sessions",
-		"POST " + p + "/front-desk/prompt",
-		"GET " + p + "/front-desk/last-answer",
-		"POST " + p + "/front-desk/turn",
-		"POST " + p + "/front-desk/submit",
-		"GET " + p + "/named-agents",
-		"POST " + p + "/named-agents/{name}/prompt",
-		"GET " + p + "/named-agents/{name}/last-answer",
-	} {
-		m.HandleFunc(route, noop)
-	}
 }
 
 func pactProviders(t *testing.T) []string {

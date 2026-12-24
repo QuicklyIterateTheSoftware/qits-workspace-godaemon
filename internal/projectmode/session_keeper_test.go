@@ -162,12 +162,12 @@ func (d *fakeDesk) LiveSessionExists() bool {
 }
 
 type fakeDeskSession struct {
-	mu       sync.Mutex
-	running  map[string]bool
-	states   map[string]string
-	drafts   map[string]bool
-	sent     []string
-	submits  []string
+	mu      sync.Mutex
+	running map[string]bool
+	states  map[string]string
+	drafts  map[string]bool
+	sent    []string
+	submits []string
 }
 
 func newFakeDeskSession() *fakeDeskSession {
@@ -531,10 +531,12 @@ func (s *stubAgentCommands) LaunchChat(_, _ string, env map[string]string, _ str
 	s.called = append(s.called, "LaunchChat:"+env["QITS_TOKEN"])
 	return commands.Command{ID: "c2"}, nil
 }
-func (s *stubAgentCommands) ChatSend(string, string) bool                { return true }
-func (s *stubAgentCommands) ChatRename(string, string) bool              { return true }
-func (s *stubAgentCommands) SendKeystrokes(string, string) commands.GuardedInput { return commands.GuardedInputWritten }
-func (s *stubAgentCommands) HasDraft(string) bool                        { return true }
+func (s *stubAgentCommands) ChatSend(string, string) bool   { return true }
+func (s *stubAgentCommands) ChatRename(string, string) bool { return true }
+func (s *stubAgentCommands) SendKeystrokes(string, string) commands.GuardedInput {
+	return commands.GuardedInputWritten
+}
+func (s *stubAgentCommands) HasDraft(string) bool { return true }
 func (s *stubAgentCommands) SendKeystrokesUnlessDraft(string, string) commands.GuardedInput {
 	return commands.GuardedInputWritten
 }

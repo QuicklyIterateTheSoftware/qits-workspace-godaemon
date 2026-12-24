@@ -9,13 +9,13 @@ import (
 )
 
 type fakeWS struct {
-	gitFunc     func(args ...string) (string, error)
-	statFunc    func(path string) Entry
-	listFunc    func(dir string) ([]Entry, error)
-	readFunc    func(path string) ([]byte, error)
-	insideFunc  func(path string) bool
-	childCount  int
-	root        string
+	gitFunc    func(args ...string) (string, error)
+	statFunc   func(path string) Entry
+	listFunc   func(dir string) ([]Entry, error)
+	readFunc   func(path string) ([]byte, error)
+	insideFunc func(path string) bool
+	childCount int
+	root       string
 }
 
 func (f *fakeWS) Root() string                       { return f.root }

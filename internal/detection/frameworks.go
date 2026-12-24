@@ -162,13 +162,13 @@ func (tsLitDescriptor) SourceCandidates(relTest string) []string {
 
 type docsDescriptor struct{}
 
-func (docsDescriptor) ID() string                            { return "docs" }
-func (docsDescriptor) Label() string                         { return "Docs" }
-func (docsDescriptor) DetectRoots(paths []string) []string   { return docsRoots(paths) }
-func (docsDescriptor) FrameworkGlobs() []string              { return []string{"**"} }
-func (docsDescriptor) IsTestPath(string) bool                { return false }
-func (docsDescriptor) TestCandidates(string) []string        { return nil }
-func (docsDescriptor) SourceCandidates(string) []string      { return nil }
+func (docsDescriptor) ID() string                          { return "docs" }
+func (docsDescriptor) Label() string                       { return "Docs" }
+func (docsDescriptor) DetectRoots(paths []string) []string { return docsRoots(paths) }
+func (docsDescriptor) FrameworkGlobs() []string            { return []string{"**"} }
+func (docsDescriptor) IsTestPath(string) bool              { return false }
+func (docsDescriptor) TestCandidates(string) []string      { return nil }
+func (docsDescriptor) SourceCandidates(string) []string    { return nil }
 
 var descriptors = []Descriptor{
 	javaQuarkusDescriptor{},

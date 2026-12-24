@@ -47,11 +47,11 @@ export class Detail {}
 		t.Fatalf("unexpected map: %+v", cm)
 	}
 	g := findComp(cm, "Greeting")
-	if g.TemplateFile != nil || len(g.StyleFiles) != 0 || *g.Selectors[0].Element != "app-greeting" {
+	if g.TemplateFile != "" || len(g.StyleFiles) != 0 || g.Selectors[0].Element != "app-greeting" {
 		t.Fatalf("unexpected Greeting: %+v", g)
 	}
 	d := findComp(cm, "Detail")
-	if d.TemplateFile == nil || *d.TemplateFile != "src/app/detail/detail.html" || len(d.StyleFiles) != 1 || len(d.Selectors) != 2 {
+	if d.TemplateFile != "src/app/detail/detail.html" || len(d.StyleFiles) != 1 || len(d.Selectors) != 2 {
 		t.Fatalf("unexpected Detail: %+v", d)
 	}
 }

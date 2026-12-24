@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"slices"
 	"sort"
 	"strconv"
@@ -46,12 +47,10 @@ type RepoState struct {
 	Pushed           bool
 }
 
-// Leftover describes unpushed or in-release commits in one repository.
-type Leftover struct {
-	Repository string  `json:"repository"`
-	Branch     *string `json:"branch"`
-	Commits    int     `json:"commits"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	Leftover = apigen.UnpushedWork
+)
 
 // CleanupCheck describes what removing an agent worktree would lose and whether
 // its harness is still busy.
@@ -530,14 +529,14 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 			unpushed = append(unpushed, Leftover{
 				Repository: st.Repository,
 				Branch:     st.Branch,
-				Commits:    st.UnpushedCommits,
+				Commits:    int64(st.UnpushedCommits),
 			})
 		}
 		if st.InReleaseCommits > 0 {
 			inRelease = append(inRelease, Leftover{
 				Repository: st.Repository,
 				Branch:     st.Branch,
-				Commits:    st.InReleaseCommits,
+				Commits:    int64(st.InReleaseCommits),
 			})
 		}
 	}

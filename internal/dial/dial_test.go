@@ -99,7 +99,7 @@ func TestQueueDropsOldestNonStickyAndPreservesSticky(t *testing.T) {
 	c.Send([]byte("m1"))
 	c.SendSticky([]byte("s1"))
 	c.Send([]byte("m2"))
-	c.Send([]byte("m3"))          // full (m1, s1, m2) -> drops m1
+	c.Send([]byte("m3"))            // full (m1, s1, m2) -> drops m1
 	c.Send([]byte("sticky-pred:p")) // classified sticky -> never drops
 
 	c.mu.Lock()

@@ -34,9 +34,9 @@ type ProcessPipes struct {
 	StderrPipe io.ReadCloser
 }
 
-func (p ProcessPipes) Stdin() io.WriteCloser  { return p.StdinPipe }
-func (p ProcessPipes) Stdout() io.ReadCloser  { return p.StdoutPipe }
-func (p ProcessPipes) Stderr() io.ReadCloser  { return p.StderrPipe }
+func (p ProcessPipes) Stdin() io.WriteCloser { return p.StdinPipe }
+func (p ProcessPipes) Stdout() io.ReadCloser { return p.StdoutPipe }
+func (p ProcessPipes) Stderr() io.ReadCloser { return p.StderrPipe }
 
 // ChatProtocol is the pluggable transport half of a live chat session.
 // StreamJsonChatProtocol implements Claude's stream-json pipe protocol;

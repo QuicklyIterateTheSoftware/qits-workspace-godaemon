@@ -40,17 +40,17 @@ const (
 // Frame "type" discriminators.
 const (
 	// Daemon -> qits
-	TypeHello          = "hello"
-	TypeHeartbeat      = "heartbeat"
-	TypeClientLog      = "clientLog"
-	TypeCommandChunk   = "commandChunk"
-	TypeCommandExit    = "commandExit"
-	TypeProjectInfo    = "projectInfo"
-	TypeProvisioned    = "provisioned"
+	TypeHello           = "hello"
+	TypeHeartbeat       = "heartbeat"
+	TypeClientLog       = "clientLog"
+	TypeCommandChunk    = "commandChunk"
+	TypeCommandExit     = "commandExit"
+	TypeProjectInfo     = "projectInfo"
+	TypeProvisioned     = "provisioned"
 	TypeProvisionFailed = "provisionFailed"
-	TypeAgentActivity  = "agentActivity"
-	TypeProjectChanged = "projectChanged"
-	TypeSessionReport  = "sessionReport"
+	TypeAgentActivity   = "agentActivity"
+	TypeProjectChanged  = "projectChanged"
+	TypeSessionReport   = "sessionReport"
 
 	// qits -> daemon
 	TypeAck                = "ack"

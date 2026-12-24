@@ -1,5 +1,9 @@
 package files
 
+import (
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+)
+
 // EntryType identifies the kind of a filesystem entry without following symlinks.
 type EntryType int
 
@@ -46,26 +50,12 @@ type WorkspaceFiles interface {
 	Read(path string) ([]byte, error)
 }
 
-// LazyDir is a collapsed directory stub whose contents are fetched on demand.
-type LazyDir struct {
-	Path       string `json:"path"`
-	ChildCount int    `json:"childCount"`
-}
-
-// FileListing represents one level of the workspace file tree alongside the whole-tree generation token.
-type FileListing struct {
-	Paths      []string  `json:"paths"`
-	LazyDirs   []LazyDir `json:"lazyDirs"`
-	Generation string    `json:"generation"`
-}
-
-// FileContent represents the contents of a single file in the workspace working tree.
-// Content is nil (omitted in JSON) when Binary is true (NUL bytes or over MaxContentBytes).
-type FileContent struct {
-	Path    string  `json:"path"`
-	Binary  bool    `json:"binary"`
-	Content *string `json:"content,omitempty"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	LazyDir     = apigen.LazyDir
+	FileListing = apigen.FileListing
+	FileContent = apigen.FileContent
+)
 
 // LazyDirectoryStrategy decides which directories are returned as collapsed lazy stubs.
 type LazyDirectoryStrategy interface {

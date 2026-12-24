@@ -19,6 +19,16 @@ the project, and reconciling the wrapper is what puts a stray one back.
   ordinary commit.
 - `.gitignore` — build output and local state, per language. Add yours as the component grows.
 
+## The generated API (qits-4859)
+
+`openapigen` makes `internal/apigen`, the types and the operations of both modes, from `docs/openapi.yml`.
+Run it after a change there and commit what it writes:
+`go run qits.wohlben.eu/qits-integrations-golib/openapigen generate`. The release's gate runs its `check`.
+A status, a field or an enum value the document lacks does not compile. A refusal of a status the
+operation does not name there is a 500, so a new one goes into the document first. `ServeHTTP` of each
+mode tells the paths apart, since what is not wired yet or not allowed is answered before an operation is
+reached: a new operation needs its line there too. The hook webhook and the web sockets are no operations.
+
 ## Pasted images
 
 `POST <base>/agent-worktrees/{agentId}/images` stores a PNG or JPEG that a person pastes into an

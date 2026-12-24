@@ -2,10 +2,10 @@ package workspacemode
 
 import (
 	"encoding/json"
-	"errors"
-	"io"
 	"log/slog"
 	"net/http"
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"strings"
 	"sync"
 
@@ -71,6 +71,8 @@ type WorkspaceAPI struct {
 	agentDefaults       codingagents.AgentDefaults
 	imageVersion        string
 	harnessCapabilities func() []codingagents.HarnessCapabilities
+
+	operations httpapi.Operations
 }
 
 // NewWorkspaceAPI creates an unwired WorkspaceAPI handler.
@@ -79,12 +81,18 @@ func NewWorkspaceAPI(logger *slog.Logger) *WorkspaceAPI {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &WorkspaceAPI{
+	a := &WorkspaceAPI{
 		logger:              logger,
 		declaredFrameworks:  func() []detection.DeclaredFramework { return nil },
 		agentFiles:          make(map[string]*agentFilesBundle),
 		harnessCapabilities: func() []codingagents.HarnessCapabilities { return []codingagents.HarnessCapabilities{} },
+		operations:          httpapi.Operations{},
 	}
+	apigen.RegisterCommands(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
+	apigen.RegisterCodingAgents(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
+	apigen.RegisterAgentWorktrees(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
+	apigen.RegisterFiles(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
+	return a
 }
 
 // WireWorktrees wires the base clone and agent worktrees for file/detection routes.
@@ -205,103 +213,35 @@ func (a *WorkspaceAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (a *WorkspaceAPI) handleCommand(w http.ResponseWriter, r *http.Request, path string) {
 	a.mu.RLock()
-	cmdSvc := a.commands
-	wsCtx := a.workspaceContext
+	wired := a.commands != nil
 	a.mu.RUnlock()
-	if cmdSvc == nil {
+	if !wired {
 		httpapi.WriteError(w, http.StatusServiceUnavailable, "Commands are not available yet")
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+	rest := strings.TrimPrefix(path, CommandsPath)
+	commandID, verb, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+	op, method := apigen.OpGetCommand, http.MethodGet
+	switch {
+	case rest == "" || rest == "/":
+		op = apigen.OpListCommands
+	case verb == "":
+	case verb == "log":
+		op = apigen.OpGetCommandLog
+	case verb == "terminate":
+		op, method = apigen.OpTerminateCommand, http.MethodPost
+	case r.Method != http.MethodGet && r.Method != http.MethodPost:
+		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	default:
+		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		return
+	}
+	if r.Method != method {
 		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	workspaceID := ""
-	if wsCtx != nil {
-		workspaceID = wsCtx.WorkspaceID()
-	}
-
-	rest := strings.TrimPrefix(path, CommandsPath)
-	if rest == "" || rest == "/" {
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		var status commands.CommandStatus
-		if raw := r.URL.Query().Get("status"); !isJavaBlank(raw) {
-			parsed, err := commands.ParseCommandStatus(raw)
-			if err != nil {
-				httpapi.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			status = parsed
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToListCommandsResponse(cmdSvc.List(status), workspaceID))
-		return
-	}
-
-	segments := strings.SplitN(strings.TrimPrefix(rest, "/"), "/", 2)
-	commandID := segments[0]
-	verb := ""
-	if len(segments) > 1 {
-		verb = segments[1]
-	}
-
-	switch verb {
-	case "":
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		cmd, err := cmdSvc.Get(commandID)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, cmd.ToJSON(workspaceID))
-	case "log":
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		var sev commands.LogSeverity
-		if raw := r.URL.Query().Get("severity"); !isJavaBlank(raw) {
-			parsed, err := commands.ParseLogSeverity(raw)
-			if err != nil {
-				httpapi.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			sev = parsed
-		}
-		var ch commands.LogChannel
-		if raw := r.URL.Query().Get("channel"); !isJavaBlank(raw) {
-			parsed, err := commands.ParseLogChannel(raw)
-			if err != nil {
-				httpapi.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			ch = parsed
-		}
-		lines, err := cmdSvc.Log(commandID, sev, ch)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToCommandLogResponse(lines))
-	case "terminate":
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		cmd, err := cmdSvc.Terminate(commandID)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, cmd.ToJSON(workspaceID))
-	default:
-		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
-	}
+	a.operations.Serve(w, r, op, "commandId", commandID)
 }
 
 // --- /agent-worktrees ---
@@ -330,490 +270,48 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 
-	if rest == "" || rest == "/" {
-		switch r.Method {
-		case http.MethodGet:
-			views := agents.List()
-			out := make([]agentWorktreeJSON, len(views))
-			for i, v := range views {
-				out[i] = toAgentWorktreeJSON(v)
-			}
-			_ = httpapi.WriteJSON(w, http.StatusOK, out)
-		case http.MethodPost:
-			body, err := readBodyString(r)
-			if err != nil {
-				httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-				return
-			}
-			req, err := parseStartRequest(body)
-			if err != nil {
-				a.writeDomainError(w, path, err)
-				return
-			}
-			started, err := agents.Start(req)
-			if err != nil {
-				a.writeDomainError(w, path, err)
-				return
-			}
-			_ = httpapi.WriteJSON(w, http.StatusOK, agentWorktreeStartedJSON{
-				AgentID:   started.AgentID,
-				Path:      started.Path,
-				CommandID: started.CommandID,
-				Launched:  started.Launched,
-				Resumed:   started.Resumed,
-				SessionID: started.SessionID,
-
-				InstructionState: started.InstructionState,
-			})
-		default:
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+	agentID, verb := "", "list"
+	if rest != "" && rest != "/" {
+		var below bool
+		if agentID, verb, below = strings.Cut(strings.TrimPrefix(rest, "/"), "/"); below {
+			verb = "/" + verb
 		}
-		return
+		if !ValidAgentID(agentID) {
+			httpapi.WriteErrorCode(w, http.StatusNotFound, CodeNoSuchAgent, "No such agent")
+			return
+		}
 	}
-
-	segments := strings.SplitN(strings.TrimPrefix(rest, "/"), "/", 2)
-	agentID := segments[0]
-	verb := ""
-	if len(segments) > 1 {
-		verb = "/" + segments[1]
-	}
-	if !ValidAgentID(agentID) {
-		httpapi.WriteErrorCode(w, http.StatusNotFound, CodeNoSuchAgent, "No such agent")
-		return
-	}
-
-	switch verb {
-	case "":
-		switch r.Method {
-		case http.MethodGet:
-			v, err := agents.View(agentID)
-			if err != nil {
-				a.writeDomainError(w, path, err)
-				return
-			}
-			_ = httpapi.WriteJSON(w, http.StatusOK, toAgentWorktreeJSON(v))
-		case http.MethodDelete:
-			force := strings.EqualFold(r.URL.Query().Get("force"), "true")
-			refused, err := agents.Remove(agentID, force)
-			if err != nil {
-				a.writeDomainError(w, path, err)
-				return
-			}
-			if refused != nil {
-				_ = httpapi.WriteJSON(w, http.StatusConflict, toCleanupCheckJSON(*refused))
-				return
-			}
-			a.mu.Lock()
-			delete(a.agentFiles, agentID)
-			a.mu.Unlock()
-			_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-				AgentID string `json:"agentId"`
-				Removed bool   `json:"removed"`
-			}{AgentID: agentID, Removed: true})
-		default:
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-		}
-	case YieldPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		yielded, err := agents.Yield(agentID)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-			AgentID string `json:"agentId"`
-			Yielded bool   `json:"yielded"`
-		}{AgentID: agentID, Yielded: yielded})
-	case InterruptPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		outcome, err := agents.Interrupt(agentID)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		switch outcome {
-		case InterruptOutcomeInterrupted:
-			_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-				AgentID     string `json:"agentId"`
-				Interrupted bool   `json:"interrupted"`
-			}{AgentID: agentID, Interrupted: true})
-		case InterruptOutcomeNoHarness:
-			_ = httpapi.WriteJSON(w, http.StatusConflict, interruptErrorJSON{Error: "The agent has no running harness."})
-		case InterruptOutcomeNotTerminal:
-			_ = httpapi.WriteJSON(w, http.StatusConflict, interruptErrorJSON{Error: "This harness cannot be interrupted."})
-		case InterruptOutcomeNotStarted:
-			_ = httpapi.WriteJSON(w, http.StatusConflict, interruptErrorJSON{Error: "The harness has not started yet."})
-		}
-	case TurnPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		obj, err := parseJSONObject(body)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		text, _ := objString(obj, "text")
-		if isJavaBlank(text) {
-			httpapi.WriteError(w, http.StatusBadRequest, "text is required")
-			return
-		}
-		messageID, ok := objNullableString(obj, "messageId")
-		if !ok {
-			httpapi.WriteError(w, http.StatusBadRequest, "messageId must be a string")
-			return
-		}
-		var res AgentTurnResult
-		if id := V(messageID); isJavaBlank(id) {
-			res, err = agents.Turn(agentID, text)
-		} else {
-			res, err = agents.Say(agentID, id, text)
-		}
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-			Delivered bool   `json:"delivered"`
-			Restarted bool   `json:"restarted"`
-			CommandID string `json:"commandId,omitempty"`
-			Kind      string `json:"kind,omitempty"`
-			Held      bool   `json:"held,omitempty"`
-			State     string `json:"state,omitempty"`
-			TakenAt   string `json:"takenAt,omitempty"`
-			Reason    string `json:"reason,omitempty"`
-		}{
-			Delivered: res.Delivered,
-			Restarted: res.Restarted,
-			CommandID: res.CommandID,
-			Kind:      res.Kind,
-			Held:      res.Held,
-			State:     res.State,
-			TakenAt:   res.TakenAt,
-			Reason:    res.Reason,
-		})
-	case EntityPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		a.handleSetEntity(w, path, agents, agentID, body)
-	case BlockedPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		a.handleSetBlocked(w, path, agents, agentID, body)
-	case SessionNamePath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		a.handleSetSessionName(w, path, agents, agentID, body)
-	case CleanupCheckPath:
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		check, err := agents.CleanupCheck(agentID)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, toCleanupCheckJSON(check))
-	case SessionFilesPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		a.handleRestoreSessionFile(w, path, agents, agentID, body)
-	case ImagesPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		a.handleAddImage(w, r, path, agents, agentID)
-	case FilesPath, ContentPath, DetectionPath, ComponentMapPath:
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		a.handleFiles(w, path, agentID, verb, r.URL.Query().Get("path"))
-	default:
+	ops, known := worktreeOperations[verb]
+	if !known {
 		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		return
 	}
+	op, allowed := ops[r.Method]
+	if !allowed {
+		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	a.operations.Serve(w, r, op, "agentId", agentID)
 }
 
-func (a *WorkspaceAPI) handleSetEntity(w http.ResponseWriter, path string, agents *AgentRuntime, agentID, body string) {
-	obj, err := parseJSONObject(body)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	blocked, ok := objRequiredBool(obj, "blocked")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "blocked is required and must be a boolean")
-		return
-	}
-	title, ok := objNullableString(obj, "title")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "title must be a string or null")
-		return
-	}
-	status, ok := objNullableString(obj, "status")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "status must be a string or null")
-		return
-	}
-	blockSource, ok := objNullableString(obj, "blockSource")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "blockSource must be a string or null")
-		return
-	}
-	facts := codingagents.EntityFacts{
-		Title:       V(title),
-		Status:      V(status),
-		Blocked:     blocked,
-		BlockSource: V(blockSource),
-	}
-	renamed, err := agents.SetEntity(agentID, facts)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-		Title       *string `json:"title"`
-		Status      *string `json:"status"`
-		Blocked     bool    `json:"blocked"`
-		BlockSource *string `json:"blockSource"`
-		Renamed     int     `json:"renamed"`
-	}{
-		Title:       title,
-		Status:      status,
-		Blocked:     blocked,
-		BlockSource: blockSource,
-		Renamed:     renamed,
-	})
-}
-
-func (a *WorkspaceAPI) handleSetBlocked(w http.ResponseWriter, path string, agents *AgentRuntime, agentID, body string) {
-	obj, err := parseJSONObject(body)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	blocked, ok := objRequiredBool(obj, "blocked")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "blocked is required and must be a boolean")
-		return
-	}
-	blockSource, ok := objNullableString(obj, "blockSource")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "blockSource must be a string or null")
-		return
-	}
-	renamed, err := agents.SetBlocked(agentID, blocked, V(blockSource))
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-		Blocked bool `json:"blocked"`
-		Renamed int  `json:"renamed"`
-	}{Blocked: blocked, Renamed: renamed})
-}
-
-func (a *WorkspaceAPI) handleSetSessionName(w http.ResponseWriter, path string, agents *AgentRuntime, agentID, body string) {
-	obj, err := parseJSONObject(body)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	name, ok := objRequiredString(obj, "name")
-	if !ok {
-		httpapi.WriteError(w, http.StatusBadRequest, "name is required and must be a string")
-		return
-	}
-	kept, err := agents.SetSessionName(agentID, name)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-		Name string `json:"name"`
-	}{Name: kept})
-}
-
-func (a *WorkspaceAPI) handleRestoreSessionFile(w http.ResponseWriter, path string, agents *AgentRuntime, agentID, body string) {
-	obj, err := parseJSONObject(body)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	sessionID, okS := objRequiredString(obj, "sessionId")
-	file, okF := objRequiredString(obj, "file")
-	offset, okO := objRequiredInt64(obj, "offset")
-	data, okD := objRequiredString(obj, "data")
-	last, okL := objOptionalBool(obj, "last")
-	if !okS || !okF || !okO || !okD || !okL {
-		httpapi.WriteError(w, http.StatusBadRequest,
-			"sessionId, file and data must be strings, offset a number and last a boolean")
-		return
-	}
-	written, err := agents.RestoreSessionFile(agentID, sessionID, file, offset, data, last)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	_ = httpapi.WriteJSON(w, http.StatusOK, struct {
-		AgentID   string `json:"agentId"`
-		SessionID string `json:"sessionId"`
-		File      string `json:"file"`
-		Size      int64  `json:"size"`
-		Restored  bool   `json:"restored"`
-	}{
-		AgentID:   agentID,
-		SessionID: sessionID,
-		File:      file,
-		Size:      written.Size,
-		Restored:  written.Restored,
-	})
-}
-
-func (a *WorkspaceAPI) handleAddImage(w http.ResponseWriter, r *http.Request, path string, agents *AgentRuntime, agentID string) {
-	if err := agents.Known(agentID); err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, MaxAgentImageBytes+1))
-	if err != nil {
-		httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-		return
-	}
-	if len(data) > MaxAgentImageBytes {
-		// A caller still sending may miss the answer: the tunnel closes under it. Read on, up to a bound.
-		_, _ = io.CopyN(io.Discard, r.Body, MaxAgentImageBytes)
-		httpapi.WriteError(w, http.StatusRequestEntityTooLarge, "The image is larger than 20 MB")
-		return
-	}
-	stored, err := agents.AddImage(agentID, data)
-	if err != nil {
-		a.writeDomainError(w, path, err)
-		return
-	}
-	_ = httpapi.WriteJSON(w, http.StatusCreated, struct {
-		Path string `json:"path"`
-	}{Path: stored})
-}
-
-func (a *WorkspaceAPI) handleFiles(w http.ResponseWriter, path, agentID, verb, pathParam string) {
-	a.mu.RLock()
-	worktrees := a.worktrees
-	agents := a.agents
-	declaredFn := a.declaredFrameworks
-	a.mu.RUnlock()
-
-	standing := agents != nil && agents.IsStanding(agentID)
-	if !standing && !worktrees.Exists(agentID) {
-		httpapi.WriteErrorCode(w, http.StatusNotFound, CodeNoSuchAgent, "No such agent")
-		return
-	}
-	var root string
-	if standing {
-		root = worktrees.Base()
-	} else {
-		root, _ = worktrees.WrapperDir(agentID)
-	}
-
-	a.mu.Lock()
-	bundle := a.agentFiles[agentID]
-	if bundle == nil {
-		local := files.NewLocalWorkspaceFiles(root)
-		bundle = &agentFilesBundle{
-			browser:      files.NewBrowser(local),
-			detection:    detection.NewDetectionServiceWithDeclared(local, declaredFn),
-			componentMap: detection.NewComponentMapService(local),
-		}
-		a.agentFiles[agentID] = bundle
-	}
-	a.mu.Unlock()
-
-	switch verb {
-	case FilesPath:
-		listing, err := bundle.browser.ListFiles(pathParam)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		if listing.Paths == nil {
-			listing.Paths = []string{}
-		}
-		if listing.LazyDirs == nil {
-			listing.LazyDirs = []files.LazyDir{}
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, listing)
-	case ContentPath:
-		content, err := bundle.browser.ReadFile(pathParam)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, content)
-	case DetectionPath:
-		det, err := bundle.detection.Detect(worktrees.MarkerFor(root))
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		if det.Projects == nil {
-			det.Projects = []detection.DetectionProject{}
-		}
-		if det.Frameworks == nil {
-			det.Frameworks = []detection.FrameworkMembership{}
-		}
-		if det.Links == nil {
-			det.Links = []detection.FileLink{}
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, det)
-	case ComponentMapPath:
-		cm := bundle.componentMap.ComponentMap(worktrees.MarkerFor(root))
-		if cm.Components == nil {
-			cm.Components = []detection.ComponentMapEntry{}
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, cm)
-	}
+// worktreeOperations are the operations below /agent-worktrees, by what comes
+// after the agent's id and by method; "list" is /agent-worktrees itself.
+var worktreeOperations = map[string]map[string]apicall.Operation{
+	"list":           {http.MethodGet: apigen.OpListAgentWorktrees, http.MethodPost: apigen.OpStartAgentWorktree},
+	"":               {http.MethodGet: apigen.OpGetAgentWorktree, http.MethodDelete: apigen.OpRemoveAgentWorktree},
+	YieldPath:        {http.MethodPost: apigen.OpYieldAgent},
+	InterruptPath:    {http.MethodPost: apigen.OpInterruptAgent},
+	TurnPath:         {http.MethodPost: apigen.OpDeliverAgentTurn},
+	EntityPath:       {http.MethodPost: apigen.OpSetAgentEntity},
+	BlockedPath:      {http.MethodPost: apigen.OpSetAgentBlocked},
+	SessionNamePath:  {http.MethodPost: apigen.OpSetAgentSessionName},
+	CleanupCheckPath: {http.MethodGet: apigen.OpAgentCleanupCheck},
+	SessionFilesPath: {http.MethodPost: apigen.OpRestoreAgentSessionFile},
+	ImagesPath:       {http.MethodPost: apigen.OpUploadAgentImage},
+	FilesPath:        {http.MethodGet: apigen.OpListFiles},
+	ContentPath:      {http.MethodGet: apigen.OpReadFile},
+	DetectionPath:    {http.MethodGet: apigen.OpDetect},
+	ComponentMapPath: {http.MethodGet: apigen.OpComponentMap},
 }
 
 // --- /agents*, /agent-sessions, /agent-plugins*, /prompt-refinements ---
@@ -829,18 +327,9 @@ func isAgentPath(path string) bool {
 
 func (a *WorkspaceAPI) handleAgent(w http.ResponseWriter, r *http.Request, path string) {
 	a.mu.RLock()
-	launch := a.agentLaunch
-	agents := a.agents
-	sessions := a.agentSessions
-	plugins := a.agentPlugins
-	refinement := a.promptRefinement
-	defaults := a.agentDefaults
-	imageVersion := a.imageVersion
-	capsFn := a.harnessCapabilities
-	wsCtx := a.workspaceContext
+	wired := a.agentLaunch != nil
 	a.mu.RUnlock()
-
-	if launch == nil {
+	if !wired {
 		httpapi.WriteError(w, http.StatusServiceUnavailable, "Coding agents are not available yet")
 		return
 	}
@@ -848,148 +337,31 @@ func (a *WorkspaceAPI) handleAgent(w http.ResponseWriter, r *http.Request, path 
 		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	workspaceID := ""
-	if wsCtx != nil {
-		workspaceID = wsCtx.WorkspaceID()
-	}
-	agentID := r.URL.Query().Get("agentId")
-
-	switch {
-	case path == AgentsAvailablePath:
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		caps := capsFn()
-		if caps == nil {
-			caps = []codingagents.HarnessCapabilities{}
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, codingagents.AvailableAgentsResponse{
-			Agents:       codingagents.AllAgentTypes(),
-			DefaultAgent: defaults.DefaultAgentType(),
-			ImageVersion: imageVersion,
-			ReportedBy:   reportedByName,
-			Capabilities: caps,
-		})
-	case path == AgentsSignInPath:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		obj, err := parseJSONObject(body)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		var requested codingagents.AgentType
-		if raw, ok := objString(obj, "agentType"); ok && !isJavaBlank(raw) {
-			parsed, valid := codingagents.ParseAgentType(raw)
-			if !valid {
-				httpapi.WriteError(w, http.StatusBadRequest, "Invalid agentType: "+raw)
-				return
-			}
-			requested = parsed
-		}
-		cmd, err := launch.LaunchLogin(defaults.Resolve(requested))
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, commands.ToCommandResponse(cmd, workspaceID))
-	case path == AgentSessionsPath:
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		tree := sessions.SessionTree()
-		if tree == nil {
-			tree = []codingagents.AgentSessionNodeDTO{}
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, codingagents.ListAgentSessionsResponse{Sessions: tree})
-	case path == AgentPluginsPath:
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		if agentID == "" {
-			list, err := plugins.ListInstalled()
-			if err != nil {
-				a.writeDomainError(w, path, err)
-				return
-			}
-			writePluginsJSON(w, list)
-			return
-		}
-		tree, ok := configTreeFor(agents, agentID)
-		if !ok {
-			httpapi.WriteError(w, http.StatusNotFound, "Agent "+agentID+" has no agent config checkout here")
-			return
-		}
-		list, err := plugins.ListFor(tree)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		writePluginsJSON(w, list)
-	case strings.HasPrefix(path, AgentPluginsPath+"/"):
-		rest := strings.TrimPrefix(path, AgentPluginsPath+"/")
-		if !strings.HasSuffix(rest, "/install") || r.Method != http.MethodPost {
+	if rest, below := strings.CutPrefix(path, AgentPluginsPath+"/"); below {
+		pluginID, install := strings.CutSuffix(rest, "/install")
+		if !install || r.Method != http.MethodPost {
 			httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
 			return
 		}
-		pluginID := strings.TrimSuffix(rest, "/install")
-		if agentID == "" {
-			list, err := plugins.Install(pluginID)
-			if err != nil {
-				a.writeDomainError(w, path, err)
-				return
-			}
-			writePluginsJSON(w, list)
-			return
-		}
-		tree, ok := configTreeFor(agents, agentID)
-		if !ok {
-			httpapi.WriteError(w, http.StatusNotFound, "Agent "+agentID+" has no agent config checkout here")
-			return
-		}
-		list, err := plugins.EnableFor(tree, pluginID)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		agents.SyncConfigLater(agentID)
-		writePluginsJSON(w, list)
-	case path == PromptRefinementsPth:
-		if r.Method != http.MethodPost {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		body, err := readBodyString(r)
-		if err != nil {
-			httpapi.WriteError(w, http.StatusBadRequest, "Could not read the request body")
-			return
-		}
-		obj, err := parseJSONObject(body)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		transcript, _ := objString(obj, "transcript")
-		preamble, _ := objString(obj, "preamble")
-		prompt, err := refinement.Refine(transcript, preamble)
-		if err != nil {
-			a.writeDomainError(w, path, err)
-			return
-		}
-		_ = httpapi.WriteJSON(w, http.StatusOK, codingagents.RefinePromptResponse{Prompt: prompt})
-	default:
-		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		a.operations.Serve(w, r, apigen.OpInstallPlugin, "pluginId", pluginID)
+		return
 	}
+	op, method := apigen.OpAvailableAgents, http.MethodGet
+	switch path {
+	case AgentsSignInPath:
+		op, method = apigen.OpOpenSignInTerminal, http.MethodPost
+	case AgentSessionsPath:
+		op = apigen.OpAgentSessions
+	case AgentPluginsPath:
+		op = apigen.OpListPlugins
+	case PromptRefinementsPth:
+		op, method = apigen.OpRefinePrompt, http.MethodPost
+	}
+	if r.Method != method {
+		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	a.operations.Serve(w, r, op)
 }
 
 func configTreeFor(agents *AgentRuntime, agentID string) (string, bool) {
@@ -999,133 +371,18 @@ func configTreeFor(agents *AgentRuntime, agentID string) (string, bool) {
 	return agents.ConfigTree(agentID)
 }
 
-func writePluginsJSON(w http.ResponseWriter, list []codingagents.InstalledPluginDTO) {
-	if list == nil {
-		list = []codingagents.InstalledPluginDTO{}
-	}
-	_ = httpapi.WriteJSON(w, http.StatusOK, codingagents.ListPluginsResponse{Installed: list})
-}
-
 // --- Error mapping ---
-
-func (a *WorkspaceAPI) writeDomainError(w http.ResponseWriter, path string, err error) {
-	var wtErr *AgentWorktreeError
-	if errors.As(err, &wtErr) {
-		httpapi.WriteError(w, wtErr.Status, wtErr.Message)
-		return
-	}
-	var unknownErr *UnknownAgentError
-	if errors.As(err, &unknownErr) {
-		httpapi.WriteErrorCode(w, http.StatusNotFound, unknownErr.Code(), unknownErr.Error())
-		return
-	}
-	var fileErr *files.Error
-	if errors.As(err, &fileErr) {
-		httpapi.WriteError(w, fileErr.Status(), fileErr.Error())
-		return
-	}
-	if errors.Is(err, commands.ErrCommandNotFound) {
-		httpapi.WriteError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	if errors.Is(err, commands.ErrInvalidCommandRequest) {
-		httpapi.WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var notSignedIn *codingagents.AgentNotSignedInError
-	if errors.As(err, &notSignedIn) {
-		var agentType *string
-		if notSignedIn.Harness != "" {
-			agentType = S(string(notSignedIn.Harness))
-		}
-		_ = httpapi.WriteJSON(w, http.StatusConflict, struct {
-			Error     string  `json:"error"`
-			AgentType *string `json:"agentType"`
-			Message   string  `json:"message"`
-		}{
-			Error:     "not-signed-in",
-			AgentType: agentType,
-			Message:   notSignedIn.Error(),
-		})
-		return
-	}
-	var sessMissing *SessionMissingError
-	if errors.As(err, &sessMissing) {
-		_ = httpapi.WriteJSON(w, http.StatusConflict, struct {
-			Error     string `json:"error"`
-			SessionID string `json:"sessionId"`
-			Message   string `json:"message"`
-		}{
-			Error:     "session-missing",
-			SessionID: sessMissing.SessionID,
-			Message:   sessMissing.Error(),
-		})
-		return
-	}
-	var offsetMismatch *OffsetMismatchError
-	if errors.As(err, &offsetMismatch) {
-		_ = httpapi.WriteJSON(w, http.StatusConflict, struct {
-			Error   string `json:"error"`
-			Size    int64  `json:"size"`
-			Message string `json:"message"`
-		}{
-			Error:   "offset-mismatch",
-			Size:    offsetMismatch.Size,
-			Message: offsetMismatch.Error(),
-		})
-		return
-	}
-	a.logger.Error("workspace-daemon API failed", "path", path, "err", err)
-	httpapi.WriteError(w, http.StatusInternalServerError, "Internal error")
-}
 
 // --- JSON DTOs matching golden masters ---
 
-type agentWorktreeStartedJSON struct {
-	AgentID   string  `json:"agentId"`
-	Path      string  `json:"path"`
-	CommandID string  `json:"commandId"`
-	Launched  bool    `json:"launched"`
-	Resumed   bool    `json:"resumed"`
-	SessionID *string `json:"sessionId"`
-
-	InstructionState string `json:"instructionState,omitempty"`
-}
-
-type agentBranchJSON struct {
-	Repository string `json:"repository"`
-	Path       string `json:"path"`
-	Branch     string `json:"branch"`
-	Head       string `json:"head"`
-	Pushed     bool   `json:"pushed"`
-}
-
-type agentWorktreeJSON struct {
-	AgentID        string            `json:"agentId"`
-	WorkID         *string           `json:"workId"`
-	WrapperBranch  *string           `json:"wrapperBranch"`
-	Path           string            `json:"path"`
-	HarnessRunning bool              `json:"harnessRunning"`
-	CommandID      *string           `json:"commandId"`
-	SessionID      *string           `json:"sessionId"`
-	Branches       []agentBranchJSON `json:"branches"`
-	Dirty          bool              `json:"dirty"`
-	Unpushed       bool              `json:"unpushed"`
-	Adhoc          bool              `json:"adhoc,omitempty"`
-}
-
-type cleanupCheckJSON struct {
-	Clean     bool       `json:"clean"`
-	Delivered bool       `json:"delivered"`
-	Dirty     []string   `json:"dirty"`
-	Unpushed  []Leftover `json:"unpushed"`
-	InRelease []Leftover `json:"inRelease"`
-	Busy      bool       `json:"busy"`
-}
-
-type interruptErrorJSON struct {
-	Error string `json:"error"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	agentWorktreeStartedJSON = apigen.AgentWorktreeStarted
+	agentBranchJSON          = apigen.AgentBranch
+	agentWorktreeJSON        = apigen.AgentWorktree
+	cleanupCheckJSON         = apigen.CleanupCheck
+	interruptErrorJSON       = apigen.InterruptRefused
+)
 
 func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 	branches := []agentBranchJSON{}
@@ -1148,7 +405,7 @@ func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 			})
 		}
 	}
-	return agentWorktreeJSON{
+	out := agentWorktreeJSON{
 		AgentID:        v.AgentID,
 		WorkID:         v.WorkID,
 		WrapperBranch:  v.WrapperBranch,
@@ -1159,8 +416,11 @@ func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 		Branches:       branches,
 		Dirty:          dirty,
 		Unpushed:       unpushed,
-		Adhoc:          v.Adhoc,
 	}
+	if v.Adhoc {
+		out.Adhoc = &v.Adhoc
+	}
+	return out
 }
 
 func toCleanupCheckJSON(c CleanupCheck) cleanupCheckJSON {
@@ -1188,36 +448,7 @@ func toCleanupCheckJSON(c CleanupCheck) cleanupCheckJSON {
 
 // --- Request parsing helpers ---
 
-func readBodyString(r *http.Request) (string, error) {
-	if r.Body == nil {
-		return "", nil
-	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, httpapi.DefaultMaxBodyBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if int64(len(data)) > httpapi.DefaultMaxBodyBytes {
-		return "", commands.NewInvalidCommandRequestError("Request body too large")
-	}
-	return string(data), nil
-}
-
-func parseJSONObject(body string) (map[string]json.RawMessage, error) {
-	if isJavaBlank(body) {
-		return map[string]json.RawMessage{}, nil
-	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(body), &obj); err != nil || obj == nil {
-		return nil, commands.NewInvalidCommandRequestError("Expected a JSON body")
-	}
-	return obj, nil
-}
-
-func parseStartRequest(body string) (AgentStartRequest, error) {
-	obj, err := parseJSONObject(body)
-	if err != nil {
-		return AgentStartRequest{}, err
-	}
+func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error) {
 	agentID, _ := objString(obj, "agentId")
 	if isJavaBlank(agentID) {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("agentId is required")

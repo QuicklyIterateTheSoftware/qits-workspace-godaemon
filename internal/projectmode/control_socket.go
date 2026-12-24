@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	runCmdBufferSize     = 4096
-	describeGitTimeout   = 10 * time.Second
+	runCmdBufferSize   = 4096
+	describeGitTimeout = 10 * time.Second
 )
 
 // ControlSocketConfig configures a ControlSocket.

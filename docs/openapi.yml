@@ -347,6 +347,12 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/PluginList"}
+        "400":
+          description: "Only Claude has plugins, and the workspace's harness is another."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404":
           description: An `agentId` this workspace hosts no `qits-agent-config` checkout for.
@@ -518,6 +524,12 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: "The harness of the agent is gone"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           description: |
             Either git would not make the wrapper worktree — its branch is checked out in another
@@ -527,6 +539,8 @@ paths:
           content:
             application/json:
               schema:
+                # error tells which one it is.
+                x-qits-raw: true
                 oneOf:
                   - {$ref: "#/components/schemas/Error"}
                   - {$ref: "#/components/schemas/NotSignedIn"}
@@ -813,7 +827,10 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/AgentSessionName"}
+            schema:
+              # Checked in its own words.
+              x-qits-raw: true
+              $ref: "#/components/schemas/AgentSessionName"
       responses:
         "200":
           description: The name as it is used. The session may get it later.
@@ -916,6 +933,8 @@ paths:
           content:
             application/json:
               schema:
+                # error tells which one it is.
+                x-qits-raw: true
                 oneOf:
                   - {$ref: "#/components/schemas/Error"}
                   - {$ref: "#/components/schemas/OffsetMismatch"}
@@ -927,6 +946,7 @@ paths:
     post:
       tags: [agent worktrees]
       operationId: uploadAgentImage
+      x-qits-raw: "the body is an image"
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Store an image that a person pastes into the agent's terminal (qits-5041).
       description: |
@@ -1008,6 +1028,12 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "500":
+          description: The files could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/files/content:
     get:
@@ -1044,6 +1070,12 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "500":
+          description: The files could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/detection:
     get:
@@ -1074,6 +1106,12 @@ paths:
         "404": {$ref: "#/components/responses/NoSuchAgent"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "500":
+          description: The files could not be read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/component-map:
     get:
@@ -1102,7 +1140,7 @@ paths:
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /projects/container/{projectId}/commands:
     get:
-      operationId: "projectListCommands"
+      operationId: projectListCommands
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The command list"
       parameters:
@@ -1127,31 +1165,31 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectCommandList"
         "400":
           description: "Invalid status"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Commands are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project commands
     post:
-      operationId: "launchCommand"
+      operationId: launchCommand
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Launch a declared action by id"
       parameters:
@@ -1165,6 +1203,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               required:
                 - "actionId"
@@ -1178,32 +1218,32 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectCommandEnvelope"
         "400":
           description: "actionId is missing or names no declared action"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Commands are not available yet, or the checkout is unavailable"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project commands
   /projects/container/{projectId}/commands/actions:
     get:
-      operationId: "listCommandActions"
+      operationId: listCommandActions
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "What this container declares"
       parameters:
@@ -1218,26 +1258,26 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectActionList"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Commands are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project commands
   /projects/container/{projectId}/commands/{commandId}:
     get:
-      operationId: "projectGetCommand"
+      operationId: projectGetCommand
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "One command"
       parameters:
@@ -1257,32 +1297,32 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectCommand"
         "404":
           description: "Command not found"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Commands are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project commands
   /projects/container/{projectId}/commands/{commandId}/log:
     get:
-      operationId: "projectGetCommandLog"
+      operationId: projectGetCommandLog
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Its captured output"
       parameters:
@@ -1321,38 +1361,38 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/CommandLog"
         "400":
           description: "Invalid severity or channel"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "404":
           description: "Command not found"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Commands are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project commands
   /projects/container/{projectId}/commands/{commandId}/terminate:
     post:
-      operationId: "projectTerminateCommand"
+      operationId: projectTerminateCommand
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "End it"
       parameters:
@@ -1371,6 +1411,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               properties: {}
               additionalProperties: true
@@ -1380,32 +1422,32 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectCommand"
         "404":
           description: "Command not found"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Commands are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project commands
   /projects/container/{projectId}/agents/available:
     get:
-      operationId: "listAvailableAgents"
+      operationId: listAvailableAgents
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The harnesses, and the default"
       parameters:
@@ -1420,26 +1462,26 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/AvailableAgents"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Coding agents are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project coding agents
   /projects/container/{projectId}/agents:
     post:
-      operationId: "launchAgent"
+      operationId: launchAgent
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Launch a coding agent"
       parameters:
@@ -1453,12 +1495,28 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               properties:
                 scope:
                   type: "string"
+                  description: "ACTIONS, REPOSITORY or PROJECT, in any case."
                 surface:
                   type: "string"
+                mode:
+                  type: "string"
+                  description: "CHAT or INTERACTIVE, in any case."
+                agentType:
+                  type: "string"
+                initialContext:
+                  type: "string"
+                resumeSessionId:
+                  type: "string"
+                fork:
+                  type: "boolean"
+                deliverTaskPrompt:
+                  type: "boolean"
               additionalProperties: true
       responses:
         "200":
@@ -1466,38 +1524,44 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectCommandEnvelope"
         "400":
           description: "The request names no scope or no surface, or is otherwise invalid"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "The session to resume belongs to a command that is gone"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           description: "The harness is not signed in"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/NotSignedIn"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Coding agents are not available yet, or qits has not yet sent session credentials"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project coding agents
   /projects/container/{projectId}/agents/sign-in:
     post:
-      operationId: "openAgentSignIn"
+      operationId: openAgentSignIn
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Open a harness's sign-in terminal"
       parameters:
@@ -1511,6 +1575,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               properties:
                 agentType:
@@ -1522,32 +1588,32 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectCommandEnvelope"
         "400":
           description: "Invalid agentType"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Coding agents are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project coding agents
   /projects/container/{projectId}/agent-sessions:
     get:
-      operationId: "listAgentSessions"
+      operationId: listAgentSessions
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The session lineage tree"
       parameters:
@@ -1562,26 +1628,26 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/ProjectAgentSessionTree"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
         "503":
           description: "Coding agents are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/Error"
       security:
         - bearerAuth: []
       tags:
         - project coding agents
   /projects/container/{projectId}/front-desk/prompt:
     post:
-      operationId: "promptFrontDesk"
+      operationId: promptFrontDesk
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Type a turn into the kept front desk, or queue it"
       parameters:
@@ -1595,6 +1661,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               required:
                 - "text"
@@ -1608,44 +1676,44 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskPrompted"
         "400":
           description: "text is missing or blank"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "409":
           description: "The front desk is not running"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "429":
           description: "The front desk inbox is full"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "The front desk is not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
         - front desk
   /projects/container/{projectId}/front-desk/last-answer:
     get:
-      operationId: "getFrontDeskLastAnswer"
+      operationId: getFrontDeskLastAnswer
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "What the kept front desk answered last"
       parameters:
@@ -1660,32 +1728,32 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskAnswer"
         "404":
           description: "No front desk is kept"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "The front desk is not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
         - front desk
   /projects/container/{projectId}/front-desk/turn:
     post:
-      operationId: "getFrontDeskTurn"
+      operationId: getFrontDeskTurn
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Whether a turn carrying a marker reached the desk's transcript"
       parameters:
@@ -1699,6 +1767,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               required:
                 - "marker"
@@ -1714,38 +1784,38 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskTurn"
         "400":
           description: "marker is missing or blank"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "404":
           description: "No command named and no front desk is kept"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "The front desk is not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
         - front desk
   /projects/container/{projectId}/front-desk/submit:
     post:
-      operationId: "submitFrontDesk"
+      operationId: submitFrontDesk
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Write one lone Enter into the kept front desk"
       parameters:
@@ -1759,6 +1829,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               properties: {}
               additionalProperties: true
@@ -1768,32 +1840,32 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskSubmitted"
         "409":
           description: "The front desk is not running"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "The front desk is not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
         - front desk
   /projects/container/{projectId}/named-agents:
     get:
-      operationId: "listNamedAgents"
+      operationId: listNamedAgents
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "The named agents the sessions frame names, with their reported state"
       parameters:
@@ -1808,26 +1880,26 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/NamedAgentList"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "Named agents are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
         - named agents
   /projects/container/{projectId}/named-agents/{name}/prompt:
     post:
-      operationId: "promptNamedAgent"
+      operationId: promptNamedAgent
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "Type a turn into a named agent, or queue it"
       parameters:
@@ -1846,6 +1918,8 @@ paths:
         content:
           application/json:
             schema:
+              # A member of another type is not looked at.
+              x-qits-raw: true
               type: "object"
               required:
                 - "text"
@@ -1859,50 +1933,50 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskPrompted"
         "400":
           description: "text is missing or blank, or the name is not a named agent's name"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "404":
           description: "The sessions frame names no such agent"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "409":
           description: "The named agent is not running"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "429":
           description: "The named agent's inbox is full"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "Named agents are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
         - named agents
   /projects/container/{projectId}/named-agents/{name}/last-answer:
     get:
-      operationId: "getNamedAgentLastAnswer"
+      operationId: getNamedAgentLastAnswer
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: "What a named agent answered last"
       parameters:
@@ -1922,31 +1996,31 @@ paths:
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskAnswer"
         "400":
           description: "The name is not a named agent's name"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "404":
           description: "The sessions frame names no such agent"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "500":
           description: "Internal error"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
         "503":
           description: "Named agents are not available yet"
           content:
             application/json:
               schema:
-                type: "object"
+                $ref: "#/components/schemas/DeskRefusal"
       security:
         - bearerAuth: []
       tags:
@@ -2107,6 +2181,8 @@ components:
             soft-degrades rather than answering 413, so the two are indistinguishable from the body
             alone. Say "too large or binary" unless the size is knowable another way.
         content:
+          # An empty file has an empty text, which is sent too.
+          x-qits-raw: true
           type: string
           description: Omitted entirely when `binary` is true.
     Generation:
@@ -2157,12 +2233,14 @@ components:
       required: [path, tests]
       properties:
         path: {type: string}
-        projectRoot:
-          type: string
-          description: The owning project's root; omitted when no project owns the file.
         tests:
           type: array
           items: {$ref: "#/components/schemas/TestLink"}
+        projectRoot:
+          # An empty root is sent too.
+          x-qits-raw: true
+          type: string
+          description: The owning project's root; omitted when no project owns the file.
     TestLink:
       type: object
       required: [path, kinds]
@@ -2250,32 +2328,32 @@ components:
         because inside the container it is ambient. `shortCommitHash` is likewise reproduced here —
         it was a mapper expression on the host rather than a stored column, and leaving it out
         would silently empty the Commands list's commit column.
-      required: [id, workspaceId, branch, actionName, status, interactive, kind, launchedAt, agentSessions]
+      required: [id, workspaceId, branch, actionName, status, interactive, kind, launchedAt,
+        agentSessions]
       properties:
         id: {type: string}
         workspaceId: {type: string}
         branch: {type: string}
         actionName: {type: string}
-        actionId:
-          type: string
-          description: Omitted for a run with no declared action behind it.
         status: {$ref: "#/components/schemas/CommandStatus"}
         interactive: {type: boolean}
         kind: {$ref: "#/components/schemas/CommandKind"}
         launchedAt: {type: string, format: date-time}
-        finishedAt:
-          type: string
-          format: date-time
-          description: Omitted while running.
-        exitCode:
-          type: integer
-          description: Omitted while running, and for a command that never produced one.
+        agentSessions:
+          type: array
+          items: {$ref: "#/components/schemas/AgentSessionRef"}
+          description: |
+            The ordered session lineage this command drove; empty for a non-agent command. The
+            **last** entry is the current session.
         commitHash:
           type: string
           description: The checkout's HEAD at launch; omitted when unknown.
         shortCommitHash:
           type: string
           description: The first seven characters of `commitHash`; omitted with it.
+        actionId:
+          type: string
+          description: Omitted for a run with no declared action behind it.
         agentSurface:
           $ref: "#/components/schemas/AgentSurface"
           description: |
@@ -2287,18 +2365,21 @@ components:
             This is what lets a caller stop matching a display string: before it, the only surface
             distinction that existed was carried in `actionName`.
         agentLaunchRecord:
+          # As the launch stored it.
+          x-qits-raw: true
           $ref: "#/components/schemas/AgentLaunchRecord"
           description: |
             What this session was **actually launched with**. **Omitted** for a non-agent command,
             for the sign-in terminal, and for every agent command launched before a launch recorded
             itself — omitted rather than null, so "no record" stays distinguishable from a session
             that ran with an empty configuration.
-        agentSessions:
-          type: array
-          items: {$ref: "#/components/schemas/AgentSessionRef"}
-          description: |
-            The ordered session lineage this command drove; empty for a non-agent command. The
-            **last** entry is the current session.
+        exitCode:
+          type: integer
+          description: Omitted while running, and for a command that never produced one.
+        finishedAt:
+          type: string
+          format: date-time
+          description: Omitted while running.
     AgentLaunchRecord:
       type: object
       description: |
@@ -2380,6 +2461,7 @@ components:
       properties:
         sessionId: {type: string}
         source: {$ref: "#/components/schemas/AgentSessionSource"}
+        recordedAt: {type: string, format: date-time}
         forkedFromSessionId:
           type: string
           description: Set on `FORKED` entries only; omitted otherwise.
@@ -2388,7 +2470,6 @@ components:
           description: |
             The harness's own reported JSONL path, authoritative over the computed convention.
             Omitted until the `SessionStart` hook's first report.
-        recordedAt: {type: string, format: date-time}
     AgentSessionSource:
       type: string
       description: |
@@ -2416,10 +2497,10 @@ components:
         content:
           type: string
           description: The raw line, which may contain ANSI escapes.
+        timestamp: {type: string, format: date-time}
         severity:
           $ref: "#/components/schemas/LogSeverity"
           description: Always omitted on this daemon — nothing classifies.
-        timestamp: {type: string, format: date-time}
     # --- coding agents -----------------------------------------------------------------------
     AgentType:
       type: string
@@ -2454,7 +2535,12 @@ components:
         - workspace.agent
         - epic.autonomous
         - ticket.dispatch
+        - project.delivery
+        - project.ui-builder
+        - project.agent
     SignInRequest:
+      # A name is taken in any case, and what is no text is not looked at.
+      x-qits-raw: true
       type: object
       description: |
         Optional whole. The usual caller is "the harness I was just refused for", which it knows
@@ -2469,6 +2555,8 @@ components:
       enum: [HELD, TYPED, TAKEN]
       description: What became of a message with an id; `POST …/turn` explains each.
     AgentTurnRequest:
+      # Checked in its own words.
+      x-qits-raw: true
       type: object
       description: |
         One user turn, delivered verbatim, and optionally its id. There is nothing about its purpose:
@@ -2508,12 +2596,19 @@ components:
         commandId:
           type: string
           description: The command the turn went to — after a restart, the new one.
+        kind:
+          $ref: "#/components/schemas/CommandKind"
+          description: |
+            Which arm carried it. `CHAT` read the text off stdin; `TERMINAL` had it typed into a
+            prompt, and the two fail differently.
         held:
           type: boolean
           description: True when an ad-hoc agent's turn waits for an idle harness; else left out.
         state:
           $ref: "#/components/schemas/AgentMessageState"
         takenAt:
+          # As the message keeps it.
+          x-qits-raw: true
           type: string
           format: date-time
           description: When the session took the message. With `TAKEN` only.
@@ -2525,12 +2620,9 @@ components:
             person can answer; a person has unsent text in the terminal; other text is being typed.
             Left out when an ad-hoc agent's message waits only for the harness to be idle or for the
             turns before it.
-        kind:
-          $ref: "#/components/schemas/CommandKind"
-          description: |
-            Which arm carried it. `CHAT` read the text off stdin; `TERMINAL` had it typed into a
-            prompt, and the two fail differently.
     AgentBlockedRequest:
+      # Checked in its own words.
+      x-qits-raw: true
       type: object
       description: |
         Whether this container's entity is BLOCKED, whole. Required and must be a JSON boolean — a
@@ -2546,6 +2638,8 @@ components:
             Why it is blocked: `EXPLICIT`, `AGENT_WAITING` or `BOTH`; null or absent is explicit.
             Passed through untouched — the library alone decides that `AGENT_WAITING` draws `⁉️`.
     AgentEntityRequest:
+      # Checked in its own words.
+      x-qits-raw: true
       type: object
       description: |
         What this container's entity is now, whole. `blocked` is required and a JSON boolean;
@@ -2654,6 +2748,8 @@ components:
           type: string
           description: Human-readable, and **not** a contract.
     SessionFileChunk:
+      # Checked in its own words.
+      x-qits-raw: true
       type: object
       required: [sessionId, file, offset, data]
       properties:
@@ -2746,7 +2842,8 @@ components:
         The report says which values it **enumerated**, not which are legal — a launch renders
         whatever string the configuration holds, so a full model id the harness never listed still
         works.
-      required: [harness, harnessVersion, models, modelsEnumerated, effortSupported, effortLevels, authenticated, authDetail, probeFailed, probeDetail]
+      required: [harness, harnessVersion, models, modelsEnumerated, effortSupported, effortLevels,
+        authenticated, authDetail, probeFailed, probeDetail]
       properties:
         harness: {$ref: "#/components/schemas/AgentType"}
         harnessVersion:
@@ -2790,13 +2887,15 @@ components:
           items: {$ref: "#/components/schemas/AgentSessionNode"}
     AgentSessionNode:
       type: object
-      required: [sessionId, subagents, children]
+      required: [sessionId, firstRecordedAt, newestCommandId, subagents, children]
       properties:
         sessionId: {type: string}
         firstRecordedAt:
+          # The harness's own words.
+          x-qits-raw: true
           type: string
           format: date-time
-          description: Omitted when nothing has dated the session yet.
+          description: Empty when nothing has dated the session yet.
         forkedFromSessionId:
           type: string
           description: The fork edge; omitted on a root.
@@ -2825,7 +2924,6 @@ components:
       required: [agentId, messageCount]
       properties:
         agentId: {type: string}
-        messageCount: {type: integer}
         agentType:
           type: string
           description: |
@@ -2834,7 +2932,12 @@ components:
         description:
           type: string
           description: Agent-produced free text, clamped to 1024 characters. Omitted when absent.
-        firstTimestamp: {type: string, format: date-time}
+        messageCount: {type: integer}
+        firstTimestamp:
+          # The harness's own words.
+          x-qits-raw: true
+          type: string
+          format: date-time
     PluginList:
       type: object
       required: [installed]
@@ -2854,6 +2957,8 @@ components:
           type: boolean
           description: False means installed but switched off, which is distinct from absent.
     RefinementRequest:
+      # What is no text is not looked at.
+      x-qits-raw: true
       type: object
       required: [transcript]
       properties:
@@ -2870,6 +2975,8 @@ components:
         prompt: {type: string}
     # --- agent worktrees -----------------------------------------------------------------------
     AgentWorktreeStart:
+      # Every member is checked in its own words, and names are taken in any case.
+      x-qits-raw: true
       type: object
       description: |
         What the host knows about the agent, whole. The credential travels in `env` and nowhere
@@ -2978,7 +3085,7 @@ components:
                 repository on the `AgentBranchPushed` frame.
     AgentWorktreeStarted:
       type: object
-      required: [agentId, path, commandId, launched, resumed]
+      required: [agentId, path, commandId, launched, resumed, sessionId]
       properties:
         agentId: {type: string}
         path:
@@ -3006,7 +3113,8 @@ components:
             same id.
     AgentWorktree:
       type: object
-      required: [agentId, path, harnessRunning, branches, dirty, unpushed]
+      required: [agentId, workId, wrapperBranch, path, harnessRunning, commandId, sessionId,
+        branches, dirty, unpushed]
       properties:
         agentId: {type: string}
         workId: {type: [string, "null"]}
@@ -3057,7 +3165,7 @@ components:
           description: The git host's branch is at `head`.
     CleanupCheck:
       type: object
-      required: [clean, dirty, unpushed, busy]
+      required: [clean, delivered, dirty, unpushed, inRelease, busy]
       properties:
         clean:
           type: boolean
@@ -3118,13 +3226,13 @@ components:
       required: [agentId, removed]
       properties:
         agentId: {type: string}
-        removed: {type: boolean, const: true}
+        removed: {type: boolean, description: Always true.}
     AgentInterrupted:
       type: object
       required: [agentId, interrupted]
       properties:
         agentId: {type: string}
-        interrupted: {type: boolean, const: true}
+        interrupted: {type: boolean, description: Always true.}
     InterruptRefused:
       type: object
       description: |
@@ -3134,6 +3242,218 @@ components:
       required: [error]
       properties:
         error: {type: string}
+    ProjectCommand:
+      type: object
+      description: "A command of the project's daemon; `Command` of the workspace half, with the project and the session's key."
+      required: [id, projectId, repoName, branch, actionName, status, interactive, kind,
+        launchedAt, agentSessions]
+      properties:
+        id:
+          type: string
+        projectId:
+          type: string
+        repoName:
+          type: string
+        branch:
+          type: string
+        actionName:
+          type: string
+        status:
+          $ref: "#/components/schemas/CommandStatus"
+        interactive:
+          type: boolean
+        kind:
+          $ref: "#/components/schemas/CommandKind"
+        launchedAt:
+          type: string
+          format: date-time
+        agentSessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentSessionRef"
+        agentSurface:
+          $ref: "#/components/schemas/AgentSurface"
+        sessionKey:
+          type: string
+        agentLaunchRecord:
+          $ref: "#/components/schemas/AgentLaunchRecord"
+          # As the launch stored it.
+          x-qits-raw: true
+        commitHash:
+          type: string
+        shortCommitHash:
+          type: string
+        actionId:
+          type: string
+        exitCode:
+          type: integer
+        finishedAt:
+          type: string
+          format: date-time
+    ProjectCommandEnvelope:
+      type: object
+      required: [command]
+      properties:
+        command:
+          $ref: "#/components/schemas/ProjectCommand"
+    ProjectCommandList:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectCommandEnvelope"
+    ProjectAction:
+      type: object
+      required: [id, name, interactive]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        interactive:
+          type: boolean
+    ProjectActionList:
+      type: object
+      required: [actions]
+      properties:
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectAction"
+    ProjectAgentSessionNode:
+      type: object
+      required: [sessionId, subagents, children]
+      properties:
+        sessionId:
+          type: string
+        firstRecordedAt:
+          type: string
+          format: date-time
+          x-qits-raw: true
+        forkedFromSessionId:
+          type: string
+        messageCount:
+          type: integer
+        newestCommandId:
+          type: string
+        sessionKey:
+          type: string
+        subagents:
+          type: array
+          items:
+            $ref: "#/components/schemas/AgentSubagent"
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectAgentSessionNode"
+    ProjectAgentSessionTree:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectAgentSessionNode"
+    DeskPrompted:
+      type: object
+      description: "Where a prompt went: to the session at once, or into the queue at `position`."
+      required: [commandId, state, delivered, queued, position]
+      properties:
+        commandId:
+          type: [string, "null"]
+        state:
+          type: [string, "null"]
+        delivered:
+          type: boolean
+        queued:
+          type: boolean
+        position:
+          type: [integer, "null"]
+          format: int32
+    DeskAnswer:
+      type: object
+      description: "The last thing the session said; each field is null while there is none."
+      required: [commandId, sessionId, state, text, at]
+      properties:
+        commandId:
+          type: [string, "null"]
+        sessionId:
+          type: [string, "null"]
+        state:
+          type: [string, "null"]
+        text:
+          type: [string, "null"]
+        at:
+          type: [string, "null"]
+          format: date-time
+          x-qits-raw: true
+    DeskTurn:
+      type: object
+      description: "Whether the session took the turn that carries the marker."
+      required: [commandId, keptCommandId, takenAt, queued, lastPromptAt, idleSince]
+      properties:
+        commandId:
+          type: string
+        keptCommandId:
+          type: [string, "null"]
+        takenAt:
+          type: [string, "null"]
+          format: date-time
+          x-qits-raw: true
+        queued:
+          type: boolean
+        lastPromptAt:
+          type: [string, "null"]
+          format: date-time
+          x-qits-raw: true
+        idleSince:
+          type: [string, "null"]
+          format: date-time
+          x-qits-raw: true
+    DeskSubmitted:
+      type: object
+      description: "Whether the lone Enter reached the session."
+      required: [commandId, submitted]
+      properties:
+        commandId:
+          type: [string, "null"]
+        submitted:
+          type: boolean
+    NamedAgent:
+      type: object
+      required: [name, key, surface, state, commandId, sessionId]
+      properties:
+        name:
+          type: string
+        key:
+          type: string
+        surface:
+          type: [string, "null"]
+        state:
+          type: string
+        commandId:
+          type: [string, "null"]
+        sessionId:
+          type: [string, "null"]
+    NamedAgentList:
+      type: object
+      required: [agents]
+      properties:
+        agents:
+          type: array
+          items:
+            $ref: "#/components/schemas/NamedAgent"
+    DeskRefusal:
+      type: object
+      description: "A refusal of the front desk and the named agents, said twice: callers read either. One that is not theirs has the message alone."
+      required: [message]
+      properties:
+        message:
+          type: string
+        reason:
+          type: string
 x-websockets:
   description: |
     Two sockets, served on this same server beside the REST routes and reached through the same

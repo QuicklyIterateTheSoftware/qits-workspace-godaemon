@@ -3,6 +3,7 @@ package files
 import (
 	"bytes"
 	"cmp"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"slices"
 	"strings"
 )
@@ -64,13 +65,13 @@ func (b *Browser) listRoot() (FileListing, error) {
 	for _, dir := range dirs {
 		lazyDirs = append(lazyDirs, LazyDir{
 			Path:       dir,
-			ChildCount: b.files.ChildCount(dir),
+			ChildCount: int64(b.files.ChildCount(dir)),
 		})
 	}
 	for _, sub := range scan.UninitializedSubmodules {
 		lazyDirs = append(lazyDirs, LazyDir{
 			Path:       sub,
-			ChildCount: b.files.ChildCount(sub),
+			ChildCount: int64(b.files.ChildCount(sub)),
 		})
 	}
 	slices.SortFunc(lazyDirs, func(a, b LazyDir) int {
@@ -119,7 +120,7 @@ func (b *Browser) listDirectory(path string) (FileListing, error) {
 		case EntryFile:
 			eager = append(eager, child.Path)
 		case EntryDirectory:
-			dirs = append(dirs, LazyDir{Path: child.Path, ChildCount: child.ChildCount})
+			dirs = append(dirs, LazyDir{Path: child.Path, ChildCount: int64(child.ChildCount)})
 		default:
 			// SYMLINK and OTHER skipped — never followed or surfaced.
 		}
@@ -179,7 +180,7 @@ func (b *Browser) ReadFile(path string) (FileContent, error) {
 		return FileContent{Path: path, Binary: true}, nil
 	}
 	text := string(data)
-	return FileContent{Path: path, Binary: false, Content: &text}, nil
+	return FileContent{Path: path, Binary: false, Content: enum.JSON(text)}, nil
 }
 
 func requireSafeRelativePath(path string) error {

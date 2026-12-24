@@ -12,7 +12,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -529,60 +528,37 @@ func TestAPIErrorPathsAndEdgeCases(t *testing.T) {
 		}
 	}
 
-	// writeDomainError branches.
+	// What becomes of an error: a refusal, or a 500.
 	for _, tc := range []struct {
 		err  error
 		want int
 	}{
-		{&AwaitingSessionCredentialsError{Key: "k"}, http.StatusServiceUnavailable},
+		{nil, 0},
 		{&MissingSessionCredentialError{Key: "k"}, http.StatusServiceUnavailable},
-		{codingagents.NewAgentNotSignedInError(codingagents.AgentTypeClaude), http.StatusConflict},
 		{commands.ErrCommandNotFound, http.StatusNotFound},
 		{commands.NewInvalidCommandRequestError("bad"), http.StatusBadRequest},
 		{commands.ErrCheckoutUnavailable, http.StatusServiceUnavailable},
-		{errors.New("boom"), http.StatusInternalServerError},
+		{errors.New("boom"), 0},
 	} {
-		rec := httptest.NewRecorder()
-		rt.api.writeDomainError(rec, "/test", tc.err)
-		if rec.Code != tc.want {
-			t.Fatalf("writeDomainError(%v): got %d, want %d", tc.err, rec.Code, tc.want)
+		if got := statusOf(tc.err); got != tc.want {
+			t.Fatalf("%v: %d, want %d", tc.err, got, tc.want)
 		}
 	}
-
-	// writePromptOutcome PromptFull -> 429.
-	rec := httptest.NewRecorder()
-	writePromptOutcome(rec, PromptOutcome{Kind: PromptFull}, "not running", "full")
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 for PromptFull, got %d", rec.Code)
-	}
-
-	// readJSONObject edge cases: nil body, empty body, read error, too large.
-	if obj, err := readJSONObject(&http.Request{Body: nil}); err != nil || len(obj) != 0 {
-		t.Fatalf("nil body: got %v, %v", obj, err)
-	}
-	if obj, err := readJSONObject(httptest.NewRequest(http.MethodPost, "/", strings.NewReader("   "))); err != nil || len(obj) != 0 {
-		t.Fatalf("blank body: got %v, %v", obj, err)
-	}
-	reqErr := httptest.NewRequest(http.MethodPost, "/", iotest.ErrReader(errors.New("read fail")))
-	if _, err := readJSONObject(reqErr); err == nil {
-		t.Fatalf("expected read error")
-	}
-	big := strings.NewReader(strings.Repeat("a", int(httpapi.DefaultMaxBodyBytes)+2))
-	if _, err := readJSONObject(httptest.NewRequest(http.MethodPost, "/", big)); err == nil {
-		t.Fatalf("expected too large error")
+	// Why a body cannot be read.
+	for err, want := range map[error]string{httpapi.ErrNoObject: "Expected a JSON body", httpapi.ErrTooLarge: "Request body too large",
+		errors.New("cut off"): "Could not read the request body"} {
+		if got := unreadable(err); statusOf(got) != http.StatusBadRequest || got.Error() != want {
+			t.Fatalf("%v: %v", err, got)
+		}
 	}
 
 	// parseAgentLaunchRequest valid values for all scopes/modes.
 	for _, scope := range []string{"ACTIONS", "REPOSITORY", "PROJECT"} {
 		for _, mode := range []string{"CHAT", "INTERACTIVE"} {
-			if _, err := parseAgentLaunchRequest(map[string]any{"scope": scope, "mode": mode}); err != nil {
+			if _, err := parseAgentLaunchRequest(map[string]json.RawMessage{"scope": json.RawMessage(`"` + scope + `"`), "mode": json.RawMessage(`"` + mode + `"`)}); err != nil {
 				t.Fatalf("unexpected error for %s/%s: %v", scope, mode, err)
 			}
 		}
-	}
-	// formatInstant zero value.
-	if formatInstant(time.Time{}) != "" {
-		t.Fatalf("expected empty string for zero time")
 	}
 	// parseNamedAgentPath edge cases.
 	if _, _, ok := parseNamedAgentPath("/named-agents/no-slash"); ok {
@@ -599,12 +575,5 @@ func TestAPIErrorPathsAndEdgeCases(t *testing.T) {
 	}, func(string) string { return "k1" })
 	if len(node.Children) != 1 || node.Children[0].SessionKey != "" || node.SessionKey != "k1" || node.Subagents == nil {
 		t.Fatalf("unexpected session node conversion: %+v", node)
-	}
-	// parseOptionalSeverity / parseOptionalChannel with valid values.
-	if _, err := parseOptionalSeverity("INFO"); err != nil {
-		t.Fatalf("unexpected severity error: %v", err)
-	}
-	if _, err := parseOptionalChannel("OUTPUT"); err != nil {
-		t.Fatalf("unexpected channel error: %v", err)
 	}
 }

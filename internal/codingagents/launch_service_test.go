@@ -756,14 +756,14 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 
 	// Launch chat via Launch().
 	chatCmd, err := svc.Launch(AgentLaunchRequest{
-		Scope:             AgentMcpScopeProject,
-		Surface:           AgentSurfaceEpicChat,
-		InitialContext:    "extra context",
-		AgentConfigDir:    agentDir,
-		Environment:       map[string]string{secrets.Token: "launch-tok", "EMPTY_DROP": ""},
-		SessionKey:        "ticket-1",
-		EntityID:          "qits-99",
-		EntityFacts:       &EntityFacts{Title: "Ticket 99", Status: "REFINED"},
+		Scope:          AgentMcpScopeProject,
+		Surface:        AgentSurfaceEpicChat,
+		InitialContext: "extra context",
+		AgentConfigDir: agentDir,
+		Environment:    map[string]string{secrets.Token: "launch-tok", "EMPTY_DROP": ""},
+		SessionKey:     "ticket-1",
+		EntityID:       "qits-99",
+		EntityFacts:    &EntityFacts{Title: "Ticket 99", Status: "REFINED"},
 	})
 	if err != nil {
 		t.Fatalf("Launch chat failed: %v", err)

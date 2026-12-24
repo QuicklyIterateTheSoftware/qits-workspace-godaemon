@@ -1,7 +1,6 @@
 package workspacemode
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +17,6 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/files"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 )
 
 type covAPIProcessRunner struct {
@@ -56,14 +54,18 @@ func (f *covAPIFakeCmds) LaunchChat(name, _ string, _ map[string]string, id stri
 	f.store.Put(cmd)
 	return cmd, nil
 }
-func (f *covAPIFakeCmds) ChatSend(string, string) bool                                     { return true }
-func (f *covAPIFakeCmds) ChatRename(string, string) bool                                   { return true }
-func (f *covAPIFakeCmds) SendKeystrokes(string, string) commands.GuardedInput             { return commands.GuardedInputWritten }
-func (f *covAPIFakeCmds) HasDraft(string) bool                                             { return false }
-func (f *covAPIFakeCmds) SendKeystrokesUnlessDraft(string, string) commands.GuardedInput   { return commands.GuardedInputWritten }
-func (f *covAPIFakeCmds) ReportAgentSession(string, string, string) error                  { return nil }
-func (f *covAPIFakeCmds) OwnsSession(string) bool                                          { return false }
-func (f *covAPIFakeCmds) AgentTypeForSession(string) (string, bool)                        { return "", false }
+func (f *covAPIFakeCmds) ChatSend(string, string) bool   { return true }
+func (f *covAPIFakeCmds) ChatRename(string, string) bool { return true }
+func (f *covAPIFakeCmds) SendKeystrokes(string, string) commands.GuardedInput {
+	return commands.GuardedInputWritten
+}
+func (f *covAPIFakeCmds) HasDraft(string) bool { return false }
+func (f *covAPIFakeCmds) SendKeystrokesUnlessDraft(string, string) commands.GuardedInput {
+	return commands.GuardedInputWritten
+}
+func (f *covAPIFakeCmds) ReportAgentSession(string, string, string) error { return nil }
+func (f *covAPIFakeCmds) OwnsSession(string) bool                         { return false }
+func (f *covAPIFakeCmds) AgentTypeForSession(string) (string, bool)       { return "", false }
 
 func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *commands.CommandStore, *AgentWorktrees, *AgentConfigCheckout, *bool, string) {
 	t.Helper()
@@ -519,36 +521,27 @@ func TestCovAPIAgentRoutesAndDomainErrors(t *testing.T) {
 		}
 	}
 
-	// writeDomainError branches.
-	errs := []struct {
-		err  error
-		want int
+	// What becomes of an error: a refusal, a conflict that names itself, or a 500.
+	for _, tc := range []struct {
+		err      error
+		status   int
+		conflict bool
 	}{
-		{newAgentWorktreeError(http.StatusConflict, "wt conflict"), http.StatusConflict},
-		{&UnknownAgentError{AgentID: "u1"}, http.StatusNotFound},
-		{files.NewError(files.ErrInvalidPath, "bad path", nil), http.StatusBadRequest},
-		{commands.ErrCommandNotFound, http.StatusNotFound},
-		{commands.ErrInvalidCommandRequest, http.StatusBadRequest},
-		{&codingagents.AgentNotSignedInError{Harness: codingagents.AgentTypeClaude}, http.StatusConflict},
-		{&SessionMissingError{SessionID: "s1"}, http.StatusConflict},
-		{&OffsetMismatchError{Size: 12}, http.StatusConflict},
-		{errors.New("unexpected boom"), http.StatusInternalServerError},
-	}
-	for _, tc := range errs {
-		rec := httptest.NewRecorder()
-		api.writeDomainError(rec, "/test", tc.err)
-		if rec.Code != tc.want {
-			t.Fatalf("writeDomainError(%T): got %d (%s), want %d", tc.err, rec.Code, rec.Body.String(), tc.want)
+		{nil, 0, false},
+		{newAgentWorktreeError(http.StatusConflict, "wt conflict"), http.StatusConflict, false},
+		{&UnknownAgentError{AgentID: "u1"}, http.StatusNotFound, false},
+		{errNoFiles, http.StatusNotFound, false},
+		{files.NewError(files.ErrInvalidPath, "bad path", nil), http.StatusBadRequest, false},
+		{commands.ErrCommandNotFound, http.StatusNotFound, false},
+		{commands.ErrInvalidCommandRequest, http.StatusBadRequest, false},
+		{&codingagents.AgentNotSignedInError{Harness: codingagents.AgentTypeClaude}, 0, true},
+		{&SessionMissingError{SessionID: "s1"}, 0, true},
+		{&OffsetMismatchError{Size: 12}, 0, true},
+		{errors.New("unexpected boom"), 0, false},
+	} {
+		if status, _ := refusalOf(tc.err); status != tc.status || (conflictOf(tc.err) != nil) != tc.conflict {
+			t.Fatalf("%T: %d %v", tc.err, status, conflictOf(tc.err))
 		}
-	}
-
-	// readBodyString nil body & oversized body.
-	if s, err := readBodyString(&http.Request{}); err != nil || s != "" {
-		t.Fatalf("expected empty nil body, got %q %v", s, err)
-	}
-	big := bytes.NewReader(bytes.Repeat([]byte("a"), int(httpapi.DefaultMaxBodyBytes)+2))
-	if _, err := readBodyString(&http.Request{Body: io.NopCloser(big)}); err == nil {
-		t.Fatal("expected body too large error")
 	}
 	// objRequiredInt64 float branch & invalid.
 	if n, ok := objRequiredInt64(map[string]json.RawMessage{"o": json.RawMessage(`12.0`)}, "o"); !ok || n != 12 {

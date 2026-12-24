@@ -1,10 +1,10 @@
 package projectmode
 
 import (
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 	"reflect"
 	"strings"
 	"testing"

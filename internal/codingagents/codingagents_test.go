@@ -34,24 +34,26 @@ type staticDefaults struct {
 	agentType AgentType
 }
 
-func (d staticDefaults) DefaultAgentType() AgentType                           { return d.agentType }
-func (d staticDefaults) ActivityTrackingEnabled() bool                         { return true }
-func (d staticDefaults) RefinementModel() string                               { return "" }
+func (d staticDefaults) DefaultAgentType() AgentType   { return d.agentType }
+func (d staticDefaults) ActivityTrackingEnabled() bool { return true }
+func (d staticDefaults) RefinementModel() string       { return "" }
 func (d staticDefaults) Resolve(req AgentType) AgentType {
 	if req != "" {
 		return req
 	}
 	return d.agentType
 }
-func (d staticDefaults) SurfaceConfigurations() *AgentSurfaceConfigurations    { return ShippedSurfaceConfigurations() }
-func (d staticDefaults) AmbientFacts() map[string]string                       { return nil }
-func (d staticDefaults) EntityID() string                                      { return "" }
-func (d staticDefaults) EntityBlocked() bool                                   { return false }
-func (d staticDefaults) EntityTitle() string                                   { return "" }
-func (d staticDefaults) EntityStatus() string                                  { return "" }
-func (d staticDefaults) WorkLinksEnabled() bool                                { return true }
-func (d staticDefaults) WorkLinkProjects() []string                            { return nil }
-func (d staticDefaults) PlatformDomain() string                                { return "" }
+func (d staticDefaults) SurfaceConfigurations() *AgentSurfaceConfigurations {
+	return ShippedSurfaceConfigurations()
+}
+func (d staticDefaults) AmbientFacts() map[string]string { return nil }
+func (d staticDefaults) EntityID() string                { return "" }
+func (d staticDefaults) EntityBlocked() bool             { return false }
+func (d staticDefaults) EntityTitle() string             { return "" }
+func (d staticDefaults) EntityStatus() string            { return "" }
+func (d staticDefaults) WorkLinksEnabled() bool          { return true }
+func (d staticDefaults) WorkLinkProjects() []string      { return nil }
+func (d staticDefaults) PlatformDomain() string          { return "" }
 
 func TestAgentConfigurationDocumentV2AndDisabledPlugins(t *testing.T) {
 	raw := `{
@@ -448,11 +450,11 @@ func TestTerminalTurnsAndGate(t *testing.T) {
 
 func TestGoldenMasterJSONShapes(t *testing.T) {
 	// Verify our DTO JSON matches the golden master keys verbatim.
-	mc := 12
+	mc := int64(12)
 	sessResp := ListAgentSessionsResponse{
 		Sessions: []AgentSessionNodeDTO{{
 			SessionID:       "00000000-0000-4000-8000-00000000a002",
-			FirstRecordedAt: "2026-10-01T12:00:01Z",
+			FirstRecordedAt: json.RawMessage(`"2026-10-01T12:00:01Z"`),
 			MessageCount:    &mc,
 			NewestCommandID: "00000000-0000-4000-8000-00000000a001",
 			Subagents:       []AgentSubagentDTO{},
@@ -474,13 +476,7 @@ func TestGoldenMasterJSONShapes(t *testing.T) {
 		t.Fatalf("unexpected ListPluginsResponse JSON: %s", string(pb))
 	}
 
-	avail := AvailableAgentsResponse{
-		Agents:       AllAgentTypes(),
-		DefaultAgent: AgentTypeClaude,
-		ImageVersion: "contract",
-		ReportedBy:   "qits-workspace-daemon",
-		Capabilities: []HarnessCapabilities{ShippedHarnessCapabilities(AgentTypeClaude, "")},
-	}
+	avail := Available(AgentTypeClaude, "contract", "qits-workspace-daemon", []HarnessCapabilities{ShippedHarnessCapabilities(AgentTypeClaude, "")})
 	ab, _ := json.Marshal(avail)
 	for _, k := range []string{`"agents"`, `"defaultAgent"`, `"imageVersion"`, `"reportedBy"`, `"capabilities"`, `"modelsEnumerated"`, `"effortSupported"`, `"effortLevels"`, `"authenticated"`, `"authDetail"`, `"probeFailed"`, `"probeDetail"`} {
 		if !strings.Contains(string(ab), k) {

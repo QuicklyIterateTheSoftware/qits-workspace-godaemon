@@ -500,9 +500,9 @@ func TestCovWPAgentConfigCheckoutFull(t *testing.T) {
 
 	// Checkout on branch that does not yet exist on origin (branches from origin/main).
 	tree, ok := c.Ensure("agent-1", "ticket/cfg-1", cfg, map[string]string{
-		"QITS_TOKEN":        "tok",
-		"GIT_AUTHOR_NAME":   "Agent",
-		"GIT_AUTHOR_EMAIL":  "agent@example.com",
+		"QITS_TOKEN":       "tok",
+		"GIT_AUTHOR_NAME":  "Agent",
+		"GIT_AUTHOR_EMAIL": "agent@example.com",
 	}, "qits-123")
 	if !ok {
 		t.Fatal("expected Ensure ok")

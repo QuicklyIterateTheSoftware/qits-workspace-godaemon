@@ -41,10 +41,10 @@ func ParseAngularComponents(componentFile, source string) []ComponentMapEntry {
 			continue
 		}
 
-		var templateFile *string
+		templateFile := ""
 		if raw, ok := firstGroup(templateURLRe, window); ok {
 			if resolved, valid := resolveRelative(componentFile, raw); valid {
-				templateFile = &resolved
+				templateFile = resolved
 			}
 		}
 
@@ -106,20 +106,10 @@ func parseSelectors(raw string) []ComponentSelector {
 		if elem == "" && attr == "" {
 			continue
 		}
-		var elemPtr *string
-		if elem != "" {
-			lower := strings.ToLower(elem)
-			elemPtr = &lower
-		}
-		var attrPtr *string
-		if attr != "" {
-			name, _, _ := strings.Cut(attr, "=")
-			name = strings.TrimSpace(name)
-			attrPtr = &name
-		}
+		name, _, _ := strings.Cut(attr, "=")
 		selectors = append(selectors, ComponentSelector{
-			Element:   elemPtr,
-			Attribute: attrPtr,
+			Element:   strings.ToLower(elem),
+			Attribute: strings.TrimSpace(name),
 		})
 	}
 	return selectors

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"strings"
 	"time"
 )
@@ -358,58 +360,15 @@ func NewInvalidCommandRequestError(msg string) error {
 
 // --- JSON wire format matching Java's CommandJson verbatim ---------------------
 
-// CommandJSON matches Java's CommandJson.command(...) / host CommandDto wire shape.
-type CommandJSON struct {
-	ID                string                `json:"id"`
-	WorkspaceID       string                `json:"workspaceId"`
-	Branch            string                `json:"branch"`
-	ActionName        string                `json:"actionName"`
-	Status            CommandStatus         `json:"status"`
-	Interactive       bool                  `json:"interactive"`
-	Kind              CommandKind           `json:"kind"`
-	LaunchedAt        string                `json:"launchedAt"`
-	AgentSessions     []AgentSessionRefJSON `json:"agentSessions"`
-	CommitHash        string                `json:"commitHash,omitempty"`
-	ShortCommitHash   string                `json:"shortCommitHash,omitempty"`
-	ActionID          string                `json:"actionId,omitempty"`
-	AgentSurface      string                `json:"agentSurface,omitempty"`
-	AgentLaunchRecord json.RawMessage       `json:"agentLaunchRecord,omitempty"`
-	ExitCode          *int                  `json:"exitCode,omitempty"`
-	FinishedAt        string                `json:"finishedAt,omitempty"`
-}
-
-// AgentSessionRefJSON matches Java's CommandJson.agentSession(...) wire shape.
-type AgentSessionRefJSON struct {
-	SessionID           string             `json:"sessionId"`
-	Source              AgentSessionSource `json:"source"`
-	RecordedAt          string             `json:"recordedAt"`
-	ForkedFromSessionID string             `json:"forkedFromSessionId,omitempty"`
-	TranscriptPath      string             `json:"transcriptPath,omitempty"`
-}
-
-// CommandEnvelope is the {"command": ...} wrapper used by POST responses and list entries.
-type CommandEnvelope struct {
-	Command CommandJSON `json:"command"`
-}
-
-// ListCommandsResponse matches GET /commands: {"entries": [{"command": ...}]}.
-type ListCommandsResponse struct {
-	Entries []CommandEnvelope `json:"entries"`
-}
-
-// CommandLogLineJSON matches Java's CommandJson.log(...) entry shape.
-type CommandLogLineJSON struct {
-	Sequence  int64       `json:"sequence"`
-	Channel   LogChannel  `json:"channel"`
-	Content   string      `json:"content"`
-	Timestamp string      `json:"timestamp"`
-	Severity  LogSeverity `json:"severity,omitempty"`
-}
-
-// CommandLogResponse matches GET /commands/{id}/log: {"lines": [...]}.
-type CommandLogResponse struct {
-	Lines []CommandLogLineJSON `json:"lines"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	CommandJSON          = apigen.Command
+	AgentSessionRefJSON  = apigen.AgentSessionRef
+	CommandEnvelope      = apigen.CommandEnvelope
+	ListCommandsResponse = apigen.CommandList
+	CommandLogLineJSON   = apigen.CommandLogLine
+	CommandLogResponse   = apigen.CommandLog
+)
 
 // ShortCommitHash returns the first 7 chars of commitHash (or the full string if shorter).
 func ShortCommitHash(commitHash string) string {
@@ -420,13 +379,6 @@ func ShortCommitHash(commitHash string) string {
 }
 
 // formatISO formats t in UTC RFC3339Nano matching Java's Instant.toString().
-func formatISO(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339Nano)
-}
-
 // ToJSON converts a Command into the exact CommandDto wire representation,
 // with the workspace's id beside the command's own fields.
 func (c Command) ToJSON(workspaceID string) CommandJSON {
@@ -434,8 +386,8 @@ func (c Command) ToJSON(workspaceID string) CommandJSON {
 	for i, s := range c.AgentSessions {
 		sessions[i] = AgentSessionRefJSON{
 			SessionID:           s.SessionID,
-			Source:              s.Source,
-			RecordedAt:          formatISO(s.RecordedAt),
+			Source:              enum.Of(apigen.ParseAgentSessionSource, s.Source),
+			RecordedAt:          s.RecordedAt.UTC(),
 			ForkedFromSessionID: s.ForkedFromSessionID,
 			TranscriptPath:      s.TranscriptPath,
 		}
@@ -445,19 +397,20 @@ func (c Command) ToJSON(workspaceID string) CommandJSON {
 		WorkspaceID:     workspaceID,
 		Branch:          c.Branch,
 		ActionName:      c.ActionName,
-		Status:          c.Status,
+		Status:          enum.Of(apigen.ParseCommandStatus, c.Status),
 		Interactive:     c.Interactive,
-		Kind:            c.Kind,
-		LaunchedAt:      formatISO(c.LaunchedAt),
+		Kind:            enum.Of(apigen.ParseCommandKind, c.Kind),
+		LaunchedAt:      c.LaunchedAt.UTC(),
 		AgentSessions:   sessions,
 		CommitHash:      c.CommitHash,
 		ShortCommitHash: ShortCommitHash(c.CommitHash),
 		ActionID:        c.ActionID,
-		AgentSurface:    c.AgentSurface,
-		ExitCode:        c.ExitCode,
+		AgentSurface:    enum.Of(apigen.ParseAgentSurface, c.AgentSurface),
+		ExitCode:        Int64Of(c.ExitCode),
 	}
 	if c.FinishedAt != nil {
-		out.FinishedAt = formatISO(*c.FinishedAt)
+		at := c.FinishedAt.UTC()
+		out.FinishedAt = &at
 	}
 	if rec := strings.TrimSpace(c.AgentLaunchRecord); rec != "" {
 		// Only emit if it decodes as a JSON object (matching CommandJson.putLaunchRecord).
@@ -489,10 +442,10 @@ func ToCommandLogResponse(lines []CommandLogLine) CommandLogResponse {
 	for i, l := range lines {
 		out[i] = CommandLogLineJSON{
 			Sequence:  l.Sequence,
-			Channel:   l.Channel,
+			Channel:   enum.Of(apigen.ParseLogChannel, l.Channel),
 			Content:   l.Content,
-			Timestamp: formatISO(l.Timestamp),
-			Severity:  l.Severity,
+			Timestamp: l.Timestamp.UTC(),
+			Severity:  enum.Of(apigen.ParseLogSeverity, l.Severity),
 		}
 	}
 	return CommandLogResponse{Lines: out}
@@ -531,3 +484,12 @@ func (s LogSeverity) String() string { return string(s) }
 func (s AgentSessionSource) String() string { return string(s) }
 
 var _ = fmt.Sprintf
+
+// Int64Of is n as an answer has it.
+func Int64Of(n *int) *int64 {
+	if n == nil {
+		return nil
+	}
+	v := int64(*n)
+	return &v
+}

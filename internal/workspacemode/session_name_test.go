@@ -243,10 +243,10 @@ func TestWhatHasNoNameToSet(t *testing.T) {
 			t.Errorf("%s %s %s: %d %s", tc.method, tc.agent, tc.body, w.Code, w.Body)
 		}
 	}
-	if req, err := parseStartRequest(`{"agentId":"a","adhoc":true,"wrapperBranch":"external/a","sessionName":"a 1/2"}`); err != nil || req.SessionName != "a 1/2" {
+	if req, err := parseStartRequest(membersOf(t, `{"agentId":"a","adhoc":true,"wrapperBranch":"external/a","sessionName":"a 1/2"}`)); err != nil || req.SessionName != "a 1/2" {
 		t.Fatalf("%+v %v", req, err)
 	}
-	if _, err := parseStartRequest(`{"agentId":"a","adhoc":true,"wrapperBranch":"external/a","sessionName":1}`); err == nil {
+	if _, err := parseStartRequest(membersOf(t, `{"agentId":"a","adhoc":true,"wrapperBranch":"external/a","sessionName":1}`)); err == nil {
 		t.Fatal("a number for a name")
 	}
 }

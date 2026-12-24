@@ -189,14 +189,14 @@ func TestHeldTurnsReachAnAgentStartedAgainAsAChat(t *testing.T) {
 }
 
 func TestAdhocStartRequest(t *testing.T) {
-	req, err := parseStartRequest(`{"agentId":"a","wrapperBranch":"external/a","adhoc":true}`)
+	req, err := parseStartRequest(membersOf(t, `{"agentId":"a","wrapperBranch":"external/a","adhoc":true}`))
 	if err != nil || !req.Adhoc || req.WorkID != "" {
 		t.Fatalf("%+v %v", req, err)
 	}
-	if _, err := parseStartRequest(`{"agentId":"a","wrapperBranch":"external/a","adhoc":"yes"}`); err == nil {
+	if _, err := parseStartRequest(membersOf(t, `{"agentId":"a","wrapperBranch":"external/a","adhoc":"yes"}`)); err == nil {
 		t.Fatal("a word is no boolean")
 	}
-	if _, err := parseStartRequest(`{"agentId":"a","adhoc":true}`); err == nil {
+	if _, err := parseStartRequest(membersOf(t, `{"agentId":"a","adhoc":true}`)); err == nil {
 		t.Fatal("an ad-hoc agent needs a branch")
 	}
 }
@@ -231,4 +231,14 @@ func TestOnlyAdhocAnswersNameTheNewFields(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), "adhoc") {
 		t.Fatalf("%s %v", raw, err)
 	}
+}
+
+// membersOf are the members of a request's body.
+func membersOf(t *testing.T, body string) map[string]json.RawMessage {
+	t.Helper()
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &obj); err != nil {
+		t.Fatal(err)
+	}
+	return obj
 }

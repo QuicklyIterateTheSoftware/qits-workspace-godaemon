@@ -6,6 +6,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"regexp"
 	"slices"
 	"strings"
@@ -1150,46 +1152,15 @@ func DefaultWorkLinkProjects(entityID string) []string {
 
 // --- Wire DTOs matching golden masters ---
 
-// InstalledPluginDTO matches listPlugins.json.
-type InstalledPluginDTO struct {
-	PluginID string `json:"pluginId"`
-	Enabled  bool   `json:"enabled"`
-}
-
-// ListPluginsResponse matches GET /agents/plugins golden master.
-type ListPluginsResponse struct {
-	Installed []InstalledPluginDTO `json:"installed"`
-}
-
-// AgentSubagentDTO matches the subagents entries in listAgentSessions.json.
-type AgentSubagentDTO struct {
-	AgentID        string `json:"agentId"`
-	AgentType      string `json:"agentType,omitempty"`
-	Description    string `json:"description,omitempty"`
-	MessageCount   int    `json:"messageCount"`
-	FirstTimestamp string `json:"firstTimestamp,omitempty"`
-}
-
-// AgentSessionNodeDTO matches the sessions entries in listAgentSessions.json.
-type AgentSessionNodeDTO struct {
-	SessionID           string                `json:"sessionId"`
-	FirstRecordedAt     string                `json:"firstRecordedAt"`
-	ForkedFromSessionID string                `json:"forkedFromSessionId,omitempty"`
-	MessageCount        *int                  `json:"messageCount,omitempty"`
-	NewestCommandID     string                `json:"newestCommandId"`
-	Subagents           []AgentSubagentDTO    `json:"subagents"`
-	Children            []AgentSessionNodeDTO `json:"children"`
-}
-
-// ListAgentSessionsResponse matches GET /agents/sessions golden master.
-type ListAgentSessionsResponse struct {
-	Sessions []AgentSessionNodeDTO `json:"sessions"`
-}
-
-// RefinePromptResponse matches POST /agents/refine-prompt golden master.
-type RefinePromptResponse struct {
-	Prompt string `json:"prompt"`
-}
+// The shapes of the API, as docs/openapi.yml has them.
+type (
+	InstalledPluginDTO        = apigen.InstalledPlugin
+	ListPluginsResponse       = apigen.PluginList
+	AgentSubagentDTO          = apigen.AgentSubagent
+	AgentSessionNodeDTO       = apigen.AgentSessionNode
+	ListAgentSessionsResponse = apigen.AgentSessionTree
+	RefinePromptResponse      = apigen.Refinement
+)
 
 // HarnessCapabilities matches availableAgents.json capabilities[] entries.
 type HarnessCapabilities struct {
@@ -1205,15 +1176,6 @@ type HarnessCapabilities struct {
 	ProbeDetail      string    `json:"probeDetail"`
 }
 
-// AvailableAgentsResponse matches GET /agents/available golden master.
-type AvailableAgentsResponse struct {
-	Agents       []AgentType           `json:"agents"`
-	DefaultAgent AgentType             `json:"defaultAgent"`
-	ImageVersion string                `json:"imageVersion"`
-	ReportedBy   string                `json:"reportedBy"`
-	Capabilities []HarnessCapabilities `json:"capabilities"`
-}
-
 var (
 	// ClaudeModels is the shipped alias set (Claude has no listing command).
 	ClaudeModels = []string{"opus", "sonnet", "haiku", "fable"}
@@ -1222,6 +1184,21 @@ var (
 	// KimiModels is intentionally empty (models come from container config.toml).
 	KimiModels = []string{}
 )
+
+// Available is the answer about the harnesses a container has.
+func Available(byDefault AgentType, imageVersion, reportedBy string, reports []HarnessCapabilities) apigen.AvailableAgents {
+	out := apigen.AvailableAgents{Agents: []apigen.AgentType{}, DefaultAgent: enum.Of(apigen.ParseAgentType, byDefault),
+		ImageVersion: imageVersion, ReportedBy: reportedBy, Capabilities: make([]apigen.HarnessCapabilities, len(reports))}
+	for _, t := range AllAgentTypes() {
+		out.Agents = append(out.Agents, enum.Of(apigen.ParseAgentType, t))
+	}
+	for i, c := range reports {
+		out.Capabilities[i] = apigen.HarnessCapabilities{Harness: enum.Of(apigen.ParseAgentType, c.Harness), HarnessVersion: c.HarnessVersion,
+			Models: c.Models, ModelsEnumerated: c.ModelsEnumerated, EffortSupported: c.EffortSupported, EffortLevels: c.EffortLevels,
+			Authenticated: c.Authenticated, AuthDetail: c.AuthDetail, ProbeFailed: c.ProbeFailed, ProbeDetail: c.ProbeDetail}
+	}
+	return out
+}
 
 // ShippedHarnessCapabilities returns the usable fallback report for a failed probe.
 func ShippedHarnessCapabilities(harness AgentType, why string) HarnessCapabilities {

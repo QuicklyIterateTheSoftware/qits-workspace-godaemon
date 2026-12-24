@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/files"
 )
 
@@ -240,10 +241,12 @@ type inflatedSize struct {
 	size     int64
 }
 
-func (i inflatedSize) Git(args ...string) (string, error)    { return i.delegate.Git(args...) }
+func (i inflatedSize) Git(args ...string) (string, error)     { return i.delegate.Git(args...) }
 func (i inflatedSize) List(dir string) ([]files.Entry, error) { return i.delegate.List(dir) }
 func (i inflatedSize) ChildCount(dir string) int              { return i.delegate.ChildCount(dir) }
-func (i inflatedSize) ResolvesInsideRoot(path string) bool    { return i.delegate.ResolvesInsideRoot(path) }
+func (i inflatedSize) ResolvesInsideRoot(path string) bool {
+	return i.delegate.ResolvesInsideRoot(path)
+}
 func (i inflatedSize) Stat(path string) files.Entry {
 	e := i.delegate.Stat(path)
 	e.Size = i.size
@@ -264,13 +267,13 @@ func TestReadFileTextBinaryOversizedAndErrors(t *testing.T) {
 	mustMkdir(t, filepath.Join(root, "sub"))
 
 	fc, err := browser.ReadFile("readme.md")
-	if err != nil || fc.Binary || fc.Content == nil || *fc.Content != "# Title\n\nbody\n" {
+	if err != nil || fc.Binary || string(fc.Content) != `"# Title\n\nbody\n"` {
 		t.Fatalf("ReadFile(readme.md) = %+v, %v", fc, err)
 	}
 
 	// Empty text file must emit "content":"" (not omitted).
 	empty, err := browser.ReadFile("empty.txt")
-	if err != nil || empty.Binary || empty.Content == nil || *empty.Content != "" {
+	if err != nil || empty.Binary || string(empty.Content) != `""` {
 		t.Fatalf("ReadFile(empty.txt) = %+v, %v", empty, err)
 	}
 	rawEmpty, _ := json.Marshal(empty)
@@ -416,7 +419,7 @@ func TestGoldenMasterFileListingAndContentJSON(t *testing.T) {
 	fc := files.FileContent{
 		Path:    "src/main/java/app/Login.java",
 		Binary:  false,
-		Content: &content,
+		Content: enum.JSON(content),
 	}
 	gotRead, err := json.MarshalIndent(fc, "", "  ")
 	if err != nil {

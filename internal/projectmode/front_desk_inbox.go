@@ -638,4 +638,3 @@ func AnswerOf(commandID string, state *string, lines []string) FrontDeskAnswer {
 		At:        at,
 	}
 }
-

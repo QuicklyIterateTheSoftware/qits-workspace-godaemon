@@ -100,9 +100,9 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		stoppedByDaemon:      stopped,
 		now:                  now,
 		logger:               logger,
-		lastByCommand:       make(map[string]AgentActivity),
-		graceTimers:         make(map[string]*graceEntry),
-		backgroundByCommand: make(map[string]struct{}),
+		lastByCommand:        make(map[string]AgentActivity),
+		graceTimers:          make(map[string]*graceEntry),
+		backgroundByCommand:  make(map[string]struct{}),
 	}
 }
 

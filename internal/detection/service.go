@@ -1,6 +1,8 @@
 package detection
 
 import (
+	"encoding/json"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -99,10 +101,9 @@ func (s *DetectionService) scan() (Detection, error) {
 			continue
 		}
 		owner := OwningProject(path, projects)
-		var projectRoot *string
+		var projectRoot json.RawMessage
 		if owner != nil {
-			r := owner.Root
-			projectRoot = &r
+			projectRoot = enum.JSON(owner.Root)
 		}
 		testLinks := make([]TestLink, 0, len(tests))
 		for _, t := range tests {

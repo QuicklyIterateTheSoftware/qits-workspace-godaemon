@@ -27,9 +27,9 @@ type covARNoopChatProtocol struct{}
 func (covARNoopChatProtocol) Start(_ commands.ChatWire, onEnd func()) {
 	go onEnd()
 }
-func (covARNoopChatProtocol) SendUser(string)  {}
+func (covARNoopChatProtocol) SendUser(string)    {}
 func (covARNoopChatProtocol) Rename(string) bool { return true }
-func (covARNoopChatProtocol) Close() error     { return nil }
+func (covARNoopChatProtocol) Close() error       { return nil }
 
 type covARProcessRunner struct {
 	exec func(argv []string, cwd string, env map[string]string, timeout time.Duration) (codingagents.ProcessResult, error)
@@ -43,30 +43,30 @@ func (f covARProcessRunner) Exec(argv []string, cwd string, env map[string]strin
 }
 
 type covARFakeAgentCommands struct {
-	mu             sync.Mutex
-	store          *commands.CommandStore
-	launchErr      error
-	launchSeq      atomic.Int64
-	chatSendOK     bool
-	chatRenameOK   bool
-	keystrokesOK   bool
-	hasDraft       bool
-	guarded        commands.GuardedInput
-	reportErr      error
-	ownsSession    bool
-	agentType      string
-	agentTypeOK    bool
-	lastScript     string
-	lastEnv        map[string]string
+	mu              sync.Mutex
+	store           *commands.CommandStore
+	launchErr       error
+	launchSeq       atomic.Int64
+	chatSendOK      bool
+	chatRenameOK    bool
+	keystrokesOK    bool
+	hasDraft        bool
+	guarded         commands.GuardedInput
+	reportErr       error
+	ownsSession     bool
+	agentType       string
+	agentTypeOK     bool
+	lastScript      string
+	lastEnv         map[string]string
 	lastInteractive bool
-	lastChat       bool
-	lastCommandID  string
-	lastName       string
-	lastRename     string
-	lastChatText   string
-	lastReport     string
-	launchKind     commands.CommandKind
-	onLaunch       func(cmd commands.Command)
+	lastChat        bool
+	lastCommandID   string
+	lastName        string
+	lastRename      string
+	lastChatText    string
+	lastReport      string
+	launchKind      commands.CommandKind
+	onLaunch        func(cmd commands.Command)
 }
 
 func (f *covARFakeAgentCommands) newCmd(id, name string, kind commands.CommandKind, agentType string, sess *commands.AgentSessionRef) commands.Command {
@@ -205,11 +205,11 @@ func (f *covARFakeAgentCommands) AgentTypeForSession(string) (string, bool) {
 }
 
 type covARFakePlugins struct {
-	mu        sync.Mutex
-	installed map[string]struct{}
-	listErr   error
+	mu         sync.Mutex
+	installed  map[string]struct{}
+	listErr    error
 	installErr error
-	calls     []string
+	calls      []string
 }
 
 func (p *covARFakePlugins) InstalledIDs() (map[string]struct{}, error) {

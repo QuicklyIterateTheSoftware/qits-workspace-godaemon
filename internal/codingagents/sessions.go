@@ -1,9 +1,11 @@
 package codingagents
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"slices"
 	"sort"
 	"strings"
@@ -119,7 +121,7 @@ type sessionNode struct {
 	newestCommandID     string
 	firstRecordedAt     time.Time
 	forkedFromSessionID string
-	messageCount        *int
+	messageCount        *int64
 	subagents           []AgentSubagentDTO
 	children            []*sessionNode
 }
@@ -131,14 +133,14 @@ func (n *sessionNode) toDTO() AgentSessionNodeDTO {
 	}
 	sort.Slice(subs, func(i, j int) bool {
 		ti, tj := subs[i].FirstTimestamp, subs[j].FirstTimestamp
-		if ti != tj {
-			if ti == "" {
+		if !bytes.Equal(ti, tj) {
+			if ti == nil {
 				return false
 			}
-			if tj == "" {
+			if tj == nil {
 				return true
 			}
-			return ti < tj
+			return bytes.Compare(ti, tj) < 0
 		}
 		return subs[i].AgentID < subs[j].AgentID
 	})
@@ -157,7 +159,7 @@ func (n *sessionNode) toDTO() AgentSessionNodeDTO {
 	}
 	return AgentSessionNodeDTO{
 		SessionID:           n.sessionID,
-		FirstRecordedAt:     first,
+		FirstRecordedAt:     enum.JSON(first),
 		ForkedFromSessionID: n.forkedFromSessionID,
 		MessageCount:        n.messageCount,
 		NewestCommandID:     n.newestCommandID,
@@ -198,7 +200,7 @@ func (s *AgentSessionQueryService) SessionTree() []AgentSessionNodeDTO {
 				continue
 			}
 			if stat.AgentID == "" {
-				mc := stat.MessageCount
+				mc := int64(stat.MessageCount)
 				n.messageCount = &mc
 			} else {
 				first := ""
@@ -209,8 +211,8 @@ func (s *AgentSessionQueryService) SessionTree() []AgentSessionNodeDTO {
 					AgentID:        stat.AgentID,
 					AgentType:      stat.AgentType,
 					Description:    stat.Description,
-					MessageCount:   stat.MessageCount,
-					FirstTimestamp: first,
+					MessageCount:   int64(stat.MessageCount),
+					FirstTimestamp: enum.Text(first),
 				})
 			}
 		}
