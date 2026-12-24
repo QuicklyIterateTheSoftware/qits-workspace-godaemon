@@ -109,19 +109,12 @@ func (s *PromptRefinementService) Refine(transcript, preamble string) (string, e
 		return "", fmt.Errorf("Prompt refinement timed out after %ds", int(refinementTimeout.Seconds()))
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("Prompt refinement failed (exit %d): %s", res.ExitCode, tailText(res.Stderr, 500))
+		// Its stderr stays out, as a shell and a harness quote the prompt.
+		return "", fmt.Errorf("Prompt refinement failed (exit %d)", res.ExitCode)
 	}
 	prompt := strings.TrimSpace(res.Stdout)
 	if prompt == "" {
 		return "", fmt.Errorf("Prompt refinement produced no output")
 	}
 	return prompt, nil
-}
-
-func tailText(text string, maxLen int) string {
-	stripped := strings.TrimSpace(text)
-	if len(stripped) <= maxLen {
-		return stripped
-	}
-	return stripped[len(stripped)-maxLen:]
 }

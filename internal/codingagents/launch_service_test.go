@@ -435,9 +435,9 @@ func TestPromptRefinementService(t *testing.T) {
 		t.Fatalf("expected timeout error, got %v", err)
 	}
 	failRunner := &fakeRunner{fn: func(_ []string, _ string, _ map[string]string) ProcessResult {
-		return ProcessResult{ExitCode: 2, Stderr: strings.Repeat("x", 600)}
+		return ProcessResult{ExitCode: 2, Stderr: "bash: line 1: `claude -p the prompt'"}
 	}}
-	if _, err := NewPromptRefinementService(failRunner, nil, nil, "", ws).Refine("hi", "pre"); err == nil || !strings.Contains(err.Error(), "exit 2") {
+	if _, err := NewPromptRefinementService(failRunner, nil, nil, "", ws).Refine("hi", "pre"); err == nil || !strings.Contains(err.Error(), "exit 2") || strings.Contains(err.Error(), "prompt'") {
 		t.Fatalf("expected exit error, got %v", err)
 	}
 	emptyRunner := &fakeRunner{fn: func(_ []string, _ string, _ map[string]string) ProcessResult {

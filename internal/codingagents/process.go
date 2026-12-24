@@ -93,7 +93,8 @@ func (e *LocalProcessExecutor) Exec(
 				TimedOut: false,
 			}, nil
 		}
-		return ProcessResult{}, fmt.Errorf("failed to start process %v: %w", command, err)
+		// Only the program: its arguments can hold a prompt.
+		return ProcessResult{}, fmt.Errorf("failed to start process %s: %w", command[0], err)
 	}
 	return ProcessResult{
 		ExitCode: 0,
