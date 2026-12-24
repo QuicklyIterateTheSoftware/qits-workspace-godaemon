@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 func TestLogBufferRingEvictionAndOffset(t *testing.T) {
@@ -89,7 +91,7 @@ func TestCommandLogBufferAndService(t *testing.T) {
 	for i := 1; i <= 5; i++ {
 		buf.Append(CommandLogLine{
 			Sequence:  int64(i),
-			Channel:   LogChannelOutput,
+			Channel:   apigen.LogChannelOutput,
 			Content:   string(rune('a' + i - 1)),
 			Timestamp: now,
 		})
@@ -102,42 +104,42 @@ func TestCommandLogBufferAndService(t *testing.T) {
 		t.Fatalf("unexpected retained lines: %+v", all)
 	}
 
-	before := buf.ChannelBefore(LogChannelOutput, 5)
+	before := buf.ChannelBefore(apigen.LogChannelOutput, 5)
 	if len(before) != 2 || before[0].Sequence != 3 || before[1].Sequence != 4 {
 		t.Fatalf("unexpected ChannelBefore: %+v", before)
 	}
 
 	store := NewCommandStore()
-	classifier := func(line string) (LogSeverity, bool) {
+	classifier := func(line string) (apigen.LogSeverity, bool) {
 		if strings.Contains(line, "ERR") {
-			return LogSeverityError, true
+			return apigen.LogSeverityError, true
 		}
-		return "", false
+		return apigen.LogSeverity{}, false
 	}
 	svc := NewCommandLogService(store, classifier)
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	svc.Append("cmd-1", 1, LogChannelStdin, "ERR should not be classified", t0)
-	svc.Append("cmd-1", 2, LogChannelOutput, "ERR boom", t0.Add(time.Second))
-	svc.Append("cmd-1", 3, LogChannelOutput, "ok line", t0.Add(2*time.Second))
+	svc.Append("cmd-1", 1, apigen.LogChannelStdin, "ERR should not be classified", t0)
+	svc.Append("cmd-1", 2, apigen.LogChannelOutput, "ERR boom", t0.Add(time.Second))
+	svc.Append("cmd-1", 3, apigen.LogChannelOutput, "ok line", t0.Add(2*time.Second))
 
-	if lines := svc.Log("cmd-1", LogSeverityError, ""); len(lines) != 1 || lines[0].Sequence != 2 {
+	if lines := svc.Log("cmd-1", apigen.LogSeverityError, apigen.LogChannel{}); len(lines) != 1 || lines[0].Sequence != 2 {
 		t.Fatalf("expected only OUTPUT ERR classified, got %+v", lines)
 	}
 
 	// ChatLog falls back to OUTPUT when no TRANSCRIPT exists.
-	chatFallback := svc.ChatLog("cmd-1", "")
+	chatFallback := svc.ChatLog("cmd-1", apigen.LogSeverity{})
 	if len(chatFallback) != 2 {
 		t.Fatalf("expected 2 OUTPUT lines in ChatLog fallback, got %d", len(chatFallback))
 	}
 
 	// Once TRANSCRIPT exists, ChatLog merges transcript + error-result OUTPUT lines only.
 	errResult := `{"type":"result","subtype":"error","is_error":true,"result":"boom"}`
-	svc.Append("cmd-1", 4, LogChannelOutput, errResult, t0.Add(1500*time.Millisecond))
+	svc.Append("cmd-1", 4, apigen.LogChannelOutput, errResult, t0.Add(1500*time.Millisecond))
 	svc.ImportLines([]PendingLogLine{
-		{CommandID: "cmd-1", Sequence: 100, Channel: LogChannelTranscript, Content: `{"type":"user","text":"hi"}`, Timestamp: t0.Add(1 * time.Second)},
-		{CommandID: "cmd-1", Sequence: 101, Channel: LogChannelTranscript, Content: `{"type":"assistant","text":"bye"}`, Timestamp: t0.Add(3 * time.Second)},
+		{CommandID: "cmd-1", Sequence: 100, Channel: apigen.LogChannelTranscript, Content: `{"type":"user","text":"hi"}`, Timestamp: t0.Add(1 * time.Second)},
+		{CommandID: "cmd-1", Sequence: 101, Channel: apigen.LogChannelTranscript, Content: `{"type":"assistant","text":"bye"}`, Timestamp: t0.Add(3 * time.Second)},
 	})
-	merged := svc.ChatLog("cmd-1", "")
+	merged := svc.ChatLog("cmd-1", apigen.LogSeverity{})
 	if len(merged) != 3 {
 		t.Fatalf("expected 3 merged chat lines, got %+v", merged)
 	}
@@ -145,7 +147,7 @@ func TestCommandLogBufferAndService(t *testing.T) {
 		t.Fatalf("expected error result interleaved at index 1, got %+v", merged)
 	}
 
-	removed := svc.DeleteChannel("cmd-1", LogChannelTranscript)
+	removed := svc.DeleteChannel("cmd-1", apigen.LogChannelTranscript)
 	if removed != 2 {
 		t.Fatalf("DeleteChannel removed %d, want 2", removed)
 	}

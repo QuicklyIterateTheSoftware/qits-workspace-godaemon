@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents/acp"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
@@ -310,7 +311,7 @@ func (s *AgentLaunchService) Launch(req AgentLaunchRequest) (commands.Command, e
 	if req.Fork && strings.TrimSpace(req.ResumeSessionID) == "" {
 		return commands.Command{}, commands.NewInvalidCommandRequestError("fork requires resumeSessionId")
 	}
-	if req.ModeOrDefault() == AgentLaunchModeInteractive {
+	if req.ModeOrDefault() == apigen.AgentLaunchModeInteractive {
 		return s.LaunchInteractive(req)
 	}
 	return s.LaunchChat(req)
@@ -342,12 +343,12 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	cfg := s.configurationFor(surface)
 	var factory commands.ChatProtocolFactory
 	switch agentType {
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		acpCfg := s.BuildAcpSessionConfig(req.Scope, surface, pinned, false, req.Environment)
 		factory = func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
 			return acp.NewAcpChatProtocol(proc, acpCfg)
 		}
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		factory = s.agyChatProtocol(pinned)
 	default:
 		factory = s.claudeChatProtocol(pinned, surface, cfg, entityKey)
@@ -363,7 +364,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 		factory,
 		commands.AgentLaunchMetadata{
 			AgentType:    agentType.String(),
-			AgentSurface: surface.Key(),
+			AgentSurface: surface.String(),
 			LaunchRecord: rendered.Record.ToJSON(),
 			Redactions:   rendered.Redactions,
 		},
@@ -391,22 +392,22 @@ func (s *AgentLaunchService) LaunchAutonomous(name, agentConfigDir string) (comm
 	if err != nil {
 		return commands.Command{}, err
 	}
-	rendered, err := s.RenderedAutonomousChat(AgentMcpScopeRepository, AgentSurfaceEpicAutonomous, pinned, agentType, agentConfigDir)
+	rendered, err := s.RenderedAutonomousChat(AgentMcpScopeRepository, apigen.AgentSurfaceEpicAutonomous, pinned, agentType, agentConfigDir)
 	if err != nil {
 		return commands.Command{}, err
 	}
-	cfg := s.configurationFor(AgentSurfaceEpicAutonomous)
+	cfg := s.configurationFor(apigen.AgentSurfaceEpicAutonomous)
 	var factory commands.ChatProtocolFactory
 	switch agentType {
-	case AgentTypeKimi:
-		acpCfg := s.BuildAcpSessionConfig(AgentMcpScopeRepository, AgentSurfaceEpicAutonomous, pinned, true, nil)
+	case apigen.AgentTypeKimi:
+		acpCfg := s.BuildAcpSessionConfig(AgentMcpScopeRepository, apigen.AgentSurfaceEpicAutonomous, pinned, true, nil)
 		factory = func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
 			return acp.NewAcpChatProtocol(proc, acpCfg)
 		}
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		factory = s.agyChatProtocol(pinned)
 	default:
-		factory = s.claudeChatProtocol(pinned, AgentSurfaceEpicAutonomous, cfg, containerEntityKey)
+		factory = s.claudeChatProtocol(pinned, apigen.AgentSurfaceEpicAutonomous, cfg, containerEntityKey)
 	}
 
 	cmd, err := s.commands.LaunchChat(
@@ -419,7 +420,7 @@ func (s *AgentLaunchService) LaunchAutonomous(name, agentConfigDir string) (comm
 		factory,
 		commands.AgentLaunchMetadata{
 			AgentType:    agentType.String(),
-			AgentSurface: AgentSurfaceEpicAutonomous.Key(),
+			AgentSurface: apigen.AgentSurfaceEpicAutonomous.String(),
 			LaunchRecord: rendered.Record.ToJSON(),
 			Redactions:   rendered.Redactions,
 		},
@@ -427,7 +428,7 @@ func (s *AgentLaunchService) LaunchAutonomous(name, agentConfigDir string) (comm
 	if err != nil {
 		return commands.Command{}, err
 	}
-	s.trackRenameable(cmd.ID, AgentSurfaceEpicAutonomous, containerEntityKey)
+	s.trackRenameable(cmd.ID, apigen.AgentSurfaceEpicAutonomous, containerEntityKey)
 	if s.transcriptTail != nil {
 		s.transcriptTail.StartTail(cmd.ID, agentType)
 	}
@@ -445,7 +446,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		return commands.Command{}, err
 	}
 	agentType := s.resolveHarness(req.ResumeSessionID, req.AgentType)
-	if !agentType.SupportsFork() && req.Fork {
+	if !SupportsFork(agentType) && req.Fork {
 		return commands.Command{}, commands.NewInvalidCommandRequestError("fork is not supported by " + agentLabel(agentType))
 	}
 	if err := s.requireSignedIn(agentType); err != nil {
@@ -474,7 +475,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	if rendered.Record.RemoteControlName != "" && !req.PersonLed {
 		tracked = &interactiveName{
 			entityKey:  entityKey,
-			surfaceKey: surface.Key(),
+			surfaceKey: surface.String(),
 			carried:    rendered.Record.RemoteControlName,
 		}
 		s.mu.Lock()
@@ -497,7 +498,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		},
 		commands.AgentLaunchMetadata{
 			AgentType:    agentType.String(),
-			AgentSurface: surface.Key(),
+			AgentSurface: surface.String(),
 			LaunchRecord: rendered.Record.ToJSON(),
 			Redactions:   rendered.Redactions,
 		},
@@ -522,16 +523,16 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 
 // LaunchLogin launches an interactive sign-in terminal for agentType.
 // Returns *ClaudeLoginHeldByEgressError when Claude credentials hold qits-egress's placeholder.
-func (s *AgentLaunchService) LaunchLogin(agentType AgentType) (commands.Command, error) {
-	if agentType == AgentTypeClaude && ClaudeLoginHeldByEgress(s.claudeMount) {
+func (s *AgentLaunchService) LaunchLogin(agentType apigen.AgentType) (commands.Command, error) {
+	if agentType == apigen.AgentTypeClaude && ClaudeLoginHeldByEgress(s.claudeMount) {
 		return commands.Command{}, NewClaudeLoginHeldByEgressError()
 	}
 	spec := s.RenderLogin(agentType)
 	name := "Claude sign-in"
 	switch agentType {
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		name = "Kimi sign-in"
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		name = "Antigravity sign-in"
 	}
 	return s.commands.LaunchAgent(
@@ -547,19 +548,19 @@ func (s *AgentLaunchService) LaunchLogin(agentType AgentType) (commands.Command,
 }
 
 // RenderLogin renders the login terminal LaunchSpec with credential-volume env overlay.
-func (s *AgentLaunchService) RenderLogin(agentType AgentType) LaunchSpec {
+func (s *AgentLaunchService) RenderLogin(agentType apigen.AgentType) LaunchSpec {
 	env := make(map[string]string)
 	if strings.TrimSpace(s.claudeMount) != "" {
-		if agentType.UsesHomeMount() {
+		if UsesHomeMount(agentType) {
 			env["HOME"] = s.claudeMount
-		} else if agentType == AgentTypeKimi {
+		} else if agentType == apigen.AgentTypeKimi {
 			env["KIMI_CODE_HOME"] = s.claudeMount + "/.kimi-code"
 		}
 	}
 	switch agentType {
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return LaunchSpec{Script: "exec kimi login", Interactive: true, Environment: env}
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return LaunchSpec{Script: "exec agy login", Interactive: true, Environment: env}
 	default:
 		return LaunchSpec{Script: "exec claude" + NoAttributionFlag(), Interactive: true, Environment: env}
@@ -567,20 +568,20 @@ func (s *AgentLaunchService) RenderLogin(agentType AgentType) LaunchSpec {
 }
 
 // PinSession generates a command ID and initial AgentSessionRef (or validates resume/fork).
-func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agentType AgentType) (PinnedSession, error) {
+func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agentType apigen.AgentType) (PinnedSession, error) {
 	commandID := uuid.NewString()
 	if resumeSessionID == "" {
 		if fork {
 			return PinnedSession{}, commands.NewInvalidCommandRequestError("fork requires resumeSessionId")
 		}
-		if !agentType.PinsSessionID() {
+		if !PinsSessionID(agentType) {
 			return PinnedSession{CommandID: commandID, Ref: nil}, nil
 		}
 		return PinnedSession{
 			CommandID: commandID,
 			Ref: &commands.AgentSessionRef{
 				SessionID:  uuid.NewString(),
-				Source:     commands.AgentSessionSourcePinned,
+				Source:     apigen.AgentSessionSourcePinned,
 				RecordedAt: time.Now().UTC(),
 			},
 		}, nil
@@ -593,14 +594,14 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 			"Session " + resumeSessionID + " was not started in this container and cannot be resumed here")
 	}
 	if fork {
-		if !agentType.SupportsFork() {
+		if !SupportsFork(agentType) {
 			return PinnedSession{}, commands.NewInvalidCommandRequestError("fork is not supported by " + agentLabel(agentType))
 		}
 		return PinnedSession{
 			CommandID: commandID,
 			Ref: &commands.AgentSessionRef{
 				SessionID:           uuid.NewString(),
-				Source:              commands.AgentSessionSourceForked,
+				Source:              apigen.AgentSessionSourceForked,
 				ForkedFromSessionID: resumeSessionID,
 				RecordedAt:          time.Now().UTC(),
 			},
@@ -610,7 +611,7 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 		CommandID: commandID,
 		Ref: &commands.AgentSessionRef{
 			SessionID:  resumeSessionID,
-			Source:     commands.AgentSessionSourceResumed,
+			Source:     apigen.AgentSessionSourceResumed,
 			RecordedAt: time.Now().UTC(),
 		},
 	}, nil
@@ -619,7 +620,7 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 // BuildAcpSessionConfig constructs the ACP session config for a Kimi chat launch.
 func (s *AgentLaunchService) BuildAcpSessionConfig(
 	scope AgentMcpScope,
-	surface AgentSurface,
+	surface apigen.AgentSurface,
 	pinned PinnedSession,
 	readOnly bool,
 	env map[string]string,
@@ -652,7 +653,7 @@ func (s *AgentLaunchService) BuildAcpSessionConfig(
 		))
 	}
 	resumeID := ""
-	if pinned.Ref != nil && pinned.Ref.Source == commands.AgentSessionSourceResumed {
+	if pinned.Ref != nil && pinned.Ref.Source == apigen.AgentSessionSourceResumed {
 		resumeID = pinned.Ref.SessionID
 	}
 	cmdID := pinned.CommandID
@@ -667,7 +668,7 @@ func (s *AgentLaunchService) BuildAcpSessionConfig(
 }
 
 // RenderChat renders the chat LaunchSpec without spawning.
-func (s *AgentLaunchService) RenderChat(scope AgentMcpScope, surface AgentSurface, pinned PinnedSession, agentType AgentType) (LaunchSpec, error) {
+func (s *AgentLaunchService) RenderChat(scope AgentMcpScope, surface apigen.AgentSurface, pinned PinnedSession, agentType apigen.AgentType) (LaunchSpec, error) {
 	r, err := s.RenderedChat(scope, surface, pinned, agentType, "", nil, containerEntityKey)
 	return r.Spec, err
 }
@@ -675,9 +676,9 @@ func (s *AgentLaunchService) RenderChat(scope AgentMcpScope, surface AgentSurfac
 // RenderedChat renders the chat LaunchSpec together with its AgentLaunchRecord and redactions.
 func (s *AgentLaunchService) RenderedChat(
 	scope AgentMcpScope,
-	surface AgentSurface,
+	surface apigen.AgentSurface,
 	pinned PinnedSession,
-	agentType AgentType,
+	agentType apigen.AgentType,
 	agentConfigDir string,
 	env map[string]string,
 	entityKey string,
@@ -686,7 +687,7 @@ func (s *AgentLaunchService) RenderedChat(
 }
 
 // RenderAutonomousChat renders the autonomous chat LaunchSpec without spawning.
-func (s *AgentLaunchService) RenderAutonomousChat(scope AgentMcpScope, surface AgentSurface, pinned PinnedSession, agentType AgentType) (LaunchSpec, error) {
+func (s *AgentLaunchService) RenderAutonomousChat(scope AgentMcpScope, surface apigen.AgentSurface, pinned PinnedSession, agentType apigen.AgentType) (LaunchSpec, error) {
 	r, err := s.RenderedAutonomousChat(scope, surface, pinned, agentType, "")
 	return r.Spec, err
 }
@@ -694,16 +695,16 @@ func (s *AgentLaunchService) RenderAutonomousChat(scope AgentMcpScope, surface A
 // RenderedAutonomousChat renders the autonomous chat LaunchSpec with its record and redactions.
 func (s *AgentLaunchService) RenderedAutonomousChat(
 	scope AgentMcpScope,
-	surface AgentSurface,
+	surface apigen.AgentSurface,
 	pinned PinnedSession,
-	agentType AgentType,
+	agentType apigen.AgentType,
 	agentConfigDir string,
 ) (RenderedLaunch, error) {
 	return s.render(scope, surface, pinned, agentType, false, true, "", agentConfigDir, nil, containerEntityKey)
 }
 
 // RenderInteractive renders the interactive LaunchSpec without spawning.
-func (s *AgentLaunchService) RenderInteractive(scope AgentMcpScope, surface AgentSurface, initialContext string, pinned PinnedSession, agentType AgentType) (LaunchSpec, error) {
+func (s *AgentLaunchService) RenderInteractive(scope AgentMcpScope, surface apigen.AgentSurface, initialContext string, pinned PinnedSession, agentType apigen.AgentType) (LaunchSpec, error) {
 	r, err := s.RenderedInteractive(scope, surface, initialContext, pinned, agentType, "", nil, containerEntityKey)
 	return r.Spec, err
 }
@@ -711,10 +712,10 @@ func (s *AgentLaunchService) RenderInteractive(scope AgentMcpScope, surface Agen
 // RenderedInteractive renders the interactive LaunchSpec with its record and redactions.
 func (s *AgentLaunchService) RenderedInteractive(
 	scope AgentMcpScope,
-	surface AgentSurface,
+	surface apigen.AgentSurface,
 	initialContext string,
 	pinned PinnedSession,
-	agentType AgentType,
+	agentType apigen.AgentType,
 	agentConfigDir string,
 	env map[string]string,
 	entityKey string,
@@ -724,9 +725,9 @@ func (s *AgentLaunchService) RenderedInteractive(
 
 func (s *AgentLaunchService) render(
 	scope AgentMcpScope,
-	surface AgentSurface,
+	surface apigen.AgentSurface,
 	pinned PinnedSession,
-	agentType AgentType,
+	agentType apigen.AgentType,
 	interactive, unattended bool,
 	initialContext, agentConfigDir string,
 	environment map[string]string,
@@ -750,15 +751,15 @@ func (s *AgentLaunchService) render(
 		return RenderedLaunch{}, err
 	}
 	for _, srv := range attached.Servers {
-		if srv.Key == QitsMCPKey && len(srv.Headers) == 0 && agentType.UsesHomeMount() {
+		if srv.Key == QitsMCPKey && len(srv.Headers) == 0 && UsesHomeMount(agentType) {
 			continue
 		}
 		agent.McpServer(srv.Key, HTTPMcpWithHeaders(srv.URL, srv.Headers))
-		if agentType == AgentTypeClaude && srv.Key == QitsMCPKey {
+		if agentType == apigen.AgentTypeClaude && srv.Key == QitsMCPKey {
 			agent.AllowedTools(QitsPreApprovedTools)
 		}
 	}
-	if agentType.SupportsLocalMcp() && s.mcpServers != nil {
+	if SupportsLocalMcp(agentType) && s.mcpServers != nil {
 		for _, srv := range s.mcpServers.LocalServers() {
 			agent.McpServer(srv.Key, StdioMcp(srv.Command))
 			agent.AllowedTools(srv.AllowedTools)
@@ -798,29 +799,29 @@ func (s *AgentLaunchService) render(
 
 func (s *AgentLaunchService) configureAgent(
 	agent CodingAgent,
-	agentType AgentType,
+	agentType apigen.AgentType,
 	pinned PinnedSession,
 	cfg AgentSurfaceConfiguration,
 	interactive bool,
 	agentConfigDir string,
 	entityKey string,
 ) {
-	if agentType.UsesHomeMount() && strings.TrimSpace(s.claudeMount) != "" {
+	if UsesHomeMount(agentType) && strings.TrimSpace(s.claudeMount) != "" {
 		agent.Environment("HOME", s.claudeMount)
 	}
-	if agentType == AgentTypeClaude && agentConfigDir != "" {
+	if agentType == apigen.AgentTypeClaude && agentConfigDir != "" {
 		agent.AgentConfig(agentConfigDir, LaunchEnabledPlugins(s.claudeMount, agentConfigDir))
 	}
-	if agentType == AgentTypeClaude && len(cfg.DisabledPlugins) > 0 {
+	if agentType == apigen.AgentTypeClaude && len(cfg.DisabledPlugins) > 0 {
 		agent.DisabledPlugins(cfg.DisabledPlugins)
 	}
 	if pinned.Ref != nil {
 		switch pinned.Ref.Source {
-		case commands.AgentSessionSourcePinned:
+		case apigen.AgentSessionSourcePinned:
 			agent.SessionID(pinned.Ref.SessionID)
-		case commands.AgentSessionSourceResumed:
+		case apigen.AgentSessionSourceResumed:
 			agent.Resume(pinned.Ref.SessionID)
-		case commands.AgentSessionSourceForked:
+		case apigen.AgentSessionSourceForked:
 			agent.Resume(pinned.Ref.ForkedFromSessionID).Fork(pinned.Ref.SessionID)
 		}
 	}
@@ -833,7 +834,7 @@ func (s *AgentLaunchService) configureAgent(
 	if prompt := cfg.SystemPromptAppendix(); prompt != "" {
 		agent.AppendSystemPrompt(prompt)
 	}
-	if cfg.PermissionMode == AgentPermissionModeSkipPermissions {
+	if cfg.PermissionMode == apigen.AgentLaunchRecordPermissionModeSkipPermissions {
 		agent.SkipPermissions()
 	}
 	if strings.TrimSpace(cfg.Model) != "" {
@@ -842,7 +843,7 @@ func (s *AgentLaunchService) configureAgent(
 	if strings.TrimSpace(cfg.Effort) != "" {
 		agent.Effort(cfg.Effort)
 	}
-	if cfg.Surface == AgentSurfaceProjectWork.Key() {
+	if cfg.Surface == apigen.AgentSurfaceProjectWork.String() {
 		agent.Autocompact(ProjectWorkAutocompact)
 	}
 	if interactive && cfg.RemoteControl {
@@ -852,7 +853,7 @@ func (s *AgentLaunchService) configureAgent(
 
 func (s *AgentLaunchService) buildLaunchRecord(
 	cfg AgentSurfaceConfiguration,
-	agentType AgentType,
+	agentType apigen.AgentType,
 	rendered CodingAgent,
 	attached AttachedServers,
 	pinned PinnedSession,
@@ -865,17 +866,17 @@ func (s *AgentLaunchService) buildLaunchRecord(
 			ReadOnly: strings.Contains(srv.URL, ReadOnlyMarker),
 		})
 	}
-	if agentType.SupportsLocalMcp() && s.mcpServers != nil {
+	if SupportsLocalMcp(agentType) && s.mcpServers != nil {
 		for _, srv := range s.mcpServers.LocalServers() {
 			servers = append(servers, AttachedServer{Server: srv.Key, ReadOnly: false})
 		}
 	}
 	rcName := ""
-	if cfg.RemoteControl && agentType.SupportsRemoteControl() {
+	if cfg.RemoteControl && SupportsRemoteControl(agentType) {
 		rcName = s.remoteName(pinned, entityKey, cfg.Surface)
 	}
 	effort := ""
-	if agentType.SupportsEffort() {
+	if SupportsEffort(agentType) {
 		effort = cfg.Effort
 	}
 	notes := append([]string(nil), rendered.RenderNotes()...)
@@ -907,7 +908,7 @@ func (s *AgentLaunchService) agyChatProtocol(pinned PinnedSession) commands.Chat
 			transcriptPath := ""
 			if strings.TrimSpace(mount) != "" {
 				transcriptPath = filepath.Join(
-					configDirFor(mount, AgentTypeAgy),
+					configDirFor(mount, apigen.AgentTypeAgy),
 					NewAgyCodeAgent().TranscriptPath(ContainerCwd, sessionID),
 				)
 			}
@@ -918,7 +919,7 @@ func (s *AgentLaunchService) agyChatProtocol(pinned PinnedSession) commands.Chat
 
 func (s *AgentLaunchService) claudeChatProtocol(
 	pinned PinnedSession,
-	surface AgentSurface,
+	surface apigen.AgentSurface,
 	cfg AgentSurfaceConfiguration,
 	entityKey string,
 ) commands.ChatProtocolFactory {
@@ -928,7 +929,7 @@ func (s *AgentLaunchService) claudeChatProtocol(
 		}
 	}
 	return func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
-		name := s.sessionName(entityKey, surface.Key())
+		name := s.sessionName(entityKey, surface.String())
 		s.mu.Lock()
 		s.namedAtSpawn[pinned.CommandID] = name
 		s.mu.Unlock()
@@ -936,18 +937,18 @@ func (s *AgentLaunchService) claudeChatProtocol(
 	}
 }
 
-func (s *AgentLaunchService) trackRenameable(commandID string, surface AgentSurface, entityKey string) {
+func (s *AgentLaunchService) trackRenameable(commandID string, surface apigen.AgentSurface, entityKey string) {
 	s.mu.Lock()
 	named, ok := s.namedAtSpawn[commandID]
 	delete(s.namedAtSpawn, commandID)
 	if ok {
-		s.renameableChats[commandID] = chatName{entityKey: entityKey, surfaceKey: surface.Key()}
+		s.renameableChats[commandID] = chatName{entityKey: entityKey, surfaceKey: surface.String()}
 	}
 	s.mu.Unlock()
 	if !ok {
 		return
 	}
-	current := s.sessionName(entityKey, surface.Key())
+	current := s.sessionName(entityKey, surface.String())
 	if current != named {
 		s.commands.ChatRename(commandID, current)
 	}
@@ -1017,7 +1018,7 @@ func (s *AgentLaunchService) initialPrompt(cfg AgentSurfaceConfiguration) string
 	return RenderPromptTemplate(cfg.InitialPrompt, facts)
 }
 
-func (s *AgentLaunchService) resolveHarness(resumeSessionID string, explicit AgentType) AgentType {
+func (s *AgentLaunchService) resolveHarness(resumeSessionID string, explicit apigen.AgentType) apigen.AgentType {
 	if resumeSessionID != "" {
 		if raw, ok := s.commands.AgentTypeForSession(resumeSessionID); ok {
 			if parsed, ok := ParseAgentType(raw); ok {
@@ -1028,20 +1029,20 @@ func (s *AgentLaunchService) resolveHarness(resumeSessionID string, explicit Age
 	if s.defaults != nil {
 		return s.defaults.Resolve(explicit)
 	}
-	if explicit != "" {
+	if !explicit.IsZero() {
 		return explicit
 	}
-	return AgentTypeClaude
+	return apigen.AgentTypeClaude
 }
 
-func (s *AgentLaunchService) defaultAgentType() AgentType {
+func (s *AgentLaunchService) defaultAgentType() apigen.AgentType {
 	if s.defaults != nil {
 		return s.defaults.DefaultAgentType()
 	}
-	return AgentTypeClaude
+	return apigen.AgentTypeClaude
 }
 
-func (s *AgentLaunchService) requireSignedIn(agentType AgentType) error {
+func (s *AgentLaunchService) requireSignedIn(agentType apigen.AgentType) error {
 	if s.authStatus == nil {
 		return nil
 	}
@@ -1055,9 +1056,9 @@ func (s *AgentLaunchService) requireSignedIn(agentType AgentType) error {
 	return nil
 }
 
-func (s *AgentLaunchService) configurationFor(surface AgentSurface) AgentSurfaceConfiguration {
+func (s *AgentLaunchService) configurationFor(surface apigen.AgentSurface) AgentSurfaceConfiguration {
 	if s.defaults == nil {
-		return ShippedForSurface(surface, AgentTypeClaude, false)
+		return ShippedForSurface(surface, apigen.AgentTypeClaude, false)
 	}
 	return s.defaults.SurfaceConfigurations().Resolve(
 		surface, s.defaults.DefaultAgentType(), s.defaults.ActivityTrackingEnabled())
@@ -1243,8 +1244,8 @@ func normalizeEntityKey(key string) string {
 	return key
 }
 
-func validateSessionIDForHarness(value, label string, agentType AgentType) error {
-	if !agentType.UsesUUIDSessions() {
+func validateSessionIDForHarness(value, label string, agentType apigen.AgentType) error {
+	if !UsesUUIDSessions(agentType) {
 		if !isValidKimiSessionID(value) {
 			return commands.NewInvalidCommandRequestError("Invalid " + label + ": " + value)
 		}
@@ -1278,14 +1279,14 @@ func collectRedactions(attached []ScopedMcp, ext []AgentExternalMcpServer) []str
 	return out
 }
 
-func harnessDisplayName(agentType AgentType, interactive bool) string {
+func harnessDisplayName(agentType apigen.AgentType, interactive bool) string {
 	switch agentType {
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		if interactive {
 			return "Kimi Code terminal"
 		}
 		return "Kimi Code"
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		if interactive {
 			return "Antigravity terminal"
 		}

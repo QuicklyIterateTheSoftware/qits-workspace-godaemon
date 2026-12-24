@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 // DefaultMaxCommands is the number of finished commands retained by CommandStore.
@@ -94,7 +95,7 @@ func (s *CommandStore) ListByLaunchedAtDesc() []Command {
 }
 
 // FindByStatus returns commands in status, most-recently-launched first.
-func (s *CommandStore) FindByStatus(status CommandStatus) []Command {
+func (s *CommandStore) FindByStatus(status apigen.CommandStatus) []Command {
 	all := s.ListByLaunchedAtDesc()
 	var filtered []Command
 	for _, cmd := range all {
@@ -106,7 +107,7 @@ func (s *CommandStore) FindByStatus(status CommandStatus) []Command {
 }
 
 // FindRunningByKind returns RUNNING commands of kind, newest first.
-func (s *CommandStore) FindRunningByKind(kind CommandKind) []Command {
+func (s *CommandStore) FindRunningByKind(kind apigen.CommandKind) []Command {
 	all := s.ListByLaunchedAtDesc()
 	var filtered []Command
 	for _, cmd := range all {
@@ -213,7 +214,7 @@ func NewCommandLifecycleService(store *CommandStore, changeListener CommandChang
 func (s *CommandLifecycleService) CreateRunning(
 	branch, commitHash, actionID, actionName, executeScript string,
 	interactive bool,
-	kind CommandKind,
+	kind apigen.CommandKind,
 	commandID string,
 	initialAgentSession *AgentSessionRef,
 	agent AgentLaunchMetadata,
@@ -264,9 +265,9 @@ func (s *CommandLifecycleService) RecordAgentSessionReport(
 		repl.TranscriptPath = transcriptPath
 		updated = cmd.ReplaceCurrentSession(repl)
 	} else {
-		source := AgentSessionSourceReported
+		source := apigen.AgentSessionSourceReported
 		if current != nil {
-			source = AgentSessionSourceSwitched
+			source = apigen.AgentSessionSourceSwitched
 		}
 		updated = cmd.WithSession(AgentSessionRef{
 			SessionID:      sessionID,
@@ -285,15 +286,15 @@ func (s *CommandLifecycleService) RecordAgentSessionReport(
 
 // MarkExited transitions commandID from RUNNING to EXITED (idempotent).
 func (s *CommandLifecycleService) MarkExited(commandID string, exitCode int) {
-	s.finishIfRunning(commandID, CommandStatusExited, exitCode)
+	s.finishIfRunning(commandID, apigen.CommandStatusExited, exitCode)
 }
 
 // MarkTerminated transitions commandID from RUNNING to TERMINATED (idempotent).
 func (s *CommandLifecycleService) MarkTerminated(commandID string, exitCode int) {
-	s.finishIfRunning(commandID, CommandStatusTerminated, exitCode)
+	s.finishIfRunning(commandID, apigen.CommandStatusTerminated, exitCode)
 }
 
-func (s *CommandLifecycleService) finishIfRunning(commandID string, status CommandStatus, exitCode int) {
+func (s *CommandLifecycleService) finishIfRunning(commandID string, status apigen.CommandStatus, exitCode int) {
 	transitioned := false
 	s.store.Update(commandID, func(cmd Command) Command {
 		if !cmd.IsRunning() {
@@ -365,7 +366,7 @@ func (s *CommandService) Launch(actionID string) (Command, error) {
 		script:      action.ExecuteScript,
 		interactive: action.Interactive,
 		environment: action.Environment,
-		kind:        CommandKindTerminal,
+		kind:        apigen.CommandKindTerminal,
 	})
 	if err != nil {
 		return Command{}, err
@@ -393,7 +394,7 @@ func (s *CommandService) LaunchAgent(
 		script:       script,
 		interactive:  interactive,
 		environment:  environment,
-		kind:         CommandKindTerminal,
+		kind:         apigen.CommandKindTerminal,
 		commandID:    commandID,
 		agentSession: agentSession,
 		agent:        agent,
@@ -424,7 +425,7 @@ func (s *CommandService) LaunchChat(
 		script:       script,
 		interactive:  false,
 		environment:  environment,
-		kind:         CommandKindChat,
+		kind:         apigen.CommandKindChat,
 		commandID:    commandID,
 		agentSession: agentSession,
 		agent:        agent,
@@ -453,7 +454,7 @@ type launchDescriptor struct {
 	script       string
 	interactive  bool
 	environment  map[string]string
-	kind         CommandKind
+	kind         apigen.CommandKind
 	commandID    string
 	agentSession *AgentSessionRef
 	agent        AgentLaunchMetadata
@@ -527,12 +528,12 @@ func (s *CommandService) Get(commandID string) (Command, error) {
 // Log returns captured lines for commandID, optionally filtered by severity and channel.
 // For CHAT commands with channel==TRANSCRIPT, returns the merged transcript + error results
 // (falling back to OUTPUT while the transcript has not yet been imported).
-func (s *CommandService) Log(commandID string, severity LogSeverity, channel LogChannel) ([]CommandLogLine, error) {
+func (s *CommandService) Log(commandID string, severity apigen.LogSeverity, channel apigen.LogChannel) ([]CommandLogLine, error) {
 	cmd, err := s.Get(commandID)
 	if err != nil {
 		return nil, err
 	}
-	if channel == LogChannelTranscript && cmd.Kind == CommandKindChat {
+	if channel == apigen.LogChannelTranscript && cmd.Kind == apigen.CommandKindChat {
 		return s.logService.ChatLog(commandID, severity), nil
 	}
 	return s.logService.Log(commandID, severity, channel), nil
@@ -547,8 +548,8 @@ func (s *CommandService) ReportAgentSession(commandID, sessionID, transcriptPath
 }
 
 // List returns commands newest first, optionally narrowed by status.
-func (s *CommandService) List(status CommandStatus) []Command {
-	if status == "" {
+func (s *CommandService) List(status apigen.CommandStatus) []Command {
+	if status.IsZero() {
 		return s.store.ListByLaunchedAtDesc()
 	}
 	return s.store.FindByStatus(status)

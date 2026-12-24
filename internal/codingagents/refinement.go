@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -61,7 +62,7 @@ func (s *PromptRefinementService) Refine(transcript, preamble string) (string, e
 	if strings.TrimSpace(transcript) == "" {
 		return "", commands.NewInvalidCommandRequestError("transcript is required")
 	}
-	agentType := AgentTypeClaude
+	agentType := apigen.AgentTypeClaude
 	if s.defaults != nil {
 		agentType = s.defaults.DefaultAgentType()
 	}
@@ -84,7 +85,7 @@ func (s *PromptRefinementService) Refine(transcript, preamble string) (string, e
 	if s.defaults != nil {
 		model = strings.TrimSpace(s.defaults.RefinementModel())
 	}
-	if model == "" && agentType == AgentTypeClaude {
+	if model == "" && agentType == apigen.AgentTypeClaude {
 		model = "haiku"
 	}
 	if model != "" {
@@ -98,7 +99,7 @@ func (s *PromptRefinementService) Refine(transcript, preamble string) (string, e
 	if env == nil {
 		env = make(map[string]string)
 	}
-	if strings.TrimSpace(s.claudeMount) != "" && agentType.UsesHomeMount() {
+	if strings.TrimSpace(s.claudeMount) != "" && UsesHomeMount(agentType) {
 		env["HOME"] = s.claudeMount
 	}
 	res, err := s.processes.Exec([]string{"bash", "-lc", spec.Script}, s.workspaceRoot, env, refinementTimeout)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
@@ -31,14 +32,14 @@ func (f *fakeRunner) Exec(command []string, cwd string, env map[string]string, _
 }
 
 type staticDefaults struct {
-	agentType AgentType
+	agentType apigen.AgentType
 }
 
-func (d staticDefaults) DefaultAgentType() AgentType   { return d.agentType }
-func (d staticDefaults) ActivityTrackingEnabled() bool { return true }
-func (d staticDefaults) RefinementModel() string       { return "" }
-func (d staticDefaults) Resolve(req AgentType) AgentType {
-	if req != "" {
+func (d staticDefaults) DefaultAgentType() apigen.AgentType { return d.agentType }
+func (d staticDefaults) ActivityTrackingEnabled() bool      { return true }
+func (d staticDefaults) RefinementModel() string            { return "" }
+func (d staticDefaults) Resolve(req apigen.AgentType) apigen.AgentType {
+	if !req.IsZero() {
 		return req
 	}
 	return d.agentType
@@ -298,7 +299,7 @@ func TestAgentPluginService(t *testing.T) {
 		}
 	}`), 0o644)
 
-	svc := NewAgentPluginService(&fakeRunner{}, mount, mount, staticDefaults{agentType: AgentTypeClaude})
+	svc := NewAgentPluginService(&fakeRunner{}, mount, mount, staticDefaults{agentType: apigen.AgentTypeClaude})
 	list, err := svc.ListInstalled()
 	if err != nil {
 		t.Fatalf("ListInstalled failed: %v", err)
@@ -331,8 +332,8 @@ func TestAgentTranscriptServiceAndTail(t *testing.T) {
 
 	cmdID := "cmd-1"
 	sessID := "00000000-0000-4000-8000-000000000099"
-	cmd := commands.NewRunningCommand(cmdID, commands.CommandKindChat, "main", "abc", "", "Claude", "", false, "CLAUDE", "epic.chat", "", time.Now().UTC())
-	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sessID, Source: commands.AgentSessionSourcePinned, RecordedAt: time.Now().UTC()})
+	cmd := commands.NewRunningCommand(cmdID, apigen.CommandKindChat, "main", "abc", "", "Claude", "", false, "CLAUDE", "epic.chat", "", time.Now().UTC())
+	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sessID, Source: apigen.AgentSessionSourcePinned, RecordedAt: time.Now().UTC()})
 	store.Put(cmd)
 
 	claudeCfg := filepath.Join(mount, ".claude")
@@ -343,7 +344,7 @@ func TestAgentTranscriptServiceAndTail(t *testing.T) {
 	line2 := `{"type":"assistant","timestamp":"2026-10-01T12:00:02Z","message":{"content":[{"type":"text","text":"world"}]}}`
 	_ = os.WriteFile(transcriptFile, []byte(line1+"\n"+line2), 0o644) // line2 incomplete
 
-	tailSvc.StartTail(cmdID, AgentTypeClaude)
+	tailSvc.StartTail(cmdID, apigen.AgentTypeClaude)
 	tailSvc.PollNow(cmdID)
 	if got := logSvc.TranscriptLines(cmdID); len(got) != 1 {
 		t.Fatalf("expected 1 complete line tailed, got %d", len(got))
@@ -392,11 +393,11 @@ func TestAgentAuthStatusAndEgressPlaceholder(t *testing.T) {
 		},
 	}
 	auth := NewAgentAuthStatus(runner, mount, ws)
-	ok, err := auth.IsLoggedIn(AgentTypeClaude)
+	ok, err := auth.IsLoggedIn(apigen.AgentTypeClaude)
 	if err != nil || !ok {
 		t.Fatalf("expected claude logged in, got ok=%v err=%v", ok, err)
 	}
-	ok, err = auth.IsLoggedIn(AgentTypeKimi)
+	ok, err = auth.IsLoggedIn(apigen.AgentTypeKimi)
 	if err != nil || ok {
 		t.Fatalf("expected kimi logged out, got ok=%v err=%v", ok, err)
 	}
@@ -476,7 +477,7 @@ func TestGoldenMasterJSONShapes(t *testing.T) {
 		t.Fatalf("unexpected ListPluginsResponse JSON: %s", string(pb))
 	}
 
-	avail := Available(AgentTypeClaude, "contract", "qits-workspace-daemon", []HarnessCapabilities{ShippedHarnessCapabilities(AgentTypeClaude, "")})
+	avail := Available(apigen.AgentTypeClaude, "contract", "qits-workspace-daemon", []HarnessCapabilities{ShippedHarnessCapabilities(apigen.AgentTypeClaude, "")})
 	ab, _ := json.Marshal(avail)
 	for _, k := range []string{`"agents"`, `"defaultAgent"`, `"imageVersion"`, `"reportedBy"`, `"capabilities"`, `"modelsEnumerated"`, `"effortSupported"`, `"effortLevels"`, `"authenticated"`, `"authDetail"`, `"probeFailed"`, `"probeDetail"`} {
 		if !strings.Contains(string(ab), k) {

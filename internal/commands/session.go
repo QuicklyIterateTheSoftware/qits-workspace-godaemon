@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 const (
@@ -467,7 +469,7 @@ func (s *CommandSession) frameOutput(text string) {
 		ch := text[i]
 		if ch == '\n' {
 			line := strings.TrimSuffix(s.outLine.String(), "\r")
-			s.emitLog(LogChannelOutput, line)
+			s.emitLog(apigen.LogChannelOutput, line)
 			s.outLine.Reset()
 		} else {
 			s.outLine.WriteByte(ch)
@@ -484,7 +486,7 @@ func (s *CommandSession) frameInput(text string) {
 		ch := text[i]
 		if ch == '\r' || ch == '\n' {
 			if s.inLine.Len() > 0 {
-				s.emitLog(LogChannelStdin, s.inLine.String())
+				s.emitLog(apigen.LogChannelStdin, s.inLine.String())
 				s.inLine.Reset()
 			}
 		} else {
@@ -499,18 +501,18 @@ func (s *CommandSession) flushPartialLines() {
 	}
 	if s.outLine.Len() > 0 {
 		line := strings.TrimSuffix(s.outLine.String(), "\r")
-		s.emitLog(LogChannelOutput, line)
+		s.emitLog(apigen.LogChannelOutput, line)
 		s.outLine.Reset()
 	}
 	s.stdinLock.Lock()
 	if s.inLine.Len() > 0 {
-		s.emitLog(LogChannelStdin, s.inLine.String())
+		s.emitLog(apigen.LogChannelStdin, s.inLine.String())
 		s.inLine.Reset()
 	}
 	s.stdinLock.Unlock()
 }
 
-func (s *CommandSession) emitLog(channel LogChannel, content string) {
+func (s *CommandSession) emitLog(channel apigen.LogChannel, content string) {
 	capped := capRunes(content, maxLogLineRunes)
 	seq := s.logSeq.Add(1) - 1
 	s.logWriter.Append(s.commandID, seq, channel, capped, time.Now().UTC())

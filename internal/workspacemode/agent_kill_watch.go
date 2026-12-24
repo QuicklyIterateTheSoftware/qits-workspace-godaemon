@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
@@ -142,7 +143,7 @@ func (w *AgentKillWatch) scanLocked() {
 }
 
 func isAgentKilled(cmd commands.Command) bool {
-	return cmd.Status == commands.CommandStatusExited &&
+	return cmd.Status == apigen.CommandStatusExited &&
 		cmd.ExitCode != nil &&
 		*cmd.ExitCode == SIGKILLExit
 }
@@ -170,7 +171,7 @@ func (w *AgentKillWatch) remoteOutcome(cmd commands.Command, owner *KillWatchOwn
 		return nil
 	}
 	agentType, ok := codingagents.ParseAgentType(cmd.AgentType)
-	if !ok || agentType != codingagents.AgentTypeClaude {
+	if !ok || agentType != apigen.AgentTypeClaude {
 		return nil
 	}
 	session := killWatchLaunchSession(cmd)
@@ -212,8 +213,8 @@ func killWatchExitFrame(
 		}
 	}
 	var status *string
-	if cmd.Status != "" {
-		status = S(string(cmd.Status))
+	if !cmd.Status.IsZero() {
+		status = S(cmd.Status.String())
 	}
 	var exitCode *int
 	if cmd.ExitCode != nil {
@@ -257,7 +258,7 @@ func (w *AgentKillWatch) logExit(cmd commands.Command, owner *KillWatchOwner, re
 		archive = remote.Archive
 	}
 	w.logger.Info("agent harness exited", "agentId", owner.AgentID, "harness", cmd.AgentType,
-		"kind", string(cmd.Kind), "commandId", cmd.ID, "status", string(cmd.Status), "exitCode", exitCode,
+		"kind", cmd.Kind.String(), "commandId", cmd.ID, "status", cmd.Status.String(), "exitCode", exitCode,
 		"stoppedBy", owner.StoppedBy, "remoteArchive", archive)
 	if remote != nil && !remote.Archived() {
 		w.logger.Warn("claude.ai remote session was not archived", "reason", daemonlog.RemoteSessionOpen,
@@ -295,6 +296,6 @@ func (w *AgentKillWatch) reportKillLocked(cmd commands.Command, baseline int64, 
 	message := fmt.Sprintf("the %s agent (%s command %s) was killed by %s (exit code %d%s)",
 		cmd.AgentType, cmd.Kind, cmd.ID, how, SIGKILLExit, limit)
 	w.logger.Warn("agent harness was killed", "reason", reason, "harness", cmd.AgentType,
-		"kind", string(cmd.Kind), "commandId", cmd.ID, "exitCode", SIGKILLExit, "memoryCapBytes", capBytes)
+		"kind", cmd.Kind.String(), "commandId", cmd.ID, "exitCode", SIGKILLExit, "memoryCapBytes", capBytes)
 	w.onKilled(cmd.ID, event, SIGKILLExit, message)
 }

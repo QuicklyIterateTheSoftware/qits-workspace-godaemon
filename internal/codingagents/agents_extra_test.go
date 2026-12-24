@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 func TestClaudeCodeAgentAdditionalBranches(t *testing.T) {
@@ -161,7 +163,7 @@ func TestClaudeCodeAgentAdditionalBranches(t *testing.T) {
 		t.Fatalf("expected MessageDisplay hook, got %s err=%v", wlOnly.Script, err)
 	}
 	// Unknown agent type error.
-	if _, err := NewCodingAgent(AgentType("NOPE")); err == nil {
+	if _, err := NewCodingAgent(apigen.AgentType{}); err == nil {
 		t.Fatal("expected unknown agent error")
 	}
 }
@@ -273,20 +275,20 @@ func TestAgentAuthStatusAdditionalBranches(t *testing.T) {
 
 	// Nil runner + unknown harness + exec error + timeout.
 	authNil := NewAgentAuthStatus(nil, mount, ws)
-	if ok, err := authNil.IsLoggedIn(AgentTypeClaude); err != nil || ok {
+	if ok, err := authNil.IsLoggedIn(apigen.AgentTypeClaude); err != nil || ok {
 		t.Fatalf("expected false with nil runner, got %v %v", ok, err)
 	}
-	if ok, err := authNil.IsLoggedIn(AgentTypeKimi); err != nil || ok {
+	if ok, err := authNil.IsLoggedIn(apigen.AgentTypeKimi); err != nil || ok {
 		t.Fatalf("expected false with nil runner, got %v %v", ok, err)
 	}
-	if ok, err := authNil.IsLoggedIn(AgentType("UNKNOWN")); err != nil || ok {
+	if ok, err := authNil.IsLoggedIn(apigen.AgentType{}); err != nil || ok {
 		t.Fatalf("expected false for unknown harness, got %v %v", ok, err)
 	}
 	authErr := NewAgentAuthStatus(&errorRunner{err: os.ErrPermission}, mount, ws)
-	if ok, _ := authErr.IsLoggedIn(AgentTypeClaude); ok {
+	if ok, _ := authErr.IsLoggedIn(apigen.AgentTypeClaude); ok {
 		t.Fatal("expected false on claude exec error")
 	}
-	if ok, _ := authErr.IsLoggedIn(AgentTypeKimi); ok {
+	if ok, _ := authErr.IsLoggedIn(apigen.AgentTypeKimi); ok {
 		t.Fatal("expected false on kimi exec error")
 	}
 	if !ParseClaudeLoggedIn(0, "ok") {
@@ -311,7 +313,7 @@ func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 	agentDir := t.TempDir()
 
 	// Non-Claude defaults rejected everywhere.
-	kimiSvc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: AgentTypeKimi})
+	kimiSvc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeKimi})
 	if _, err := kimiSvc.ListInstalled(); err == nil {
 		t.Fatal("expected error for kimi ListInstalled")
 	}
@@ -322,17 +324,17 @@ func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 		t.Fatal("expected error for kimi ListFor")
 	}
 
-	svc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: AgentTypeClaude})
+	svc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeClaude})
 	if _, err := svc.Install("INVALID_ID"); err == nil {
 		t.Fatal("expected invalid plugin id error")
 	}
-	svcErr := NewAgentPluginService(&errorRunner{err: os.ErrNotExist}, mount, mount, fakeDefaults{agentType: AgentTypeClaude})
+	svcErr := NewAgentPluginService(&errorRunner{err: os.ErrNotExist}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeClaude})
 	if _, err := svcErr.Install("gopls-lsp"); err == nil {
 		t.Fatal("expected install exec error")
 	}
 	svcFail := NewAgentPluginService(&fakeRunner{fn: func([]string, string, map[string]string) ProcessResult {
 		return ProcessResult{ExitCode: 1, Stderr: "nope"}
-	}}, mount, mount, fakeDefaults{agentType: AgentTypeClaude})
+	}}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeClaude})
 	if _, err := svcFail.EnableFor(agentDir, "gopls-lsp"); err == nil {
 		t.Fatal("expected enable install error")
 	}

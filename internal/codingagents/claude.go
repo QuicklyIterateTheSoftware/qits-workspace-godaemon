@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
 
@@ -614,14 +615,14 @@ func EscapeJSRegex(literal string) string {
 func (a *ClaudeCodeAgent) Capabilities(processes ProcessRunner, cwd string, env map[string]string) HarnessCapabilities {
 	help, err := processes.Exec([]string{"claude", "--help"}, cwd, env, ProbeTimeout)
 	if err != nil {
-		return ShippedHarnessCapabilities(AgentTypeClaude, "claude --help failed: "+err.Error())
+		return ShippedHarnessCapabilities(apigen.AgentTypeClaude, "claude --help failed: "+err.Error())
 	}
 	if help.TimedOut || help.ExitCode != 0 {
 		why := fmt.Sprintf("claude --help exited %d", help.ExitCode)
 		if help.TimedOut {
 			why = fmt.Sprintf("claude --help did not answer within %ds", int(ProbeTimeout.Seconds()))
 		}
-		return ShippedHarnessCapabilities(AgentTypeClaude, why)
+		return ShippedHarnessCapabilities(apigen.AgentTypeClaude, why)
 	}
 	levels := ParseEffortLevels(help.Output())
 	ver, verErr := processes.Exec([]string{"claude", "--version"}, cwd, env, ProbeTimeout)
@@ -636,7 +637,7 @@ func (a *ClaudeCodeAgent) Capabilities(processes ProcessRunner, cwd string, env 
 		probeDetail = "claude --help no longer enumerates --effort levels"
 	}
 	return HarnessCapabilities{
-		Harness:          AgentTypeClaude,
+		Harness:          apigen.AgentTypeClaude,
 		HarnessVersion:   version,
 		Models:           slices.Clone(ClaudeModels),
 		ModelsEnumerated: false,

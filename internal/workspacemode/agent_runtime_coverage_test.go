@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -65,22 +66,22 @@ type covARFakeAgentCommands struct {
 	lastRename      string
 	lastChatText    string
 	lastReport      string
-	launchKind      commands.CommandKind
+	launchKind      apigen.CommandKind
 	onLaunch        func(cmd commands.Command)
 }
 
-func (f *covARFakeAgentCommands) newCmd(id, name string, kind commands.CommandKind, agentType string, sess *commands.AgentSessionRef) commands.Command {
+func (f *covARFakeAgentCommands) newCmd(id, name string, kind apigen.CommandKind, agentType string, sess *commands.AgentSessionRef) commands.Command {
 	if id == "" {
 		id = fmt.Sprintf("cov-ar-cmd-%d", f.launchSeq.Add(1))
 	}
-	if kind == "" {
-		kind = commands.CommandKindChat
+	if kind.IsZero() {
+		kind = apigen.CommandKindChat
 	}
 	cmd := commands.Command{
 		ID:         id,
 		ActionName: name,
 		Kind:       kind,
-		Status:     commands.CommandStatusRunning,
+		Status:     apigen.CommandStatusRunning,
 		AgentType:  agentType,
 		LaunchedAt: time.Now().UTC(),
 	}
@@ -118,8 +119,8 @@ func (f *covARFakeAgentCommands) LaunchAgent(
 		return commands.Command{}, f.launchErr
 	}
 	kind := f.launchKind
-	if kind == "" {
-		kind = commands.CommandKindTerminal
+	if kind.IsZero() {
+		kind = apigen.CommandKindTerminal
 	}
 	return f.newCmd(commandID, name, kind, agent.AgentType, agentSession), nil
 }
@@ -143,7 +144,7 @@ func (f *covARFakeAgentCommands) LaunchChat(
 	if f.launchErr != nil {
 		return commands.Command{}, f.launchErr
 	}
-	return f.newCmd(commandID, name, commands.CommandKindChat, agent.AgentType, agentSession), nil
+	return f.newCmd(commandID, name, apigen.CommandKindChat, agent.AgentType, agentSession), nil
 }
 
 func (f *covARFakeAgentCommands) ChatSend(commandID, text string) bool {
@@ -316,7 +317,7 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 		},
 	}
 	auth := codingagents.NewAgentAuthStatus(procs, fx.claudeMount, fx.tmp)
-	defaults := &DaemonAgentDefaults{daemonDefault: codingagents.AgentTypeClaude}
+	defaults := &DaemonAgentDefaults{daemonDefault: apigen.AgentTypeClaude}
 	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("http://mcp.local/mcp", "tok-1")}
 	wsCtx := NewDaemonWorkspaceContext("ws-1", func() string { return "ticket/t-1" }, func() string { return "deadbeef" })
 
@@ -461,8 +462,8 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 		WrapperBranch: "ticket/t-1",
 		Env:           map[string]string{AgentCredentialEnv: "cred-1"},
 		Instruction:   "go",
-		Mode:          codingagents.AgentLaunchModeChat,
-		Surface:       codingagents.AgentSurfaceTicketDispatch,
+		Mode:          apigen.AgentLaunchModeChat,
+		Surface:       apigen.AgentSurfaceTicketDispatch,
 	})
 	if err != nil || !started.Launched || !started.Resumed || started.CommandID == "" {
 		t.Fatalf("unexpected started: %+v err=%v", started, err)
@@ -540,8 +541,8 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 	store.Put(commands.Command{
 		ID:         chatID,
 		ActionName: "chat",
-		Kind:       commands.CommandKindChat,
-		Status:     commands.CommandStatusRunning,
+		Kind:       apigen.CommandKindChat,
+		Status:     apigen.CommandStatusRunning,
 		LaunchedAt: time.Now().UTC(),
 	})
 	rt.mu.Lock()
@@ -634,7 +635,7 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 
 	// Mark command exited so Yield returns false.
 	store.Update(turnRes2.CommandID, func(c commands.Command) commands.Command {
-		c.Status = commands.CommandStatusExited
+		c.Status = apigen.CommandStatusExited
 		return c
 	})
 	if y2, err := rt.Yield("a1"); err != nil || y2 {
@@ -670,7 +671,7 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 		WorkID:        "PROJ-1",
 		WrapperBranch: "ticket/t-1",
 		Env:           map[string]string{AgentCredentialEnv: "cred-2"},
-		Harness:       codingagents.AgentTypeClaude,
+		Harness:       apigen.AgentTypeClaude,
 	})
 	if err != nil || !restarted.Launched {
 		t.Fatalf("expected relaunch after cred change, got %+v err=%v", restarted, err)
@@ -692,7 +693,7 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	fx := covARSetupRepo(t)
 	fakeCmds := &covARFakeAgentCommands{
-		launchKind:   commands.CommandKindTerminal,
+		launchKind:   apigen.CommandKindTerminal,
 		keystrokesOK: true,
 	}
 	rt, store, _, _, _ := covARNewHarness(t, fx, fakeCmds, nil, false)
@@ -702,7 +703,7 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	if _, err := rt.Start(AgentStartRequest{
 		AgentID:  "stand-1",
 		Standing: true,
-		Mode:     codingagents.AgentLaunchModeInteractive,
+		Mode:     apigen.AgentLaunchModeInteractive,
 	}); err == nil {
 		t.Fatal("expected launch error")
 	}
@@ -713,7 +714,7 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 		AgentID:   "stand-1",
 		Standing:  true,
 		SessionID: "00000000-0000-4000-8000-000000000099",
-		Mode:      codingagents.AgentLaunchModeInteractive,
+		Mode:      apigen.AgentLaunchModeInteractive,
 	})
 	if err != nil || !started.Launched || started.Resumed {
 		t.Fatalf("unexpected standing start: %+v err=%v", started, err)
@@ -794,8 +795,8 @@ func TestCovARInterruptWithRealPTY(t *testing.T) {
 	store.Put(commands.Command{
 		ID:         ptyID,
 		ActionName: "term-test",
-		Kind:       commands.CommandKindTerminal,
-		Status:     commands.CommandStatusRunning,
+		Kind:       apigen.CommandKindTerminal,
+		Status:     apigen.CommandStatusRunning,
 		LaunchedAt: time.Now().UTC(),
 	})
 
@@ -830,25 +831,25 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 	// Blank mount / unsafe session.
 	emptyRT := NewAgentRuntime(AgentRuntimeConfig{Worktrees: rt.worktrees, Store: rt.store, Registry: rt.registry, Commands: &covARFakeAgentCommands{}})
 	defer emptyRT.Close()
-	if emptyRT.SessionFilesExist(codingagents.AgentTypeClaude, fx.base, "s1") {
+	if emptyRT.SessionFilesExist(apigen.AgentTypeClaude, fx.base, "s1") {
 		t.Fatal("expected false for blank claudeMount")
 	}
-	if rt.SessionFilesExist(codingagents.AgentTypeClaude, fx.base, "../evil") {
+	if rt.SessionFilesExist(apigen.AgentTypeClaude, fx.base, "../evil") {
 		t.Fatal("expected false for unsafe session")
 	}
 
 	// Kimi sessions dir missing, then present.
-	if rt.SessionFilesExist(codingagents.AgentTypeKimi, fx.base, "kimi-1") {
+	if rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-1") {
 		t.Fatal("expected false for missing kimi sessions dir")
 	}
 	kimiDir := filepath.Join(fx.claudeMount, ".kimi-code", "sessions", "group-a", "kimi-1")
 	if err := os.MkdirAll(kimiDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !rt.SessionFilesExist(codingagents.AgentTypeKimi, fx.base, "kimi-1") {
+	if !rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-1") {
 		t.Fatal("expected true for existing kimi session dir")
 	}
-	if rt.SessionFilesExist(codingagents.AgentTypeKimi, fx.base, "kimi-missing") {
+	if rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-missing") {
 		t.Fatal("expected false for missing kimi session")
 	}
 	// Deep directory should be skipped without matching.
@@ -856,26 +857,26 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 	if err := os.MkdirAll(deepDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if rt.SessionFilesExist(codingagents.AgentTypeKimi, fx.base, "kimi-deep") {
+	if rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-deep") {
 		t.Fatal("expected false for deep kimi dir")
 	}
 
 	// Claude session file present vs absent.
-	if rt.SessionFilesExist(codingagents.AgentTypeClaude, fx.base, "00000000-0000-4000-8000-000000000010") {
+	if rt.SessionFilesExist(apigen.AgentTypeClaude, fx.base, "00000000-0000-4000-8000-000000000010") {
 		t.Fatal("expected false for missing claude session")
 	}
 	covARWriteSessionFile(t, rt, fx.base, "00000000-0000-4000-8000-000000000010")
-	if !rt.SessionFilesExist(codingagents.AgentTypeClaude, fx.base, "00000000-0000-4000-8000-000000000010") {
+	if !rt.SessionFilesExist(apigen.AgentTypeClaude, fx.base, "00000000-0000-4000-8000-000000000010") {
 		t.Fatal("expected true for existing claude session")
 	}
 	// restoreWanted edge cases.
-	if rt.restoreWanted(&runtimeAgent{harness: codingagents.AgentTypeKimi, sessionID: "k1", directory: fx.base}) {
+	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeKimi, sessionID: "k1", directory: fx.base}) {
 		t.Fatal("expected restoreWanted=false for kimi")
 	}
-	if rt.restoreWanted(&runtimeAgent{harness: codingagents.AgentTypeClaude, sessionID: "", directory: fx.base}) {
+	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeClaude, sessionID: "", directory: fx.base}) {
 		t.Fatal("expected restoreWanted=false for empty session")
 	}
-	if rt.restoreWanted(&runtimeAgent{harness: codingagents.AgentTypeClaude, sessionID: "../bad", directory: fx.base}) {
+	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeClaude, sessionID: "../bad", directory: fx.base}) {
 		t.Fatal("expected restoreWanted=false for invalid session")
 	}
 
@@ -1140,7 +1141,7 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 				},
 			}
 		},
-		daemonDefault:    codingagents.AgentTypeClaude,
+		daemonDefault:    apigen.AgentTypeClaude,
 		activityTracking: true,
 		refinementModel:  "fallback",
 		ambientFacts:     facts,
@@ -1156,10 +1157,10 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 			nil,
 		),
 	}
-	if d.DefaultAgentType() != codingagents.AgentTypeKimi || d.ActivityTrackingEnabled() || d.RefinementModel() != "sonnet-test" {
+	if d.DefaultAgentType() != apigen.AgentTypeKimi || d.ActivityTrackingEnabled() || d.RefinementModel() != "sonnet-test" {
 		t.Fatalf("unexpected declared defaults")
 	}
-	if d.Resolve("") != codingagents.AgentTypeKimi || d.Resolve(codingagents.AgentTypeClaude) != codingagents.AgentTypeClaude {
+	if d.Resolve(apigen.AgentType{}) != apigen.AgentTypeKimi || d.Resolve(apigen.AgentTypeClaude) != apigen.AgentTypeClaude {
 		t.Fatalf("unexpected Resolve")
 	}
 	if d.SurfaceConfigurations() == nil || d.AmbientFacts()["project"] != "proj-a" {
@@ -1173,7 +1174,7 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 		t.Fatal("expected non-empty WorkLinkProjects")
 	}
 	emptyD := &DaemonAgentDefaults{}
-	if emptyD.DefaultAgentType() != codingagents.AgentTypeClaude || emptyD.WorkLinkProjects() != nil {
+	if emptyD.DefaultAgentType() != apigen.AgentTypeClaude || emptyD.WorkLinkProjects() != nil {
 		t.Fatalf("unexpected empty DaemonAgentDefaults")
 	}
 

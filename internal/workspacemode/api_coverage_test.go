@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
@@ -42,7 +43,7 @@ func (f *covAPIFakeCmds) LaunchAgent(name, _ string, _ bool, _ map[string]string
 	if id == "" {
 		id = "cov-api-cmd-1"
 	}
-	cmd := commands.Command{ID: id, ActionName: name, Kind: commands.CommandKindTerminal, Status: commands.CommandStatusRunning, AgentType: a.AgentType, LaunchedAt: time.Now().UTC()}
+	cmd := commands.Command{ID: id, ActionName: name, Kind: apigen.CommandKindTerminal, Status: apigen.CommandStatusRunning, AgentType: a.AgentType, LaunchedAt: time.Now().UTC()}
 	f.store.Put(cmd)
 	return cmd, nil
 }
@@ -50,7 +51,7 @@ func (f *covAPIFakeCmds) LaunchChat(name, _ string, _ map[string]string, id stri
 	if id == "" {
 		id = "cov-api-chat-1"
 	}
-	cmd := commands.Command{ID: id, ActionName: name, Kind: commands.CommandKindChat, Status: commands.CommandStatusRunning, AgentType: a.AgentType, LaunchedAt: time.Now().UTC()}
+	cmd := commands.Command{ID: id, ActionName: name, Kind: apigen.CommandKindChat, Status: apigen.CommandStatusRunning, AgentType: a.AgentType, LaunchedAt: time.Now().UTC()}
 	f.store.Put(cmd)
 	return cmd, nil
 }
@@ -127,7 +128,7 @@ func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *
 	sessStore := codingagents.NewAgentSessionStore(50)
 	transcripts := codingagents.NewAgentTranscriptService(store, logs, sessStore, claudeMount, nil)
 	tail := codingagents.NewAgentTranscriptTailService(transcripts, logs, time.Second)
-	defaults := &DaemonAgentDefaults{daemonDefault: codingagents.AgentTypeClaude}
+	defaults := &DaemonAgentDefaults{daemonDefault: apigen.AgentTypeClaude}
 	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("", "")}
 	plugins := codingagents.NewAgentPluginService(procs, claudeMount, tmp, defaults)
 
@@ -204,14 +205,14 @@ func TestCovAPICommandsAndSockets(t *testing.T) {
 	cmd := commands.Command{
 		ID:         "cmd-cov-1",
 		ActionName: "build",
-		Kind:       commands.CommandKindTerminal,
-		Status:     commands.CommandStatusRunning,
+		Kind:       apigen.CommandKindTerminal,
+		Status:     apigen.CommandStatusRunning,
 		LaunchedAt: time.Now().UTC(),
 	}
 	store.Put(cmd)
 	store.Log("cmd-cov-1").Append(commands.CommandLogLine{
-		Channel:   commands.LogChannelOutput,
-		Severity:  commands.LogSeverityInfo,
+		Channel:   apigen.LogChannelOutput,
+		Severity:  apigen.LogSeverityInfo,
 		Content:   "line1",
 		Timestamp: time.Now().UTC(),
 	})
@@ -427,7 +428,7 @@ func TestCovAPIWorktreesFilesAndValidation(t *testing.T) {
 	// Switch a1's running command to CHAT so Interrupt returns NotTerminal.
 	a1View, _ := agents.View("a1")
 	store.Update(V(a1View.CommandID), func(c commands.Command) commands.Command {
-		c.Kind = commands.CommandKindChat
+		c.Kind = apigen.CommandKindChat
 		return c
 	})
 	if r := covAPIDo(api, http.MethodPost, "/agent-worktrees/a1/interrupt", nil); r.Code != http.StatusConflict || !strings.Contains(r.Body.String(), "cannot be interrupted") {
@@ -534,7 +535,7 @@ func TestCovAPIAgentRoutesAndDomainErrors(t *testing.T) {
 		{files.NewError(files.ErrInvalidPath, "bad path", nil), http.StatusBadRequest, false},
 		{commands.ErrCommandNotFound, http.StatusNotFound, false},
 		{commands.ErrInvalidCommandRequest, http.StatusBadRequest, false},
-		{&codingagents.AgentNotSignedInError{Harness: codingagents.AgentTypeClaude}, 0, true},
+		{&codingagents.AgentNotSignedInError{Harness: apigen.AgentTypeClaude}, 0, true},
 		{&SessionMissingError{SessionID: "s1"}, 0, true},
 		{&OffsetMismatchError{Size: 12}, 0, true},
 		{errors.New("unexpected boom"), 0, false},

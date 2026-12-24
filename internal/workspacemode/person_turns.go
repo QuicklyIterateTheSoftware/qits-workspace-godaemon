@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
@@ -86,7 +87,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 	if p.hooked != commandID {
 		p.hooked, p.asking, p.dialog = commandID, nil, false
 	}
-	away := HeldWorking
+	away := apigen.AgentTurnResultReasonWorking.String()
 	switch hook.Event {
 	case "PreToolUse", "PermissionRequest":
 		r.asksLocked(p, commandID, hook.AgentID, hook.Event == "PermissionRequest")
@@ -133,7 +134,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 			p.dialog = false
 		}
 		if away = ""; hook.Unwatched {
-			away = HeldBackground
+			away = apigen.AgentTurnResultReasonBackgroundWork.String()
 		}
 	case "SessionEnd":
 	default:
@@ -210,19 +211,19 @@ func (r *AgentRuntime) personHoldsLocked(agent *runtimeAgent, commandID string) 
 	p := &agent.person
 	switch {
 	case p.hooked != commandID:
-		return HeldStarting
+		return apigen.AgentTurnResultReasonStarting.String()
 	case p.dialogOpen():
-		return HeldDialog
+		return apigen.AgentTurnResultReasonDialog.String()
 	case r.inputLineLocked(p, commandID).draft:
-		return HeldDraft
+		return apigen.AgentTurnResultReasonDraft.String()
 	case p.atPrompt != commandID:
-		return cmp.Or(p.away, HeldStarting)
+		return cmp.Or(p.away, apigen.AgentTurnResultReasonStarting.String())
 	case len(p.asking) > 0:
-		return HeldBackground
+		return apigen.AgentTurnResultReasonBackgroundWork.String()
 	case p.keys != r.registry.OtherKeys(commandID):
-		return HeldMenu
+		return apigen.AgentTurnResultReasonMenu.String()
 	}
-	return HeldLineBusy
+	return apigen.AgentTurnResultReasonLineBusy.String()
 }
 
 // personTurn types text into the person's terminal, now or once the harness is idle. The caller
@@ -237,7 +238,7 @@ func (r *AgentRuntime) personTurn(agent *runtimeAgent, cmd *commands.Command, te
 	return AgentTurnResult{
 		Delivered: true,
 		CommandID: cmd.ID,
-		Kind:      string(cmd.Kind),
+		Kind:      cmd.Kind.String(),
 		Held:      slices.Contains(agent.person.held, turn),
 	}
 }
@@ -252,7 +253,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	if r.closed || cmd == nil || (len(p.held) == 0 && !r.renameWaitsLocked(agent)) {
 		return
 	}
-	if cmd.Kind == commands.CommandKindChat { // the agent's next session was started as a chat
+	if cmd.Kind == apigen.CommandKindChat { // the agent's next session was started as a chat
 		for len(p.held) > 0 && r.registry.ChatSend(cmd.ID, p.held[0].text) {
 			m := agent.messageOfTurn(p.held[0])
 			p.held = p.held[1:]
@@ -338,7 +339,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 				r.writeMetadata(agent)
 				return true
 			}
-			p.atPrompt, p.away = "", HeldWorking // until a hook says otherwise
+			p.atPrompt, p.away = "", apigen.AgentTurnResultReasonWorking.String() // until a hook says otherwise
 			p.held = p.held[1:]
 			if m != nil {
 				r.givenLocked(agent, m, cmd.ID)

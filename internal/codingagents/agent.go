@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 const (
@@ -66,13 +68,13 @@ type CodingAgent interface {
 }
 
 // CodingAgentFactory selects a fresh unconfigured CodingAgent for an AgentType.
-func NewCodingAgent(agentType AgentType) (CodingAgent, error) {
+func NewCodingAgent(agentType apigen.AgentType) (CodingAgent, error) {
 	switch agentType {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		return NewClaudeCodeAgent(), nil
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return NewKimiCodeAgent(), nil
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return NewAgyCodeAgent(), nil
 	default:
 		return nil, fmt.Errorf("unknown agent type: %s", agentType)

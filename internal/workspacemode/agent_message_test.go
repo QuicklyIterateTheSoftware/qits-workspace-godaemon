@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -48,7 +49,7 @@ func (s *told) prompt(text string) {
 func (s *told) say(id, text, state, reason string) AgentTurnResult {
 	s.t.Helper()
 	res, err := s.rt.Say("one", id, text)
-	if err != nil || res.State != state || res.Reason != reason || res.Delivered != (state != MessageHeld) || (res.TakenAt != "") != (state == MessageTaken) {
+	if err != nil || res.State != state || res.Reason != reason || res.Delivered != (state != apigen.AgentMessageStateHeld.String()) || (res.TakenAt != "") != (state == apigen.AgentMessageStateTaken.String()) {
 		s.t.Fatalf("say %s: %+v %v, want %s %s", id, res, err, state, reason)
 	}
 	return res
@@ -100,25 +101,25 @@ func TestTheSameMessageIsTypedOnce(t *testing.T) {
 	message := "Run the guide.\n" + strings.Repeat("0123456789", 70) + " END"
 	typed := codingagents.TurnOneLine(message)
 	s.prompt("something else") // busy does not hold it
-	if res := s.say("m1", message, MessageTyped, ""); res.CommandID != s.id || res.Kind != "TERMINAL" || res.Restarted || res.Held {
+	if res := s.say("m1", message, apigen.AgentMessageStateTyped.String(), ""); res.CommandID != s.id || res.Kind != "TERMINAL" || res.Restarted || res.Held {
 		t.Fatalf("%+v", res)
 	}
-	s.say("m1", message, MessageTyped, "")
+	s.say("m1", message, apigen.AgentMessageStateTyped.String(), "")
 	s.prompt(typed[512:]) // a cut text is not the message
-	s.say("m1", message, MessageTyped, "")
+	s.say("m1", message, apigen.AgentMessageStateTyped.String(), "")
 	s.prompt("\n\n<pasted_content id=\"1415\">\n" + typed + "\n</pasted_content>")
-	first := s.say("m1", message, MessageTaken, "")
+	first := s.say("m1", message, apigen.AgentMessageStateTaken.String(), "")
 	s.stop()
-	if again := s.say("m1", message, MessageTaken, ""); again != first {
+	if again := s.say("m1", message, apigen.AgentMessageStateTaken.String(), ""); again != first {
 		t.Fatalf("%+v and then %+v", first, again)
 	}
 	s.entered(typed)
 
 	// The next one is another message, and the same words said earlier are not it.
-	s.say("m2", message, MessageTyped, "")
-	s.say("m1", message, MessageTaken, "") // a late question changes nothing
+	s.say("m2", message, apigen.AgentMessageStateTyped.String(), "")
+	s.say("m1", message, apigen.AgentMessageStateTaken.String(), "") // a late question changes nothing
 	s.hooks.ReportCurrent()
-	s.say("m2", message, MessageTyped, "")
+	s.say("m2", message, apigen.AgentMessageStateTyped.String(), "")
 	s.entered(typed, typed)
 }
 
@@ -128,12 +129,12 @@ func TestAMessageTakenWhileItsCallStillRuns(t *testing.T) {
 	inner := s.rt.commands
 	s.rt.commands = typistFunc{inner, func(id, text string) commands.GuardedInput {
 		s.prompt(text)
-		if res, err := s.rt.Say("one", "m2", "other"); err != nil || res.State != MessageHeld || res.Reason != HeldLineBusy {
+		if res, err := s.rt.Say("one", "m2", "other"); err != nil || res.State != apigen.AgentMessageStateHeld.String() || res.Reason != apigen.AgentTurnResultReasonLineBusy.String() {
 			t.Errorf("another message meanwhile: %+v %v", res, err)
 		}
 		return commands.GuardedInputWritten
 	}}
-	s.say("m1", "message", MessageTaken, "")
+	s.say("m1", "message", apigen.AgentMessageStateTaken.String(), "")
 }
 
 type typistFunc struct {
@@ -147,26 +148,26 @@ func (f typistFunc) SendKeystrokesUnlessDraft(id, text string) commands.GuardedI
 
 func TestATakenMessageOutlivesTheDaemon(t *testing.T) {
 	s := newTold(t)
-	s.say("m1", "message", MessageTyped, "")
+	s.say("m1", "message", apigen.AgentMessageStateTyped.String(), "")
 	s.prompt("message")
-	taken := s.say("m1", "message", MessageTaken, "")
+	taken := s.say("m1", "message", apigen.AgentMessageStateTaken.String(), "")
 
 	// The daemon comes up again and knows only what is on disk.
 	delete(s.rt.agents, "one")
-	req := AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Mode: codingagents.AgentLaunchModeInteractive,
-		Surface: codingagents.AgentSurfaceWorkspaceChat, Instruction: "message", InstructionID: "m1"}
+	req := AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Mode: apigen.AgentLaunchModeInteractive,
+		Surface: apigen.AgentSurfaceWorkspaceChat, Instruction: "message", InstructionID: "m1"}
 	started, err := s.rt.Start(req)
-	if err != nil || !started.Launched || started.InstructionState != MessageTaken {
+	if err != nil || !started.Launched || started.InstructionState != apigen.AgentMessageStateTaken.String() {
 		t.Fatalf("%+v %v", started, err)
 	}
 	if strings.Contains(s.pty.script, "'message'") {
 		t.Fatalf("said twice: %s", s.pty.script)
 	}
-	if again := s.say("m1", "message", MessageTaken, ""); again.TakenAt != taken.TakenAt {
+	if again := s.say("m1", "message", apigen.AgentMessageStateTaken.String(), ""); again.TakenAt != taken.TakenAt {
 		t.Fatalf("%+v, was %+v", again, taken)
 	}
 	req.InstructionID, req.Instruction = "m2", "the next one"
-	if again, err := s.rt.Start(req); err != nil || again.Launched || again.InstructionState != MessageHeld {
+	if again, err := s.rt.Start(req); err != nil || again.Launched || again.InstructionState != apigen.AgentMessageStateHeld.String() {
 		t.Fatalf("a start of a running agent: %+v %v", again, err)
 	}
 }
@@ -176,21 +177,21 @@ func TestTheSessionFileShowsWhatNoHookTold(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newTold(t)
 			s.records(entry, "do\nit now") // the same words, before
-			s.say("m1", "do\nit now", MessageTyped, "")
+			s.say("m1", "do\nit now", apigen.AgentMessageStateTyped.String(), "")
 			s.records(entry, "it now")
 			s.records(enqueueEntry, "do it now")
-			s.say("m1", "do\nit now", MessageTyped, "")
+			s.say("m1", "do\nit now", apigen.AgentMessageStateTyped.String(), "")
 			s.records(entry, `do\nit now`)
-			s.say("m1", "do\nit now", MessageTaken, "")
+			s.say("m1", "do\nit now", apigen.AgentMessageStateTaken.String(), "")
 			s.entered(`do\nit now`)
 		})
 	}
 	t.Run("in another file", func(t *testing.T) {
 		s := newTold(t)
-		s.say("m1", "do it", MessageTyped, "")
+		s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 		s.hook("SessionStart", `"source":"clear","session_id":"3f2504e0-4f89-11d3-9a0c-0305e82c3301"`)
 		s.records(userEntry, "do it")
-		s.say("m1", "do it", MessageTaken, "")
+		s.say("m1", "do it", apigen.AgentMessageStateTaken.String(), "")
 	})
 }
 
@@ -200,28 +201,28 @@ func TestAMessageThatIsNotTakenIsSaidAgain(t *testing.T) {
 	rest := func() { time.Sleep(20 * time.Millisecond); s.rt.messagePatience = 10 * time.Millisecond }
 	soon := func() { s.rt.messagePatience = time.Hour }
 	s.prompt("other work")
-	s.say("m1", "do it", MessageTyped, "")
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	rest()
-	s.say("m1", "do it", MessageTyped, "")
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	s.entered("do it") // it works: the text waits in the harness
 
 	s.records(enqueueEntry, "do it")
 	s.stop()
 	rest()
-	s.say("m1", "do it", MessageTyped, "")
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	s.entered("do it")
 	s.records(`{"type":"queue-operation","operation":"popAll"}`, "")
 
 	want := []string{"do it"}
 	for typing := 1; ; typing++ {
-		s.say("m1", "do it", MessageTyped, "")
+		s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 		want = append(want, "") // the lone Enter
 		s.entered(want...)
 		soon()
-		s.say("m1", "do it", MessageTyped, "")
+		s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 		s.entered(want...)
 		rest()
-		s.say("m1", "do it", MessageTyped, "")
+		s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 		if typing == maxMessageTypings {
 			break
 		}
@@ -231,22 +232,22 @@ func TestAMessageThatIsNotTakenIsSaidAgain(t *testing.T) {
 		rest()
 	}
 	rest()
-	s.say("m1", "do it", MessageTyped, "")
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	s.entered(want...)
 	s.prompt("do it")
-	s.say("m1", "do it", MessageTaken, "")
+	s.say("m1", "do it", apigen.AgentMessageStateTaken.String(), "")
 }
 
 func TestWhatHoldsAMessage(t *testing.T) {
 	s := newTold(t)
 	s.prompt("other work")
 	s.hook("Notification", `"notification_type":"permission_prompt"`)
-	s.say("m1", "do it", MessageHeld, HeldDialog)
+	s.say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonDialog.String())
 	s.hook("Notification", `"notification_type":"auth_success"`)
-	s.say("m1", "do it", MessageHeld, HeldDialog)
+	s.say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonDialog.String())
 	s.stop()
 	s.rt.registry.PersonInput(s.id, []byte("half"))
-	s.say("m1", "do it", MessageHeld, HeldDraft)
+	s.say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonDraft.String())
 	s.rt.registry.PersonInput(s.id, []byte(" done\r"))
 
 	end, ok := s.rt.registry.BeginTyping(s.id)
@@ -257,7 +258,7 @@ func TestWhatHoldsAMessage(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		end()
 	}()
-	s.say("m1", "do it", MessageTyped, "") // waited for the line
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "") // waited for the line
 	s.entered("half done", "do it")
 	s.prompt("do it")
 
@@ -265,7 +266,7 @@ func TestWhatHoldsAMessage(t *testing.T) {
 		t.Fatal("the line is taken")
 	}
 	defer end()
-	s.say("m2", "and that", MessageHeld, HeldLineBusy)
+	s.say("m2", "and that", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonLineBusy.String())
 }
 
 func TestAMessageWaitsForTheHarnessToStart(t *testing.T) {
@@ -273,23 +274,23 @@ func TestAMessageWaitsForTheHarnessToStart(t *testing.T) {
 	s.rt.terminalTurns.timeout = time.Hour
 	endCommand(t, s.rt.store, s.id)
 	started, err := s.rt.Start(AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1",
-		Surface: codingagents.AgentSurfaceWorkspaceChat, Mode: codingagents.AgentLaunchModeInteractive})
+		Surface: apigen.AgentSurfaceWorkspaceChat, Mode: apigen.AgentLaunchModeInteractive})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.id = started.CommandID
 	s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
-	s.say("m1", "do it", MessageHeld, HeldStarting)
+	s.say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonStarting.String())
 	s.hook("SessionStart", `"source":"startup"`)
-	s.say("m1", "do it", MessageTyped, "")
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	s.entered("do it")
 
 	// Without the hook the start's time is up at some point.
 	s.rt.agents["one"].hooks = nil
 	s.rt.terminalTurns.Forget(s.id)
-	s.say("m2", "next", MessageHeld, HeldStarting)
+	s.say("m2", "next", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonStarting.String())
 	s.rt.terminalTurns.timeout = time.Nanosecond
-	s.say("m2", "next", MessageTyped, "")
+	s.say("m2", "next", apigen.AgentMessageStateTyped.String(), "")
 }
 
 func TestAMessageGoesToTheNextHarnessOnce(t *testing.T) {
@@ -298,22 +299,22 @@ func TestAMessageGoesToTheNextHarnessOnce(t *testing.T) {
 			s := newTold(t)
 			if hold {
 				s.hook("Notification", `"notification_type":"permission_prompt"`)
-				s.say("m1", "do it", MessageHeld, HeldDialog)
+				s.say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonDialog.String())
 			} else {
-				s.say("m1", "do it", MessageTyped, "")
+				s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 			}
 			if stopped, err := s.rt.Yield("one"); err != nil || !stopped {
 				t.Fatalf("%v %v", stopped, err)
 			}
 			s.ended()
-			res := s.say("m1", "do it", MessageTyped, "")
+			res := s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 			if !res.Restarted || res.CommandID == s.id || s.pty.launches != 2 || strings.Count(s.pty.script, "do it") != 1 {
 				t.Fatalf("%+v after %d launches: %s", res, s.pty.launches, s.pty.script)
 			}
 			s.id = res.CommandID
-			s.say("m1", "do it", MessageTyped, "")
+			s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 			s.prompt("An initial prompt.\n\ndo it")
-			s.say("m1", "do it", MessageTaken, "")
+			s.say("m1", "do it", apigen.AgentMessageStateTaken.String(), "")
 			if s.pty.launches != 2 || strings.Count(strings.Join(s.pty.lines(), "|"), "do it") > 1 {
 				t.Fatalf("%d launches, entered %q", s.pty.launches, s.pty.lines())
 			}
@@ -321,11 +322,11 @@ func TestAMessageGoesToTheNextHarnessOnce(t *testing.T) {
 	}
 	t.Run("taken before it ended", func(t *testing.T) {
 		s := newTold(t)
-		s.say("m1", "do it", MessageTyped, "")
+		s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 		s.records(userEntry, "do it")
 		s.rt.registry.Terminate(s.id)
 		s.ended()
-		if res := s.say("m1", "do it", MessageTaken, ""); res.Restarted || s.pty.launches != 1 {
+		if res := s.say("m1", "do it", apigen.AgentMessageStateTaken.String(), ""); res.Restarted || s.pty.launches != 1 {
 			t.Fatalf("%+v after %d launches", res, s.pty.launches)
 		}
 	})
@@ -347,7 +348,7 @@ func TestAnInstructionIsAMessage(t *testing.T) {
 	fake := &covARFakeAgentCommands{}
 	rt, store, _, _, _ := covARNewHarness(t, fx, fake, nil, false)
 	fake.store = store
-	req := AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Mode: codingagents.AgentLaunchModeInteractive,
+	req := AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Mode: apigen.AgentLaunchModeInteractive,
 		Instruction: "do it", InstructionID: "m1"}
 	fake.launchErr = errors.New("no")
 	if _, err := rt.Start(req); err == nil {
@@ -355,28 +356,28 @@ func TestAnInstructionIsAMessage(t *testing.T) {
 	}
 	fake.launchErr = nil
 	started, err := rt.Start(req)
-	if err != nil || started.InstructionState != MessageTyped || !strings.Contains(fake.lastScript, "do it") {
+	if err != nil || started.InstructionState != apigen.AgentMessageStateTyped.String() || !strings.Contains(fake.lastScript, "do it") {
 		t.Fatalf("%+v %v", started, err)
 	}
 	hooks := NewHookWebhook(HookWebhookOptions{Send: func(m Message) { rt.Tag(m) }})
 	t.Cleanup(hooks.Close)
 	hooks.Handle("UserPromptSubmit", mustRawMap(t, `{"prompt":"first\n\ndo it"}`), started.CommandID)
-	if again, err := rt.Start(req); err != nil || again.Launched || again.InstructionState != MessageTaken {
+	if again, err := rt.Start(req); err != nil || again.Launched || again.InstructionState != apigen.AgentMessageStateTaken.String() {
 		t.Fatalf("%+v %v", again, err)
 	}
 	endCommand(t, store, started.CommandID)
-	if again, err := rt.Start(req); err != nil || !again.Launched || again.InstructionState != MessageTaken || strings.Contains(fake.lastScript, "do it") {
+	if again, err := rt.Start(req); err != nil || !again.Launched || again.InstructionState != apigen.AgentMessageStateTaken.String() || strings.Contains(fake.lastScript, "do it") {
 		t.Fatalf("%+v %v %s", again, err, fake.lastScript)
 	}
 
 	// A chat has it once it is written. A Kimi terminal without activity hooks tells nothing.
 	chat := AgentStartRequest{AgentID: "two", WorkID: "qits-2", WrapperBranch: "ticket/qits-2", Instruction: "do it", InstructionID: "m2"}
-	if started, err := rt.Start(chat); err != nil || started.InstructionState != MessageTaken {
+	if started, err := rt.Start(chat); err != nil || started.InstructionState != apigen.AgentMessageStateTaken.String() {
 		t.Fatalf("%+v %v", started, err)
 	}
 	kimi := chat
-	kimi.AgentID, kimi.Mode, kimi.Harness, kimi.WrapperBranch = "three", codingagents.AgentLaunchModeInteractive, codingagents.AgentTypeKimi, "ticket/qits-3"
-	if started, err := rt.Start(kimi); err != nil || started.InstructionState != MessageTaken {
+	kimi.AgentID, kimi.Mode, kimi.Harness, kimi.WrapperBranch = "three", apigen.AgentLaunchModeInteractive, apigen.AgentTypeKimi, "ticket/qits-3"
+	if started, err := rt.Start(kimi); err != nil || started.InstructionState != apigen.AgentMessageStateTaken.String() {
 		t.Fatalf("%+v %v", started, err)
 	}
 }
@@ -386,47 +387,47 @@ func TestAnAdhocAgentsMessage(t *testing.T) {
 	say := func(id, text, state, reason string) AgentTurnResult {
 		t.Helper()
 		res, err := s.rt.Say("one", id, text)
-		if err != nil || res.State != state || res.Reason != reason || res.Held != (state == MessageHeld) {
+		if err != nil || res.State != state || res.Reason != reason || res.Held != (state == apigen.AgentMessageStateHeld.String()) {
 			t.Fatalf("%s: %+v %v, want %s %s", id, res, err, state, reason)
 		}
 		return res
 	}
-	say("m1", "do it", MessageHeld, HeldStarting)
-	say("m1", "do it", MessageHeld, HeldStarting)
+	say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonStarting.String())
+	say("m1", "do it", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonStarting.String())
 	s.starts()
 	s.submitted("do it")
-	say("m1", "do it", MessageTyped, "")
+	say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	s.hook("UserPromptSubmit", `"prompt":"do it"`)
-	say("m1", "do it", MessageTaken, "")
+	say("m1", "do it", apigen.AgentMessageStateTaken.String(), "")
 
-	say("m2", "and that", MessageHeld, HeldWorking)
+	say("m2", "and that", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonWorking.String())
 	s.asks()
-	say("m2", "and that", MessageHeld, HeldDialog)
+	say("m2", "and that", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonDialog.String())
 	s.works()
 	s.types("half")
 	s.idles()
-	say("m2", "and that", MessageHeld, HeldDraft)
+	say("m2", "and that", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonDraft.String())
 	s.types(" done\r")
 	s.works()
 	s.idles()
 	s.submitted("do it", "half done", "and that")
-	say("m2", "and that", MessageTyped, "")
+	say("m2", "and that", apigen.AgentMessageStateTyped.String(), "")
 
 	// Not taken, and idle for long: typed again, without a lone Enter in the person's terminal.
 	s.rt.messagePatience = 100 * time.Millisecond
 	s.idles()
 	time.Sleep(250 * time.Millisecond)
-	say("m2", "and that", MessageTyped, "")
+	say("m2", "and that", apigen.AgentMessageStateTyped.String(), "")
 	s.submitted("do it", "half done", "and that", "and that")
 
 	// It goes to the next session, once.
 	s.idles()
 	s.types("/model\r") // the prompt is not known to be free
-	say("m3", "at last", MessageHeld, HeldMenu)
+	say("m3", "at last", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonMenu.String())
 	endCommand(t, s.rt.store, s.id)
 	s.rt.registry.Terminate(s.id)
 	time.Sleep(50 * time.Millisecond)
-	res := say("m3", "at last", MessageTyped, "")
+	res := say("m3", "at last", apigen.AgentMessageStateTyped.String(), "")
 	if !res.Restarted || s.queue() != 0 || !strings.Contains(s.fake.lastScript, "'at last'") {
 		t.Fatalf("%+v, %d held: %s", res, s.queue(), s.fake.lastScript)
 	}
@@ -435,7 +436,7 @@ func TestAnAdhocAgentsMessage(t *testing.T) {
 // A hook tells that a waiting message, which now opens the session, was taken before its launch returns.
 func TestAWaitingMessageOpensTheNextSession(t *testing.T) {
 	s := newPersonSession(t)
-	if res, err := s.rt.Say("one", "m1", "first"); err != nil || res.State != MessageHeld {
+	if res, err := s.rt.Say("one", "m1", "first"); err != nil || res.State != apigen.AgentMessageStateHeld.String() {
 		t.Fatalf("%+v %v", res, err)
 	}
 	endCommand(t, s.rt.store, s.id)
@@ -447,7 +448,7 @@ func TestAWaitingMessageOpensTheNextSession(t *testing.T) {
 	if said, err := s.rt.Turn("one", "second"); err != nil || !said.Restarted || !said.Held || s.queue() != 1 {
 		t.Fatalf("%+v %v, %d held", said, err, s.queue())
 	}
-	if res, err := s.rt.Say("one", "m1", "first"); err != nil || res.State != MessageTaken || s.queue() != 1 {
+	if res, err := s.rt.Say("one", "m1", "first"); err != nil || res.State != apigen.AgentMessageStateTaken.String() || s.queue() != 1 {
 		t.Fatalf("%+v %v, %d held", res, err, s.queue())
 	}
 }
@@ -462,7 +463,7 @@ func TestThePersonSendsAnAdhocAgentsMessage(t *testing.T) {
 	s.submitted()
 	s.types("!\r")
 	s.hook("UserPromptSubmit", `"prompt":"notice!"`)
-	if res, err := s.rt.Say("one", "m1", "notice"); err != nil || res.State != MessageTaken || s.queue() != 0 {
+	if res, err := s.rt.Say("one", "m1", "notice"); err != nil || res.State != apigen.AgentMessageStateTaken.String() || s.queue() != 0 {
 		t.Fatalf("%+v %v, %d held", res, err, s.queue())
 	}
 }

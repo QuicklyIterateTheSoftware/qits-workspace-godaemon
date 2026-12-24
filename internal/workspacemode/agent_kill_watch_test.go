@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -56,9 +57,9 @@ func TestAgentKillWatchOOMVsKilledVsDaemonYieldAndRemoteLog(t *testing.T) {
 
 	now := time.Now().UTC()
 	makeCmd := func(id, agentType, sessID string) commands.Command {
-		c := commands.NewRunningCommand(id, commands.CommandKindChat, "b", "", "", "a", "echo", false, agentType, "ticket.dispatch", "", now)
+		c := commands.NewRunningCommand(id, apigen.CommandKindChat, "b", "", "", "a", "echo", false, agentType, "ticket.dispatch", "", now)
 		if sessID != "" {
-			c = c.WithSession(commands.AgentSessionRef{SessionID: sessID, Source: commands.AgentSessionSourcePinned, RecordedAt: now})
+			c = c.WithSession(commands.AgentSessionRef{SessionID: sessID, Source: apigen.AgentSessionSourcePinned, RecordedAt: now})
 		}
 		return c
 	}
@@ -72,21 +73,21 @@ func TestAgentKillWatchOOMVsKilledVsDaemonYieldAndRemoteLog(t *testing.T) {
 
 	// Plain SIGKILL (oom_kill unchanged at 1).
 	store.Update("cmd-sig", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusExited, SIGKILLExit, now)
+		return c.Finished(apigen.CommandStatusExited, SIGKILLExit, now)
 	})
 	watch.CommandsChanged()
 
 	// OOM kill (oom_kill rises to 2).
 	writeFile(filepath.Join(cgroupDir, "memory.events"), "low 0\noom_kill 2\n")
 	store.Update("cmd-oom", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusExited, SIGKILLExit, now)
+		return c.Finished(apigen.CommandStatusExited, SIGKILLExit, now)
 	})
 	// Daemon yield and remove also exiting with 137 must classify as DAEMON_YIELD / DAEMON_REMOVE.
 	store.Update("cmd-yield", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusTerminated, SIGKILLExit, now)
+		return c.Finished(apigen.CommandStatusTerminated, SIGKILLExit, now)
 	})
 	store.Update("cmd-rem", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusTerminated, SIGKILLExit, now)
+		return c.Finished(apigen.CommandStatusTerminated, SIGKILLExit, now)
 	})
 	watch.CommandsChanged()
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
@@ -174,7 +175,7 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 				detail = "Nobody is signed in on the shared credential volume. Open the sign-in terminal to sign in once for every container."
 			}
 			return []codingagents.HarnessCapabilities{{
-				Harness:          codingagents.AgentTypeClaude,
+				Harness:          apigen.AgentTypeClaude,
 				HarnessVersion:   wsHarnessVersion,
 				Models:           append([]string(nil), codingagents.ClaudeModels...),
 				ModelsEnumerated: false,
@@ -200,7 +201,7 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 
 func (i *wsInstance) close() {
 	if i.commands != nil {
-		for _, c := range i.commands.List(commands.CommandStatusRunning) {
+		for _, c := range i.commands.List(apigen.CommandStatusRunning) {
 			_, _ = i.commands.Terminate(c.ID)
 		}
 	}
@@ -248,7 +249,7 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 		i.enablePlugin(t, "typescript-lsp"+wsMarketplace, false)
 		return wsBaseParams()
 	case wsAgentRunning:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
 		// Mark SessionStart so interruptAgent finds a started TERMINAL harness.
 		stateIdle := "IDLE"
 		hook := "SessionStart"
@@ -270,7 +271,7 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 		}
 		return wsParamsWithCommand(started.CommandID)
 	case wsAgentChatting:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeChat)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeChat)
 		// Wait until bash has installed `trap '' TERM` so terminate closes stdin
 		// for a clean EOF exit (0) instead of killing bash during startup.
 		readyFile := filepath.Join(i.dir, "chat.ready")
@@ -283,28 +284,28 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 		}
 		return wsParamsWithCommand(cmdID)
 	case wsAgentWithTranscript:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
 		i.importTranscript(t, cmdID)
 		return wsParamsWithCommand(cmdID)
 	case wsAgentTookMessage:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
 		hook := func(event, state, prompt string) {
 			i.runtime.Tag(workspacemode.AgentActivity{
 				CommandID: &cmdID, HookEvent: &event, State: &state, Prompt: prompt, At: time.Now().UnixMilli(),
 			})
 		}
 		hook("SessionStart", "IDLE", "")
-		if said, err := i.runtime.Say(wsAgentID, wsMessageID, "Carry on."); err != nil || said.State != workspacemode.MessageTyped {
+		if said, err := i.runtime.Say(wsAgentID, wsMessageID, "Carry on."); err != nil || said.State != apigen.AgentMessageStateTyped.String() {
 			t.Fatalf("say: %+v %v", said, err)
 		}
 		hook("UserPromptSubmit", "BUSY", "Carry on.")
 		return wsParamsWithCommand(cmdID)
 	case wsAgentBusy:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
 		i.harnessBusy = true
 		return wsParamsWithCommand(cmdID)
 	case wsAgentWithFiles, wsAgentWithIgnoredDir, wsAgentWithLeftoverWork:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
 		wd, err := i.worktrees.WrapperDir(wsAgentID)
 		if err != nil {
 			t.Fatalf("WrapperDir: %v", err)
@@ -312,7 +313,7 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 		wsWriteFiles(t, wd)
 		return wsParamsWithCommand(cmdID)
 	case wsAgentWithComponent:
-		cmdID := i.startAgent(t, codingagents.AgentLaunchModeInteractive)
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
 		wd, err := i.worktrees.WrapperDir(wsAgentID)
 		if err != nil {
 			t.Fatalf("WrapperDir: %v", err)
@@ -328,17 +329,17 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 	}
 }
 
-func (i *wsInstance) startAgent(t testing.TB, mode codingagents.AgentLaunchMode) string {
+func (i *wsInstance) startAgent(t testing.TB, mode apigen.AgentLaunchMode) string {
 	t.Helper()
 	started, err := i.runtime.Start(workspacemode.AgentStartRequest{
 		AgentID:       wsAgentID,
 		WorkID:        wsWorkID,
 		EntityID:      wsEntityID,
 		WrapperBranch: wsWrapperBranch,
-		Harness:       codingagents.AgentTypeClaude,
+		Harness:       apigen.AgentTypeClaude,
 		Env:           map[string]string{},
 		Instruction:   "Work the ticket.",
-		Surface:       codingagents.AgentSurfaceTicketDispatch,
+		Surface:       apigen.AgentSurfaceTicketDispatch,
 		Mode:          mode,
 	})
 	if err != nil {
@@ -354,13 +355,13 @@ func (i *wsInstance) refuseRestorableStart(t testing.TB) {
 		WorkID:        wsWorkID,
 		EntityID:      wsEntityID,
 		WrapperBranch: wsWrapperBranch,
-		Harness:       codingagents.AgentTypeClaude,
+		Harness:       apigen.AgentTypeClaude,
 		SessionID:     wsRestoredSession,
 		Restorable:    true,
 		Env:           map[string]string{},
 		Instruction:   "Work the ticket.",
-		Surface:       codingagents.AgentSurfaceTicketDispatch,
-		Mode:          codingagents.AgentLaunchModeInteractive,
+		Surface:       apigen.AgentSurfaceTicketDispatch,
+		Mode:          apigen.AgentLaunchModeInteractive,
 	})
 	if err == nil {
 		t.Fatalf("expected restorable start of missing session to fail")
@@ -374,7 +375,7 @@ func (i *wsInstance) importTranscript(t testing.TB, commandID string) {
 		t.Fatal(err)
 	}
 	for idx, line := range wsTranscript {
-		i.logs.Append(commandID, wsTranscriptBase+int64(idx), commands.LogChannelTranscript, line, ts)
+		i.logs.Append(commandID, wsTranscriptBase+int64(idx), apigen.LogChannelTranscript, line, ts)
 	}
 }
 
@@ -615,16 +616,16 @@ func (wsNoActions) Actions() []commands.ResolvedAction { return nil }
 
 type wsContractDefaults struct{}
 
-func (wsContractDefaults) DefaultAgentType() codingagents.AgentType {
-	return codingagents.AgentTypeClaude
+func (wsContractDefaults) DefaultAgentType() apigen.AgentType {
+	return apigen.AgentTypeClaude
 }
 func (wsContractDefaults) ActivityTrackingEnabled() bool { return false }
 func (wsContractDefaults) RefinementModel() string       { return "" }
-func (wsContractDefaults) Resolve(req codingagents.AgentType) codingagents.AgentType {
-	if req != "" {
+func (wsContractDefaults) Resolve(req apigen.AgentType) apigen.AgentType {
+	if !req.IsZero() {
 		return req
 	}
-	return codingagents.AgentTypeClaude
+	return apigen.AgentTypeClaude
 }
 func (wsContractDefaults) SurfaceConfigurations() *codingagents.AgentSurfaceConfigurations {
 	return codingagents.ShippedSurfaceConfigurations()

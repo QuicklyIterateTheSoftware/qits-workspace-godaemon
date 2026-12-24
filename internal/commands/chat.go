@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 type chatRingLine struct {
@@ -130,7 +132,7 @@ func (s *ChatSession) emitLine(line string) {
 		s.onActivity()
 	}
 	if s.logWriter != nil && IsErrorResultLine(line) {
-		s.logWriter.Append(s.commandID, seq, LogChannelOutput, line, time.Now().UTC())
+		s.logWriter.Append(s.commandID, seq, apigen.LogChannelOutput, line, time.Now().UTC())
 	}
 }
 

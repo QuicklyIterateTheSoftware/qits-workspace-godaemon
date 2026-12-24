@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
@@ -298,7 +299,7 @@ func (b *CommandLogBuffer) All() []CommandLogLine {
 }
 
 // Channel returns retained lines on one channel, oldest first.
-func (b *CommandLogBuffer) Channel(channel LogChannel) []CommandLogLine {
+func (b *CommandLogBuffer) Channel(channel apigen.LogChannel) []CommandLogLine {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []CommandLogLine
@@ -311,7 +312,7 @@ func (b *CommandLogBuffer) Channel(channel LogChannel) []CommandLogLine {
 }
 
 // ChannelBefore returns retained lines on channel with Sequence < sequenceExclusive.
-func (b *CommandLogBuffer) ChannelBefore(channel LogChannel, sequenceExclusive int64) []CommandLogLine {
+func (b *CommandLogBuffer) ChannelBefore(channel apigen.LogChannel, sequenceExclusive int64) []CommandLogLine {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []CommandLogLine
@@ -324,7 +325,7 @@ func (b *CommandLogBuffer) ChannelBefore(channel LogChannel, sequenceExclusive i
 }
 
 // ClearChannel drops every line on channel, returning how many were removed.
-func (b *CommandLogBuffer) ClearChannel(channel LogChannel) int64 {
+func (b *CommandLogBuffer) ClearChannel(channel apigen.LogChannel) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	kept := b.lines[:0]
@@ -362,7 +363,7 @@ func (b *CommandLogBuffer) Size() int {
 type PendingLogLine struct {
 	CommandID string
 	Sequence  int64
-	Channel   LogChannel
+	Channel   apigen.LogChannel
 	Content   string
 	Timestamp time.Time
 }
@@ -394,13 +395,13 @@ func (s *CommandLogService) SetRedactor(redactor *redact.Redactor) {
 func (s *CommandLogService) Append(
 	commandID string,
 	sequence int64,
-	channel LogChannel,
+	channel apigen.LogChannel,
 	content string,
 	timestamp time.Time,
 ) {
 	content = s.redactor.Load().String(content)
-	var severity LogSeverity
-	if s.classifier != nil && channel == LogChannelOutput {
+	var severity apigen.LogSeverity
+	if s.classifier != nil && channel == apigen.LogChannelOutput {
 		if sev, ok := s.classifier(content); ok {
 			severity = sev
 		}
@@ -416,7 +417,7 @@ func (s *CommandLogService) Append(
 
 // TranscriptLines returns the command's imported TRANSCRIPT lines in order.
 func (s *CommandLogService) TranscriptLines(commandID string) []TimedLine {
-	lines := s.store.Log(commandID).Channel(LogChannelTranscript)
+	lines := s.store.Log(commandID).Channel(apigen.LogChannelTranscript)
 	out := make([]TimedLine, len(lines))
 	for i, l := range lines {
 		out[i] = TimedLine{Seq: l.Sequence, Content: l.Content, Timestamp: l.Timestamp}
@@ -426,7 +427,7 @@ func (s *CommandLogService) TranscriptLines(commandID string) []TimedLine {
 
 // OutputLinesBefore returns OUTPUT lines with Sequence < sequenceExclusive.
 func (s *CommandLogService) OutputLinesBefore(commandID string, sequenceExclusive int64) []TimedLine {
-	lines := s.store.Log(commandID).ChannelBefore(LogChannelOutput, sequenceExclusive)
+	lines := s.store.Log(commandID).ChannelBefore(apigen.LogChannelOutput, sequenceExclusive)
 	out := make([]TimedLine, len(lines))
 	for i, l := range lines {
 		out[i] = TimedLine{Seq: l.Sequence, Content: l.Content, Timestamp: l.Timestamp}
@@ -435,15 +436,15 @@ func (s *CommandLogService) OutputLinesBefore(commandID string, sequenceExclusiv
 }
 
 // Log returns a command's captured log, optionally filtered by severity and/or channel.
-func (s *CommandLogService) Log(commandID string, severity LogSeverity, channel LogChannel) []CommandLogLine {
+func (s *CommandLogService) Log(commandID string, severity apigen.LogSeverity, channel apigen.LogChannel) []CommandLogLine {
 	buf := s.store.Log(commandID)
 	var lines []CommandLogLine
-	if channel != "" {
+	if !channel.IsZero() {
 		lines = buf.Channel(channel)
 	} else {
 		lines = buf.All()
 	}
-	if severity == "" {
+	if severity.IsZero() {
 		return lines
 	}
 	var filtered []CommandLogLine
@@ -458,20 +459,20 @@ func (s *CommandLogService) Log(commandID string, severity LogSeverity, channel 
 // ChatLog returns a chat's conversation: imported TRANSCRIPT lines interleaved
 // with recorded error-result OUTPUT lines by timestamp, falling back to full
 // OUTPUT when no TRANSCRIPT lines exist yet.
-func (s *CommandLogService) ChatLog(commandID string, severity LogSeverity) []CommandLogLine {
+func (s *CommandLogService) ChatLog(commandID string, severity apigen.LogSeverity) []CommandLogLine {
 	buf := s.store.Log(commandID)
-	transcript := buf.Channel(LogChannelTranscript)
+	transcript := buf.Channel(apigen.LogChannelTranscript)
 	if len(transcript) == 0 {
-		return s.Log(commandID, severity, LogChannelOutput)
+		return s.Log(commandID, severity, apigen.LogChannelOutput)
 	}
 	var errs []CommandLogLine
-	for _, line := range buf.Channel(LogChannelOutput) {
+	for _, line := range buf.Channel(apigen.LogChannelOutput) {
 		if IsErrorResultLine(line.Content) {
 			errs = append(errs, line)
 		}
 	}
 	merged := mergeLogLinesByTimestamp(transcript, errs)
-	if severity == "" {
+	if severity.IsZero() {
 		return merged
 	}
 	var filtered []CommandLogLine
@@ -511,7 +512,7 @@ func (s *CommandLogService) ImportLines(lines []PendingLogLine) {
 }
 
 // DeleteChannel clears all lines on channel for commandID.
-func (s *CommandLogService) DeleteChannel(commandID string, channel LogChannel) int64 {
+func (s *CommandLogService) DeleteChannel(commandID string, channel apigen.LogChannel) int64 {
 	return s.store.Log(commandID).ClearChannel(channel)
 }
 

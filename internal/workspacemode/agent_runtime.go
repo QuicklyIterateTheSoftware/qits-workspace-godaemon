@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
@@ -50,12 +51,12 @@ type AgentStartRequest struct {
 	WorkID        string
 	EntityID      string
 	WrapperBranch string
-	Harness       codingagents.AgentType
+	Harness       apigen.AgentType
 	SessionID     string
 	Env           map[string]string
 	Instruction   string
-	Surface       codingagents.AgentSurface
-	Mode          codingagents.AgentLaunchMode
+	Surface       apigen.AgentSurface
+	Mode          apigen.AgentLaunchMode
 	Entity        *codingagents.EntityFacts
 	AgentConfig   *AgentConfig
 	Restorable    bool
@@ -183,11 +184,11 @@ type runtimeAgent struct {
 	workID        string
 	entityID      string
 	wrapperBranch string
-	harness       codingagents.AgentType
+	harness       apigen.AgentType
 	sessionID     string
 	env           map[string]string
-	surface       codingagents.AgentSurface
-	mode          codingagents.AgentLaunchMode
+	surface       apigen.AgentSurface
+	mode          apigen.AgentLaunchMode
 	standing      bool
 	commandID     string
 	directory     string
@@ -410,8 +411,8 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	if !ok {
 		agent = &runtimeAgent{
 			agentID: req.AgentID,
-			surface: codingagents.AgentSurfaceTicketDispatch,
-			mode:    codingagents.AgentLaunchModeChat,
+			surface: apigen.AgentSurfaceTicketDispatch,
+			mode:    apigen.AgentLaunchModeChat,
 			env:     map[string]string{},
 		}
 		r.agents[req.AgentID] = agent
@@ -437,21 +438,21 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	} else {
 		agent.env = maps.Clone(req.Env)
 	}
-	if req.Surface != "" {
+	if !req.Surface.IsZero() {
 		agent.surface = req.Surface
 	} else if req.Standing {
-		agent.surface = codingagents.AgentSurfaceProjectAgent
+		agent.surface = apigen.AgentSurfaceProjectAgent
 	} else if req.Adhoc {
-		agent.surface = codingagents.AgentSurfaceWorkspaceAgent
+		agent.surface = apigen.AgentSurfaceWorkspaceAgent
 	}
-	if req.Mode != "" {
+	if !req.Mode.IsZero() {
 		agent.mode = req.Mode
 	} else if req.Adhoc {
-		agent.mode = codingagents.AgentLaunchModeInteractive
+		agent.mode = apigen.AgentLaunchModeInteractive
 	}
-	if req.Harness != "" {
+	if !req.Harness.IsZero() {
 		agent.harness = req.Harness
-	} else if agent.harness == "" && hasStored && stored.Harness != nil {
+	} else if agent.harness.IsZero() && hasStored && stored.Harness != nil {
 		if parsed, ok := codingagents.ParseAgentType(*stored.Harness); ok {
 			agent.harness = parsed
 		}
@@ -473,7 +474,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		agent.launch.SetEntityForKey("", req.EntityID, agent.launch.Entity())
 	}
 	if !req.Standing && req.AgentConfig != nil && r.configs != nil &&
-		(agent.harness == "" || agent.harness == codingagents.AgentTypeClaude) {
+		(agent.harness.IsZero() || agent.harness == apigen.AgentTypeClaude) {
 		agent.configDir = r.ensureConfigDir(agent, req)
 	}
 	r.writeMetadata(agent)
@@ -514,7 +515,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		return r.launchLocked(ctx, agent, req.Instruction, nil)
 	}
 	opening, carried := said.text, said
-	if said.state == MessageTaken {
+	if said.state == apigen.AgentMessageStateTaken.String() {
 		opening, carried = "", nil
 	}
 	started, err := r.launchLocked(ctx, agent, opening, carried)
@@ -527,7 +528,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 }
 
 func (r *AgentRuntime) restoreWanted(agent *runtimeAgent) bool {
-	if agent.sessionID == "" || (agent.harness != "" && agent.harness != codingagents.AgentTypeClaude) {
+	if agent.sessionID == "" || (!agent.harness.IsZero() && agent.harness != apigen.AgentTypeClaude) {
 		return false
 	}
 	if _, ok := r.sessionFiles.MainFile(agent.directory, agent.sessionID); !ok {
@@ -635,7 +636,7 @@ func (r *AgentRuntime) Interrupt(agentID string) (InterruptOutcome, error) {
 	if cmd == nil {
 		return InterruptOutcomeNoHarness, nil
 	}
-	if cmd.Kind != commands.CommandKindTerminal {
+	if cmd.Kind != apigen.CommandKindTerminal {
 		return InterruptOutcomeNotTerminal, nil
 	}
 	if !r.terminalTurns.IsStarted(cmd.ID) {
@@ -656,12 +657,12 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		return AgentTurnResult{}, err
 	}
 	cmd := r.runningLocked(agent)
-	if agent.adhoc && cmd != nil && cmd.Kind == commands.CommandKindTerminal {
+	if agent.adhoc && cmd != nil && cmd.Kind == apigen.CommandKindTerminal {
 		return r.personTurn(agent, cmd, text), nil
 	}
 	if cmd != nil {
 		var delivered bool
-		if cmd.Kind == commands.CommandKindChat {
+		if cmd.Kind == apigen.CommandKindChat {
 			delivered = r.registry.ChatSend(cmd.ID, text)
 		} else {
 			// The text may wait for the input line. Hooks and the other agents need r.mu meanwhile.
@@ -679,7 +680,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 			return AgentTurnResult{
 				Delivered: true,
 				CommandID: cmd.ID,
-				Kind:      string(cmd.Kind),
+				Kind:      cmd.Kind.String(),
 				Restarted: false,
 			}, nil
 		}
@@ -702,7 +703,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	}
 	kind := ""
 	if cmd, ok := r.store.Find(started.CommandID); ok {
-		kind = string(cmd.Kind)
+		kind = cmd.Kind.String()
 	}
 	return AgentTurnResult{
 		Delivered: true,
@@ -1055,14 +1056,14 @@ func (r *AgentRuntime) OnActivity(commandID, state string) {
 }
 
 // SessionFilesExist reports whether session files exist on claudeMount for harness.
-func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directory, session string) bool {
+func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, session string) bool {
 	if isJavaBlank(r.claudeMount) || !sessionFileSafePattern.MatchString(session) {
 		return false
 	}
-	if harness == codingagents.AgentTypeAgy {
-		return codingagents.TranscriptExists(r.claudeMount, codingagents.AgentTypeAgy, session)
+	if harness == apigen.AgentTypeAgy {
+		return codingagents.TranscriptExists(r.claudeMount, apigen.AgentTypeAgy, session)
 	}
-	if harness == codingagents.AgentTypeKimi {
+	if harness == apigen.AgentTypeKimi {
 		sessionsDir := filepath.Join(r.claudeMount, ".kimi-code", "sessions")
 		info, err := os.Stat(sessionsDir)
 		if err != nil || !info.IsDir() {
@@ -1142,7 +1143,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	if resume {
 		result = "resumed"
 	}
-	_, span := r.spans.Start(ctx, telemetry.AgentLaunch, "agentId", agent.agentID, "mode", string(agent.mode), "result", result)
+	_, span := r.spans.Start(ctx, telemetry.AgentLaunch, "agentId", agent.agentID, "mode", agent.mode.String(), "result", result)
 	defer span.End()
 	// Release r.mu while calling into AgentLaunchService: the seatFor closures
 	// (environment, ownedSession, harness, launched) re-acquire r.mu.
@@ -1178,7 +1179,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		r.givenLocked(agent, said, cmd.ID)
 	}
 	r.retryHeldLocked(agent)
-	span.Set("harness", string(agent.harness), "commandId", cmd.ID, "sessionId", agent.sessionID)
+	span.Set("harness", agent.harness.String(), "commandId", cmd.ID, "sessionId", agent.sessionID)
 	span.Succeed()
 	return AgentStarted{
 		AgentID:   agentID,
@@ -1220,7 +1221,7 @@ func (r *AgentRuntime) seatFor(agent *runtimeAgent, entity *codingagents.EntityF
 		harness: func() string {
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			return string(agent.harness)
+			return agent.harness.String()
 		},
 		launched: func(commandID string, _ *commands.Command) {
 			if commandID == "" {
@@ -1407,8 +1408,8 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		return
 	}
 	var harness *string
-	if agent.harness != "" {
-		harness = S(string(agent.harness))
+	if !agent.harness.IsZero() {
+		harness = S(agent.harness.String())
 	}
 	meta := agentMetadata{
 		AgentID:       agent.agentID,
@@ -1809,7 +1810,7 @@ func (c *DaemonWorkspaceContext) CommitHash() string  { return c.commitFn() }
 // DaemonAgentDefaults implements codingagents.AgentDefaults backed by ConfigHolder.
 type DaemonAgentDefaults struct {
 	configFn         func() DaemonQitsConfig
-	daemonDefault    codingagents.AgentType
+	daemonDefault    apigen.AgentType
 	activityTracking bool
 	refinementModel  string
 	surfaces         *codingagents.AgentSurfaceConfigurations
@@ -1859,14 +1860,14 @@ func (d *DaemonAgentDefaults) declared() *AgentSection {
 	return d.configFn().Agent
 }
 
-func (d *DaemonAgentDefaults) DefaultAgentType() codingagents.AgentType {
+func (d *DaemonAgentDefaults) DefaultAgentType() apigen.AgentType {
 	if sec := d.declared(); sec != nil && sec.DefaultType != nil {
 		if parsed, ok := codingagents.ParseAgentType(*sec.DefaultType); ok {
 			return parsed
 		}
 	}
-	if d.daemonDefault == "" {
-		return codingagents.AgentTypeClaude
+	if d.daemonDefault.IsZero() {
+		return apigen.AgentTypeClaude
 	}
 	return d.daemonDefault
 }
@@ -1885,8 +1886,8 @@ func (d *DaemonAgentDefaults) RefinementModel() string {
 	return d.refinementModel
 }
 
-func (d *DaemonAgentDefaults) Resolve(requested codingagents.AgentType) codingagents.AgentType {
-	if requested != "" {
+func (d *DaemonAgentDefaults) Resolve(requested apigen.AgentType) apigen.AgentType {
+	if !requested.IsZero() {
 		return requested
 	}
 	return d.DefaultAgentType()

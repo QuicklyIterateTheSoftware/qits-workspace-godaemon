@@ -13,39 +13,40 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
 
 func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
-	if !slices.Equal(AllAgentTypes(), []AgentType{AgentTypeClaude, AgentTypeKimi, AgentTypeAgy}) {
+	if !slices.Equal(AllAgentTypes(), []apigen.AgentType{apigen.AgentTypeClaude, apigen.AgentTypeKimi, apigen.AgentTypeAgy}) {
 		t.Fatalf("unexpected AllAgentTypes: %v", AllAgentTypes())
 	}
 	parsed, ok := ParseAgentType("  agy ")
-	if !ok || parsed != AgentTypeAgy {
+	if !ok || parsed != apigen.AgentTypeAgy {
 		t.Fatalf("expected AGY, got %q ok=%v", parsed, ok)
 	}
-	agent, err := NewCodingAgent(AgentTypeAgy)
+	agent, err := NewCodingAgent(apigen.AgentTypeAgy)
 	if err != nil {
 		t.Fatalf("NewCodingAgent(AGY): %v", err)
 	}
 	if _, ok := agent.(*AgyCodeAgent); !ok {
 		t.Fatalf("expected *AgyCodeAgent, got %T", agent)
 	}
-	if !AgentTypeAgy.UsesHomeMount() || !AgentTypeAgy.SupportsEffort() || !AgentTypeAgy.UsesUUIDSessions() || !AgentTypeAgy.SupportsLocalMcp() {
+	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !UsesUUIDSessions(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) {
 		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, and local MCP")
 	}
-	if AgentTypeAgy.SupportsFork() || AgentTypeAgy.PinsSessionID() || AgentTypeAgy.SupportsRemoteControl() || AgentTypeAgy.SupportsRenameSlash() {
+	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControl(apigen.AgentTypeAgy) || SupportsRenameSlash(apigen.AgentTypeAgy) {
 		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, Claude remote control, or /rename")
 	}
-	if got := agentLabel(AgentTypeAgy); got != "Antigravity" {
+	if got := agentLabel(apigen.AgentTypeAgy); got != "Antigravity" {
 		t.Fatalf("agentLabel(AGY) = %q, want Antigravity", got)
 	}
-	if got := configDirFor("/claude-home", AgentTypeAgy); got != "/claude-home/.gemini/antigravity-cli" {
+	if got := configDirFor("/claude-home", apigen.AgentTypeAgy); got != "/claude-home/.gemini/antigravity-cli" {
 		t.Fatalf("configDirFor(AGY) = %q", got)
 	}
-	shipped := ShippedHarnessCapabilities(AgentTypeAgy, "not installed")
-	if shipped.Harness != AgentTypeAgy || !shipped.EffortSupported || !shipped.ProbeFailed ||
+	shipped := ShippedHarnessCapabilities(apigen.AgentTypeAgy, "not installed")
+	if shipped.Harness != apigen.AgentTypeAgy || !shipped.EffortSupported || !shipped.ProbeFailed ||
 		!slices.Equal(shipped.Models, AgyModels) || !slices.Equal(shipped.EffortLevels, AgyEffortLevels) {
 		t.Fatalf("unexpected shipped AGY capabilities: %+v", shipped)
 	}
@@ -257,7 +258,7 @@ func TestAgyAuthStatusAndCapabilities(t *testing.T) {
 		},
 	}
 	auth := NewAgentAuthStatus(authRunner, mount, ws)
-	ok, err := auth.IsLoggedIn(AgentTypeAgy)
+	ok, err := auth.IsLoggedIn(apigen.AgentTypeAgy)
 	if err != nil || !ok {
 		t.Fatalf("expected logged in, got ok=%v err=%v", ok, err)
 	}
@@ -421,7 +422,7 @@ func TestAgyTranscriptNormalizationSweepAndLiveTail(t *testing.T) {
 		t.Fatalf("unexpected TranscriptPath: %q", rel)
 	}
 
-	fullPath := filepath.Join(configDirFor(mount, AgentTypeAgy), rel)
+	fullPath := filepath.Join(configDirFor(mount, apigen.AgentTypeAgy), rel)
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +437,7 @@ func TestAgyTranscriptNormalizationSweepAndLiveTail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !TranscriptExists(mount, AgentTypeAgy, sid) {
+	if !TranscriptExists(mount, apigen.AgentTypeAgy, sid) {
 		t.Fatal("expected TranscriptExists(AGY) to be true")
 	}
 
@@ -446,26 +447,26 @@ func TestAgyTranscriptNormalizationSweepAndLiveTail(t *testing.T) {
 	tsSvc := NewAgentTranscriptService(store, logSvc, sessStore, mount, nil)
 
 	cmdID := "cmd-agy-transcript"
-	cmd := commands.NewRunningCommand(cmdID, commands.CommandKindChat, "main", "abc", "", "Antigravity", "", false, string(AgentTypeAgy), "epic.chat", "", time.Now().UTC())
-	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sid, Source: commands.AgentSessionSourceReported, RecordedAt: time.Now().UTC()})
+	cmd := commands.NewRunningCommand(cmdID, apigen.CommandKindChat, "main", "abc", "", "Antigravity", "", false, apigen.AgentTypeAgy.String(), "epic.chat", "", time.Now().UTC())
+	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sid, Source: apigen.AgentSessionSourceReported, RecordedAt: time.Now().UTC()})
 	store.Put(cmd)
 
 	// Test live tail first.
 	tail := NewAgentTranscriptTailService(tsSvc, logSvc, time.Hour)
-	tail.StartTail(cmdID, AgentTypeAgy)
+	tail.StartTail(cmdID, apigen.AgentTypeAgy)
 	tail.PollNow(cmdID)
 	drained := tail.StopAndDrain(cmdID)
 	if drained != int64(len(lines)) {
 		t.Fatalf("expected %d raw lines tailed, got %d", len(lines), drained)
 	}
-	tailed := logSvc.Log(cmdID, "", commands.LogChannelTranscript)
+	tailed := logSvc.Log(cmdID, apigen.LogSeverity{}, apigen.LogChannelTranscript)
 	if len(tailed) != 6 {
 		t.Fatalf("expected 6 normalized envelopes from live tail, got %d", len(tailed))
 	}
 
 	// Test exit sweep and session stats (3 conversation turns: 1 user + 2 assistant text).
 	tsSvc.OnCommandExit(cmdID)
-	swept := logSvc.Log(cmdID, "", commands.LogChannelTranscript)
+	swept := logSvc.Log(cmdID, apigen.LogSeverity{}, apigen.LogChannelTranscript)
 	if len(swept) != 6 {
 		t.Fatalf("expected 6 normalized envelopes from sweep, got %d", len(swept))
 	}
@@ -523,7 +524,7 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults := fakeDefaults{
-		agentType: AgentTypeAgy,
+		agentType: apigen.AgentTypeAgy,
 		configs:   NewAgentSurfaceConfigurations(doc),
 	}
 	mcp := fakeMcpServers{
@@ -535,30 +536,30 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 	svc := NewAgentLaunchService(fakeCmds, NewAgentAuthStatus(runner, mount, ws), nil, nil, defaults, mcp, nil, mount, 13337, "")
 
 	// Login terminal.
-	loginSpec := svc.RenderLogin(AgentTypeAgy)
+	loginSpec := svc.RenderLogin(apigen.AgentTypeAgy)
 	if loginSpec.Script != "exec agy login" || loginSpec.Environment["HOME"] != mount {
 		t.Fatalf("unexpected AGY RenderLogin: %+v", loginSpec)
 	}
-	loginCmd, err := svc.LaunchLogin(AgentTypeAgy)
+	loginCmd, err := svc.LaunchLogin(apigen.AgentTypeAgy)
 	if err != nil || loginCmd.ActionName != "Antigravity sign-in" {
 		t.Fatalf("unexpected AGY LaunchLogin: cmd=%+v err=%v", loginCmd, err)
 	}
 
 	// Fresh PinSession does NOT pin a synthetic UUID for AGY.
-	pinned, err := svc.PinSession("", false, AgentTypeAgy)
+	pinned, err := svc.PinSession("", false, apigen.AgentTypeAgy)
 	if err != nil || pinned.Ref != nil {
 		t.Fatalf("expected nil Ref for fresh AGY session, got %+v err=%v", pinned, err)
 	}
 
 	// RenderedChat carries HOME=mount, effort, model, qits + local MCP servers.
-	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, AgentSurfaceWorkspaceChat, pinned, AgentTypeAgy, "", nil, "")
+	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, apigen.AgentSurfaceWorkspaceChat, pinned, apigen.AgentTypeAgy, "", nil, "")
 	if err != nil {
 		t.Fatalf("RenderedChat: %v", err)
 	}
 	if rendered.Spec.Environment["HOME"] != mount {
 		t.Fatalf("expected HOME=%s, got %v", mount, rendered.Spec.Environment)
 	}
-	if rendered.Record.Harness != AgentTypeAgy || rendered.Record.Effort != "high" || rendered.Record.Model != "gemini-4-neon" {
+	if rendered.Record.Harness != apigen.AgentTypeAgy || rendered.Record.Effort != "high" || rendered.Record.Model != "gemini-4-neon" {
 		t.Fatalf("unexpected AGY launch record: %+v", rendered.Record)
 	}
 	if len(rendered.Record.McpServers) != 2 {
@@ -571,8 +572,8 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 	// LaunchChat wires AgyStreamJsonChatProtocol.
 	chatCmd, err := svc.LaunchChat(AgentLaunchRequest{
 		Scope:     AgentMcpScopeRepository,
-		Surface:   AgentSurfaceWorkspaceChat,
-		AgentType: AgentTypeAgy,
+		Surface:   apigen.AgentSurfaceWorkspaceChat,
+		AgentType: apigen.AgentTypeAgy,
 	})
 	if err != nil || chatCmd.ActionName != "Antigravity" {
 		t.Fatalf("unexpected LaunchChat: cmd=%+v err=%v", chatCmd, err)
@@ -589,7 +590,7 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 	// Fork is rejected for AGY.
 	const existingID = "aaaaaaaa-1111-2222-3333-444444444444"
 	fakeCmds.ownsSession[existingID] = true
-	if _, err := svc.PinSession(existingID, true, AgentTypeAgy); err == nil {
+	if _, err := svc.PinSession(existingID, true, apigen.AgentTypeAgy); err == nil {
 		t.Fatal("expected fork rejected for AGY")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -67,7 +68,7 @@ func (s *HarnessCapabilityService) Refresh() []HarnessCapabilities {
 }
 
 // Report probes a single harness and folds in the fail-closed auth status.
-func (s *HarnessCapabilityService) Report(harness AgentType) HarnessCapabilities {
+func (s *HarnessCapabilityService) Report(harness apigen.AgentType) HarnessCapabilities {
 	var caps HarnessCapabilities
 	agent, err := NewCodingAgent(harness)
 	if err != nil {
@@ -79,7 +80,7 @@ func (s *HarnessCapabilityService) Report(harness AgentType) HarnessCapabilities
 	return caps.WithAuth(signedIn, detail)
 }
 
-func (s *HarnessCapabilityService) checkAuth(harness AgentType) (bool, string) {
+func (s *HarnessCapabilityService) checkAuth(harness apigen.AgentType) (bool, string) {
 	if s.authStatus == nil {
 		return false, "Nobody has checked whether this harness is signed in."
 	}
@@ -97,14 +98,14 @@ func (s *HarnessCapabilityService) checkAuth(harness AgentType) (bool, string) {
 		harness.String() + " sign-in terminal to complete it once for every container on this volume."
 }
 
-func (s *HarnessCapabilityService) probeEnvironment(harness AgentType) map[string]string {
+func (s *HarnessCapabilityService) probeEnvironment(harness apigen.AgentType) map[string]string {
 	if s.claudeMount == "" {
 		return nil
 	}
-	if harness.UsesHomeMount() {
+	if UsesHomeMount(harness) {
 		return map[string]string{"HOME": s.claudeMount}
 	}
-	if harness == AgentTypeKimi {
+	if harness == apigen.AgentTypeKimi {
 		return map[string]string{"KIMI_CODE_HOME": s.claudeMount + "/.kimi-code"}
 	}
 	return nil

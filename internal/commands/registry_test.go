@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 type testCheckout struct{ branch, commit string }
@@ -63,8 +65,8 @@ func TestCommandRegistrySpawnInputOutputAndLateAttach(t *testing.T) {
 	if !strings.Contains(txt, "[ok]") || !strings.Contains(txt, "from-cwd") {
 		t.Fatalf("unexpected output: %q", txt)
 	}
-	if len(logs.Log("c1", "", LogChannelOutput)) < 2 {
-		t.Fatalf("expected framed OUTPUT lines, got %+v", logs.Log("c1", "", LogChannelOutput))
+	if len(logs.Log("c1", apigen.LogSeverity{}, apigen.LogChannelOutput)) < 2 {
+		t.Fatalf("expected framed OUTPUT lines, got %+v", logs.Log("c1", apigen.LogSeverity{}, apigen.LogChannelOutput))
 	}
 
 	// Input + draft tracking + guarded input.
@@ -217,15 +219,15 @@ func TestCommandStoreEvictionAndServiceWireJSON(t *testing.T) {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	store := NewCommandStoreWithLimits(2, 100)
 
-	live := NewRunningCommand("live", CommandKindTerminal, "main", "0123456789abcdef", "", "Live", "sleep 1", true, "", "", "", t0)
-	fin1 := NewRunningCommand("fin1", CommandKindTerminal, "main", "abc", "", "F1", "true", false, "", "", "", t0.Add(time.Minute)).
-		Finished(CommandStatusExited, 0, t0.Add(2*time.Minute))
-	fin2 := NewRunningCommand("fin2", CommandKindTerminal, "main", "def", "", "F2", "true", false, "", "", "", t0.Add(3*time.Minute)).
-		Finished(CommandStatusExited, 0, t0.Add(4*time.Minute))
+	live := NewRunningCommand("live", apigen.CommandKindTerminal, "main", "0123456789abcdef", "", "Live", "sleep 1", true, "", "", "", t0)
+	fin1 := NewRunningCommand("fin1", apigen.CommandKindTerminal, "main", "abc", "", "F1", "true", false, "", "", "", t0.Add(time.Minute)).
+		Finished(apigen.CommandStatusExited, 0, t0.Add(2*time.Minute))
+	fin2 := NewRunningCommand("fin2", apigen.CommandKindTerminal, "main", "def", "", "F2", "true", false, "", "", "", t0.Add(3*time.Minute)).
+		Finished(apigen.CommandStatusExited, 0, t0.Add(4*time.Minute))
 
 	store.Put(live)
 	store.Put(fin1)
-	store.Log("fin1").Append(CommandLogLine{Sequence: 1, Channel: LogChannelOutput, Content: "hi", Timestamp: t0})
+	store.Log("fin1").Append(CommandLogLine{Sequence: 1, Channel: apigen.LogChannelOutput, Content: "hi", Timestamp: t0})
 	store.Put(fin2)
 
 	if store.Evicted() != 1 {
@@ -260,7 +262,7 @@ func TestCommandStoreEvictionAndServiceWireJSON(t *testing.T) {
 		"00000000-0000-4000-8000-000000000100",
 		&AgentSessionRef{
 			SessionID:  "00000000-0000-4000-8000-000000000101",
-			Source:     AgentSessionSourcePinned,
+			Source:     apigen.AgentSessionSourcePinned,
 			RecordedAt: t0,
 		},
 		nil,

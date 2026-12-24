@@ -6,181 +6,127 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
 // --- Core enums ---
 
-// AgentType identifies the coding-agent harness.
-type AgentType string
-
-const (
-	AgentTypeClaude AgentType = "CLAUDE"
-	AgentTypeKimi   AgentType = "KIMI"
-	AgentTypeAgy    AgentType = "AGY"
-)
-
 // AllAgentTypes returns the supported harnesses in declaration order.
-func AllAgentTypes() []AgentType {
-	return []AgentType{AgentTypeClaude, AgentTypeKimi, AgentTypeAgy}
+func AllAgentTypes() []apigen.AgentType {
+	return []apigen.AgentType{apigen.AgentTypeClaude, apigen.AgentTypeKimi, apigen.AgentTypeAgy}
 }
 
 // ParseAgentType parses a harness name case-insensitively and trimmed.
-func ParseAgentType(raw string) (AgentType, bool) {
-	switch AgentType(strings.ToUpper(strings.TrimSpace(raw))) {
-	case AgentTypeClaude:
-		return AgentTypeClaude, true
-	case AgentTypeKimi:
-		return AgentTypeKimi, true
-	case AgentTypeAgy:
-		return AgentTypeAgy, true
+func ParseAgentType(raw string) (apigen.AgentType, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case apigen.AgentTypeClaude.String():
+		return apigen.AgentTypeClaude, true
+	case apigen.AgentTypeKimi.String():
+		return apigen.AgentTypeKimi, true
+	case apigen.AgentTypeAgy.String():
+		return apigen.AgentTypeAgy, true
 	default:
-		return "", false
+		return apigen.AgentType{}, false
 	}
 }
 
-func (t AgentType) String() string { return string(t) }
-
 // UsesHomeMount reports whether the harness reads its credentials and config
 // from $HOME set to the shared credential volume (claudeMount).
-func (t AgentType) UsesHomeMount() bool {
-	return t == AgentTypeClaude || t == AgentTypeAgy
+func UsesHomeMount(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
 // SupportsEffort reports whether the harness accepts a reasoning effort level.
-func (t AgentType) SupportsEffort() bool {
-	return t == AgentTypeClaude || t == AgentTypeAgy
+func SupportsEffort(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
 // UsesUUIDSessions reports whether the harness identifies sessions by UUID.
-func (t AgentType) UsesUUIDSessions() bool {
-	return t == AgentTypeClaude || t == AgentTypeAgy
+func UsesUUIDSessions(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
 // SupportsFork reports whether the harness supports branching an existing session.
-func (t AgentType) SupportsFork() bool {
-	return t == AgentTypeClaude
+func SupportsFork(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude
 }
 
 // PinsSessionID reports whether a fresh session can be given a pre-generated
 // session id on the command line before launch.
-func (t AgentType) PinsSessionID() bool {
-	return t == AgentTypeClaude
+func PinsSessionID(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude
 }
 
 // SupportsLocalMcp reports whether the harness can attach in-container stdio MCP servers.
-func (t AgentType) SupportsLocalMcp() bool {
-	return t == AgentTypeClaude || t == AgentTypeAgy
+func SupportsLocalMcp(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
 // SupportsRemoteControl reports whether the harness supports claude.ai Remote Control.
-func (t AgentType) SupportsRemoteControl() bool {
-	return t == AgentTypeClaude
+func SupportsRemoteControl(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude
 }
 
 // SupportsRenameSlash reports whether an interactive terminal understands /rename.
-func (t AgentType) SupportsRenameSlash() bool {
-	return t == AgentTypeClaude
+func SupportsRenameSlash(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude
 }
-
-// AgentLaunchMode indicates how an agent launch is driven and rendered.
-type AgentLaunchMode string
-
-const (
-	AgentLaunchModeChat        AgentLaunchMode = "CHAT"
-	AgentLaunchModeInteractive AgentLaunchMode = "INTERACTIVE"
-)
-
-func (m AgentLaunchMode) String() string { return string(m) }
-
-// AgentSurface identifies where in the product a session was started from.
-type AgentSurface string
-
-const (
-	AgentSurfaceProjectWork      AgentSurface = "project.work"
-	AgentSurfaceProjectDelivery  AgentSurface = "project.delivery"
-	AgentSurfaceEpicChat         AgentSurface = "epic.chat"
-	AgentSurfaceEpicAgent        AgentSurface = "epic.agent"
-	AgentSurfaceWorkspaceChat    AgentSurface = "workspace.chat"
-	AgentSurfaceWorkspaceAgent   AgentSurface = "workspace.agent"
-	AgentSurfaceEpicAutonomous   AgentSurface = "epic.autonomous"
-	AgentSurfaceTicketDispatch   AgentSurface = "ticket.dispatch"
-	AgentSurfaceProjectUIBuilder AgentSurface = "project.ui-builder"
-	AgentSurfaceProjectAgent     AgentSurface = "project.agent"
-)
 
 // KnownAgentSurfaces lists all ten known surfaces in editor order.
-var KnownAgentSurfaces = []AgentSurface{
-	AgentSurfaceProjectWork,
-	AgentSurfaceEpicChat,
-	AgentSurfaceEpicAgent,
-	AgentSurfaceWorkspaceChat,
-	AgentSurfaceWorkspaceAgent,
-	AgentSurfaceEpicAutonomous,
-	AgentSurfaceTicketDispatch,
-	AgentSurfaceProjectDelivery,
-	AgentSurfaceProjectUIBuilder,
-	AgentSurfaceProjectAgent,
+var KnownAgentSurfaces = []apigen.AgentSurface{
+	apigen.AgentSurfaceProjectWork,
+	apigen.AgentSurfaceEpicChat,
+	apigen.AgentSurfaceEpicAgent,
+	apigen.AgentSurfaceWorkspaceChat,
+	apigen.AgentSurfaceWorkspaceAgent,
+	apigen.AgentSurfaceEpicAutonomous,
+	apigen.AgentSurfaceTicketDispatch,
+	apigen.AgentSurfaceProjectDelivery,
+	apigen.AgentSurfaceProjectUiBuilder,
+	apigen.AgentSurfaceProjectAgent,
 }
 
-// Key returns the normalized surface key string.
-func (s AgentSurface) Key() string { return string(s) }
-
-func (s AgentSurface) String() string { return string(s) }
-
 // ParseAgentSurface parses a surface key case-insensitively against KnownAgentSurfaces.
-func ParseAgentSurface(raw string) (AgentSurface, bool) {
+func ParseAgentSurface(raw string) (apigen.AgentSurface, bool) {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))
 	if trimmed == "" {
-		return "", false
+		return apigen.AgentSurface{}, false
 	}
-	candidate := AgentSurface(trimmed)
 	for _, known := range KnownAgentSurfaces {
-		if known == candidate {
+		if known.String() == trimmed {
 			return known, true
 		}
 	}
-	return "", false
+	return apigen.AgentSurface{}, false
 }
 
 // AgentSurfaceOf parses raw or returns ErrInvalidCommandRequest.
-func AgentSurfaceOf(raw string) (AgentSurface, error) {
+func AgentSurfaceOf(raw string) (apigen.AgentSurface, error) {
 	s, ok := ParseAgentSurface(raw)
 	if !ok {
-		return "", commands.NewInvalidCommandRequestError("Unknown agent surface: " + raw)
+		return apigen.AgentSurface{}, commands.NewInvalidCommandRequestError("Unknown agent surface: " + raw)
 	}
 	return s, nil
 }
 
-// AgentPermissionMode controls whether tool calls are auto-approved or prompted.
-type AgentPermissionMode string
-
-const (
-	AgentPermissionModeSkipPermissions AgentPermissionMode = "SKIP_PERMISSIONS"
-	AgentPermissionModePrompt          AgentPermissionMode = "PROMPT"
-)
-
 // ParseAgentPermissionMode parses a permission mode case-insensitively.
-func ParseAgentPermissionMode(raw string) (AgentPermissionMode, bool) {
-	switch AgentPermissionMode(strings.ToUpper(strings.TrimSpace(raw))) {
-	case AgentPermissionModeSkipPermissions:
-		return AgentPermissionModeSkipPermissions, true
-	case AgentPermissionModePrompt:
-		return AgentPermissionModePrompt, true
+func ParseAgentPermissionMode(raw string) (apigen.AgentLaunchRecordPermissionMode, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case apigen.AgentLaunchRecordPermissionModeSkipPermissions.String():
+		return apigen.AgentLaunchRecordPermissionModeSkipPermissions, true
+	case apigen.AgentLaunchRecordPermissionModePrompt.String():
+		return apigen.AgentLaunchRecordPermissionModePrompt, true
 	default:
-		return "", false
+		return apigen.AgentLaunchRecordPermissionMode{}, false
 	}
 }
-
-func (p AgentPermissionMode) String() string { return string(p) }
 
 // AgentMcpScope is the legacy MCP scope wire enum (retained for API compatibility).
 type AgentMcpScope string
@@ -329,11 +275,11 @@ var RetiredServerKeys = []string{"repository", "actions", "observability"}
 // from an explicit empty slice []AgentMcpAttachment{}, which attaches nothing).
 type AgentSurfaceConfiguration struct {
 	Surface            string
-	Harness            AgentType
+	Harness            apigen.AgentType
 	Model              string
 	Effort             string
 	RemoteControl      bool
-	PermissionMode     AgentPermissionMode
+	PermissionMode     apigen.AgentLaunchRecordPermissionMode
 	ActivityTracking   bool
 	SystemPrompt       string
 	InitialPrompt      string
@@ -725,12 +671,12 @@ func (c *AgentSurfaceConfigurations) DocumentPresent() bool {
 
 // Resolve returns surface's configuration, falling back to shipped defaults.
 func (c *AgentSurfaceConfigurations) Resolve(
-	surface AgentSurface,
-	defaultHarness AgentType,
+	surface apigen.AgentSurface,
+	defaultHarness apigen.AgentType,
 	activityTracking bool,
 ) AgentSurfaceConfiguration {
 	if c != nil && c.document != nil {
-		if cfg, ok := c.document.Surfaces[surface.Key()]; ok {
+		if cfg, ok := c.document.Surfaces[surface.String()]; ok {
 			return cfg
 		}
 	}
@@ -738,27 +684,27 @@ func (c *AgentSurfaceConfigurations) Resolve(
 }
 
 // ShippedSystemPrompt returns the shipped system prompt appendix for surface.
-func ShippedSystemPrompt(surface AgentSurface) string {
-	if surface == AgentSurfaceEpicAutonomous || surface == AgentSurfaceTicketDispatch {
+func ShippedSystemPrompt(surface apigen.AgentSurface) string {
+	if surface == apigen.AgentSurfaceEpicAutonomous || surface == apigen.AgentSurfaceTicketDispatch {
 		return ComposedRunPrompt
 	}
 	return ""
 }
 
-func shippedRemoteControl(surface AgentSurface) bool {
-	return surface != AgentSurfaceEpicAgent && surface != AgentSurfaceWorkspaceAgent
+func shippedRemoteControl(surface apigen.AgentSurface) bool {
+	return surface != apigen.AgentSurfaceEpicAgent && surface != apigen.AgentSurfaceWorkspaceAgent
 }
 
 // ShippedForSurface returns the shipped fallback configuration for surface.
-func ShippedForSurface(surface AgentSurface, defaultHarness AgentType, activityTracking bool) AgentSurfaceConfiguration {
-	if defaultHarness == "" {
-		defaultHarness = AgentTypeClaude
+func ShippedForSurface(surface apigen.AgentSurface, defaultHarness apigen.AgentType, activityTracking bool) AgentSurfaceConfiguration {
+	if defaultHarness.IsZero() {
+		defaultHarness = apigen.AgentTypeClaude
 	}
 	return AgentSurfaceConfiguration{
-		Surface:          surface.Key(),
+		Surface:          surface.String(),
 		Harness:          defaultHarness,
 		RemoteControl:    shippedRemoteControl(surface),
-		PermissionMode:   AgentPermissionModeSkipPermissions,
+		PermissionMode:   apigen.AgentLaunchRecordPermissionModeSkipPermissions,
 		ActivityTracking: activityTracking,
 		SystemPrompt:     ShippedSystemPrompt(surface),
 		Shipped:          true,
@@ -797,18 +743,18 @@ type AttachedServer struct {
 
 // AgentLaunchRecord records what a session was actually launched with (never credentials).
 type AgentLaunchRecord struct {
-	Surface            string              `json:"surface"`
-	Harness            AgentType           `json:"harness"`
-	Model              string              `json:"model"`
-	Effort             string              `json:"effort"`
-	PermissionMode     AgentPermissionMode `json:"permissionMode"`
-	RemoteControl      bool                `json:"remoteControl"`
-	RemoteControlName  string              `json:"remoteControlName"`
-	ActivityTracking   bool                `json:"activityTracking"`
-	McpServers         []AttachedServer    `json:"mcpServers"`
-	ExternalMcpServers []string            `json:"externalMcpServers"`
-	Configured         bool                `json:"configured"`
-	Notes              []string            `json:"notes"`
+	Surface            string                                 `json:"surface"`
+	Harness            apigen.AgentType                       `json:"harness"`
+	Model              string                                 `json:"model"`
+	Effort             string                                 `json:"effort"`
+	PermissionMode     apigen.AgentLaunchRecordPermissionMode `json:"permissionMode"`
+	RemoteControl      bool                                   `json:"remoteControl"`
+	RemoteControlName  string                                 `json:"remoteControlName"`
+	ActivityTracking   bool                                   `json:"activityTracking"`
+	McpServers         []AttachedServer                       `json:"mcpServers"`
+	ExternalMcpServers []string                               `json:"externalMcpServers"`
+	Configured         bool                                   `json:"configured"`
+	Notes              []string                               `json:"notes"`
 }
 
 // ToJSON encodes the record with the exact field order matching Java's AgentLaunchRecord.toJson().
@@ -828,12 +774,12 @@ func (r AgentLaunchRecord) ToJSON() string {
 		notes = []string{}
 	}
 	var harness any
-	if r.Harness != "" {
-		harness = string(r.Harness)
+	if !r.Harness.IsZero() {
+		harness = r.Harness.String()
 	}
 	var perm any
-	if r.PermissionMode != "" {
-		perm = string(r.PermissionMode)
+	if !r.PermissionMode.IsZero() {
+		perm = r.PermissionMode.String()
 	}
 	return newOrderedObject().
 		set("surface", r.Surface).
@@ -854,13 +800,13 @@ func (r AgentLaunchRecord) ToJSON() string {
 // AgentLaunchRequest holds one agent launch request.
 type AgentLaunchRequest struct {
 	Scope             AgentMcpScope
-	Surface           AgentSurface
-	Mode              AgentLaunchMode
+	Surface           apigen.AgentSurface
+	Mode              apigen.AgentLaunchMode
 	InitialContext    string
 	ResumeSessionID   string
 	Fork              bool
 	DeliverTaskPrompt bool
-	AgentType         AgentType
+	AgentType         apigen.AgentType
 	AgentConfigDir    string
 	Environment       map[string]string
 	SessionKey        string
@@ -887,17 +833,17 @@ func (r AgentLaunchRequest) Validate() error {
 }
 
 // ModeOrDefault returns Mode, defaulting to AgentLaunchModeChat when unset.
-func (r AgentLaunchRequest) ModeOrDefault() AgentLaunchMode {
-	if r.Mode == "" {
-		return AgentLaunchModeChat
+func (r AgentLaunchRequest) ModeOrDefault() apigen.AgentLaunchMode {
+	if r.Mode.IsZero() {
+		return apigen.AgentLaunchModeChat
 	}
 	return r.Mode
 }
 
 // RequiredSurface returns Surface, or an invalid-request error if unset.
-func (r AgentLaunchRequest) RequiredSurface() (AgentSurface, error) {
-	if r.Surface == "" {
-		return "", commands.NewInvalidCommandRequestError("A launch must name its agent surface")
+func (r AgentLaunchRequest) RequiredSurface() (apigen.AgentSurface, error) {
+	if r.Surface.IsZero() {
+		return apigen.AgentSurface{}, commands.NewInvalidCommandRequestError("A launch must name its agent surface")
 	}
 	return r.Surface, nil
 }
@@ -1057,11 +1003,11 @@ func FormatSessionName(entityID string, facts EntityFacts, surfaceKey, branch st
 
 func entityLessName(surfaceKey, branch string) string {
 	switch surfaceKey {
-	case AgentSurfaceProjectWork.Key():
+	case apigen.AgentSurfaceProjectWork.String():
 		return FrontDeskName
-	case AgentSurfaceProjectDelivery.Key():
+	case apigen.AgentSurfaceProjectDelivery.String():
 		return DeliveryDeskName
-	case AgentSurfaceProjectUIBuilder.Key():
+	case apigen.AgentSurfaceProjectUiBuilder.String():
 		return UIBuilderName
 	}
 	key := surfaceKey
@@ -1155,10 +1101,10 @@ func RenderPromptTemplate(tmpl string, facts map[string]string) string {
 
 // AgentDefaults supplies instance-level preferences and per-surface config.
 type AgentDefaults interface {
-	DefaultAgentType() AgentType
+	DefaultAgentType() apigen.AgentType
 	ActivityTrackingEnabled() bool
 	RefinementModel() string
-	Resolve(requested AgentType) AgentType
+	Resolve(requested apigen.AgentType) apigen.AgentType
 	SurfaceConfigurations() *AgentSurfaceConfigurations
 	AmbientFacts() map[string]string
 	EntityID() string
@@ -1195,16 +1141,16 @@ type (
 
 // HarnessCapabilities matches availableAgents.json capabilities[] entries.
 type HarnessCapabilities struct {
-	Harness          AgentType `json:"harness"`
-	HarnessVersion   string    `json:"harnessVersion"`
-	Models           []string  `json:"models"`
-	ModelsEnumerated bool      `json:"modelsEnumerated"`
-	EffortSupported  bool      `json:"effortSupported"`
-	EffortLevels     []string  `json:"effortLevels"`
-	Authenticated    bool      `json:"authenticated"`
-	AuthDetail       string    `json:"authDetail"`
-	ProbeFailed      bool      `json:"probeFailed"`
-	ProbeDetail      string    `json:"probeDetail"`
+	Harness          apigen.AgentType `json:"harness"`
+	HarnessVersion   string           `json:"harnessVersion"`
+	Models           []string         `json:"models"`
+	ModelsEnumerated bool             `json:"modelsEnumerated"`
+	EffortSupported  bool             `json:"effortSupported"`
+	EffortLevels     []string         `json:"effortLevels"`
+	Authenticated    bool             `json:"authenticated"`
+	AuthDetail       string           `json:"authDetail"`
+	ProbeFailed      bool             `json:"probeFailed"`
+	ProbeDetail      string           `json:"probeDetail"`
 }
 
 var (
@@ -1229,14 +1175,14 @@ var (
 )
 
 // Available is the answer about the harnesses a container has.
-func Available(byDefault AgentType, imageVersion, reportedBy string, reports []HarnessCapabilities) apigen.AvailableAgents {
-	out := apigen.AvailableAgents{Agents: []apigen.AgentType{}, DefaultAgent: enum.Of(apigen.ParseAgentType, byDefault),
+func Available(byDefault apigen.AgentType, imageVersion, reportedBy string, reports []HarnessCapabilities) apigen.AvailableAgents {
+	out := apigen.AvailableAgents{Agents: []apigen.AgentType{}, DefaultAgent: byDefault,
 		ImageVersion: imageVersion, ReportedBy: reportedBy, Capabilities: make([]apigen.HarnessCapabilities, len(reports))}
 	for _, t := range AllAgentTypes() {
-		out.Agents = append(out.Agents, enum.Of(apigen.ParseAgentType, t))
+		out.Agents = append(out.Agents, t)
 	}
 	for i, c := range reports {
-		out.Capabilities[i] = apigen.HarnessCapabilities{Harness: enum.Of(apigen.ParseAgentType, c.Harness), HarnessVersion: c.HarnessVersion,
+		out.Capabilities[i] = apigen.HarnessCapabilities{Harness: c.Harness, HarnessVersion: c.HarnessVersion,
 			Models: c.Models, ModelsEnumerated: c.ModelsEnumerated, EffortSupported: c.EffortSupported, EffortLevels: c.EffortLevels,
 			Authenticated: c.Authenticated, AuthDetail: c.AuthDetail, ProbeFailed: c.ProbeFailed, ProbeDetail: c.ProbeDetail}
 	}
@@ -1244,14 +1190,14 @@ func Available(byDefault AgentType, imageVersion, reportedBy string, reports []H
 }
 
 // ShippedHarnessCapabilities returns the usable fallback report for a failed probe.
-func ShippedHarnessCapabilities(harness AgentType, why string) HarnessCapabilities {
+func ShippedHarnessCapabilities(harness apigen.AgentType, why string) HarnessCapabilities {
 	models := slices.Clone(KimiModels)
 	levels := []string{}
 	switch harness {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		models = slices.Clone(ClaudeModels)
 		levels = slices.Clone(ClaudeEffortLevels)
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		models = slices.Clone(AgyModels)
 		levels = slices.Clone(AgyEffortLevels)
 	}
@@ -1260,7 +1206,7 @@ func ShippedHarnessCapabilities(harness AgentType, why string) HarnessCapabiliti
 		HarnessVersion:   "",
 		Models:           models,
 		ModelsEnumerated: false,
-		EffortSupported:  harness.SupportsEffort(),
+		EffortSupported:  SupportsEffort(harness),
 		EffortLevels:     levels,
 		Authenticated:    false,
 		AuthDetail:       "Nobody has checked whether this harness is signed in.",
@@ -1287,8 +1233,8 @@ func (c HarnessCapabilities) ToJSON() string {
 		levels = []string{}
 	}
 	var harness any
-	if c.Harness != "" {
-		harness = string(c.Harness)
+	if !c.Harness.IsZero() {
+		harness = c.Harness.String()
 	}
 	return newOrderedObject().
 		set("harness", harness).
@@ -1321,11 +1267,11 @@ func escapeCwd(cwd string) string {
 
 // configDirFor returns the harness's config directory under claudeMount:
 // .claude (CLAUDE), .kimi-code (KIMI), or .gemini/antigravity-cli (AGY).
-func configDirFor(claudeMount string, agentType AgentType) string {
+func configDirFor(claudeMount string, agentType apigen.AgentType) string {
 	switch agentType {
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return filepath.Clean(filepath.Join(claudeMount, ".kimi-code"))
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return filepath.Clean(filepath.Join(claudeMount, ".gemini", "antigravity-cli"))
 	default:
 		return filepath.Clean(filepath.Join(claudeMount, ".claude"))

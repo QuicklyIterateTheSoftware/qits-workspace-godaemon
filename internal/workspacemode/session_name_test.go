@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 func (s *personSession) name(name string) {
@@ -133,7 +133,7 @@ func TestANameIsNoMessage(t *testing.T) {
 func TestNoNameIsTypedBehindAnUnheardMessage(t *testing.T) {
 	s := newPersonSession(t)
 	s.starts()
-	if said, err := s.rt.Say("one", "m1", "carry on"); err != nil || said.State != MessageTyped {
+	if said, err := s.rt.Say("one", "m1", "carry on"); err != nil || said.State != apigen.AgentMessageStateTyped.String() {
 		t.Fatalf("%+v %v", said, err)
 	}
 	s.name("one 1/3")
@@ -197,9 +197,9 @@ func TestWhatHasNoNameToSet(t *testing.T) {
 	rt, fake, _ := adhocRuntime(t)
 	t.Cleanup(rt.Close)
 	kimi := adhocStart("kimi")
-	kimi.Harness = codingagents.AgentTypeKimi
+	kimi.Harness = apigen.AgentTypeKimi
 	chat := adhocStart("chat")
-	chat.Mode = codingagents.AgentLaunchModeChat
+	chat.Mode = apigen.AgentLaunchModeChat
 	for _, req := range []AgentStartRequest{kimi, chat, adhocStart("ended")} {
 		started, err := rt.Start(req)
 		if err != nil {

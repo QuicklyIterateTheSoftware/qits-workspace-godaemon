@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -33,7 +34,7 @@ func endCommand(t *testing.T, store *commands.CommandStore, id string) {
 	if !ok {
 		t.Fatalf("no command %s", id)
 	}
-	cmd.Status = commands.CommandStatusExited
+	cmd.Status = apigen.CommandStatusExited
 	store.Put(cmd)
 }
 
@@ -167,7 +168,7 @@ func TestHeldTurnsReachAnAgentStartedAgainAsAChat(t *testing.T) {
 	}
 	endCommand(t, rt.store, started.CommandID)
 	req := adhocStart("one")
-	req.Mode = codingagents.AgentLaunchModeChat
+	req.Mode = apigen.AgentLaunchModeChat
 	chat, err := rt.Start(req)
 	if err != nil {
 		t.Fatal(err)

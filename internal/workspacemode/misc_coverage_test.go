@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -686,21 +687,21 @@ func TestCovMiscAgentKillWatchEdges(t *testing.T) {
 	if killWatchLaunchSession(commands.Command{}) != "" {
 		t.Fatal("empty sessions should return empty")
 	}
-	dotsCmd := commands.Command{}.WithSession(commands.AgentSessionRef{SessionID: "..", Source: commands.AgentSessionSourcePinned, RecordedAt: now})
+	dotsCmd := commands.Command{}.WithSession(commands.AgentSessionRef{SessionID: "..", Source: apigen.AgentSessionSourcePinned, RecordedAt: now})
 	if killWatchLaunchSession(dotsCmd) != "" {
 		t.Fatal("all-dots session id should be rejected")
 	}
-	okCmd := commands.Command{}.WithSession(commands.AgentSessionRef{SessionID: "sess-1", Source: commands.AgentSessionSourcePinned, RecordedAt: now})
+	okCmd := commands.Command{}.WithSession(commands.AgentSessionRef{SessionID: "sess-1", Source: apigen.AgentSessionSourcePinned, RecordedAt: now})
 	if got := killWatchLaunchSession(okCmd); got != "sess-1" {
 		t.Fatalf("expected sess-1, got %q", got)
 	}
 
 	// Add running Claude command, baseline OOM count, then bump OOM count and kill with 137.
-	cOom := commands.NewRunningCommand("c-oom", commands.CommandKindChat, "b", "", "", "a", "echo", false, "CLAUDE", "ticket.dispatch", "", now).
-		WithSession(commands.AgentSessionRef{SessionID: "sess-oom", Source: commands.AgentSessionSourcePinned, RecordedAt: now})
-	cRem := commands.NewRunningCommand("c-remove", commands.CommandKindChat, "b", "", "", "a", "echo", false, "CLAUDE", "ticket.dispatch", "", now)
-	cYield := commands.NewRunningCommand("c-yield", commands.CommandKindChat, "b", "", "", "a", "echo", false, "CLAUDE", "ticket.dispatch", "", now)
-	cNonAgent := commands.NewRunningCommand("c-non-agent", commands.CommandKindChat, "b", "", "", "a", "echo", false, "", "", "", now)
+	cOom := commands.NewRunningCommand("c-oom", apigen.CommandKindChat, "b", "", "", "a", "echo", false, "CLAUDE", "ticket.dispatch", "", now).
+		WithSession(commands.AgentSessionRef{SessionID: "sess-oom", Source: apigen.AgentSessionSourcePinned, RecordedAt: now})
+	cRem := commands.NewRunningCommand("c-remove", apigen.CommandKindChat, "b", "", "", "a", "echo", false, "CLAUDE", "ticket.dispatch", "", now)
+	cYield := commands.NewRunningCommand("c-yield", apigen.CommandKindChat, "b", "", "", "a", "echo", false, "CLAUDE", "ticket.dispatch", "", now)
+	cNonAgent := commands.NewRunningCommand("c-non-agent", apigen.CommandKindChat, "b", "", "", "a", "echo", false, "", "", "", now)
 
 	store.Put(cOom)
 	store.Put(cRem)
@@ -715,16 +716,16 @@ func TestCovMiscAgentKillWatchEdges(t *testing.T) {
 
 	_ = os.WriteFile(filepath.Join(cgDir, "memory.events"), []byte("oom_kill 1\n"), 0o644)
 	store.Update("c-oom", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusExited, SIGKILLExit, now)
+		return c.Finished(apigen.CommandStatusExited, SIGKILLExit, now)
 	})
 	store.Update("c-remove", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusExited, 0, now)
+		return c.Finished(apigen.CommandStatusExited, 0, now)
 	})
 	store.Update("c-yield", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusExited, 0, now)
+		return c.Finished(apigen.CommandStatusExited, 0, now)
 	})
 	store.Update("c-non-agent", func(c commands.Command) commands.Command {
-		return c.Finished(commands.CommandStatusExited, 0, now)
+		return c.Finished(apigen.CommandStatusExited, 0, now)
 	})
 	w.CommandsChanged()
 	if len(exits) != 3 || len(killed) != 1 || killed[0] != "c-oom:"+EventOomKilled {
@@ -864,7 +865,7 @@ func TestCovMiscSessionFilesGitExecGuardsHarnessAuthCgroupCodec(t *testing.T) {
 	}
 	ov := NewHarnessAuthOverlayWithClock(
 		func() []codingagents.HarnessCapabilities {
-			return []codingagents.HarnessCapabilities{{Harness: ""}, {Harness: codingagents.AgentTypeClaude}}
+			return []codingagents.HarnessCapabilities{{Harness: apigen.AgentType{}}, {Harness: apigen.AgentTypeClaude}}
 		},
 		nil,
 		time.Minute,
