@@ -261,7 +261,7 @@ func TestAgyAuthStatusAndCapabilities(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("expected logged in, got ok=%v err=%v", ok, err)
 	}
-	if seenHome != mount || !strings.Contains(seenArg, "antigravity-oauth-token") {
+	if seenHome != mount || !strings.Contains(seenArg, "antigravity-oauth-token-unified") || !strings.Contains(seenArg, "antigravity-oauth-token") {
 		t.Fatalf("unexpected auth probe: home=%q cmd=%q", seenHome, seenArg)
 	}
 
