@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -41,6 +43,24 @@ func ValidRepositoryPath(path string) bool {
 // QualifiedWorkID reports whether workRef matches "<project>-<number>".
 func QualifiedWorkID(workRef string) bool {
 	return qualifiedIDPattern.MatchString(workRef)
+}
+
+// readableWorkIDPattern is QualifiedWorkID's, for the project slugs with a hyphen too.
+var readableWorkIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*-[0-9]+$`)
+
+// workQualifiedIDOf is the readable id of an agent's work item: the entityId its start gave, or the
+// workId when that is one already. Nil without a work item, and never a UUID, which the host may
+// have sent for either.
+func workQualifiedIDOf(workID, entityID string) *string {
+	if isJavaBlank(workID) {
+		return nil
+	}
+	for _, id := range []string{entityID, workID} {
+		if readableWorkIDPattern.MatchString(id) && uuid.Validate(id) != nil {
+			return &id
+		}
+	}
+	return nil
 }
 
 // AgentConfigCommitMessage formats the commit subject for an agent config sync commit.

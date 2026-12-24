@@ -95,15 +95,17 @@ type AgentTurnResult struct {
 
 // AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
 type AgentView struct {
-	AgentID        string
-	WorkID         *string
-	WrapperBranch  *string
-	Path           string
-	HarnessRunning bool
-	CommandID      *string
-	SessionID      *string
-	Repositories   []RepoState
-	Adhoc          bool
+	AgentID string
+	WorkID  *string
+	// WorkQualifiedID is the item of WorkID as a person names it; nil when the start did not say.
+	WorkQualifiedID *string
+	WrapperBranch   *string
+	Path            string
+	HarnessRunning  bool
+	CommandID       *string
+	SessionID       *string
+	Repositories    []RepoState
+	Adhoc           bool
 }
 
 // AgentSeat holds everything needed to construct a per-agent AgentLaunchService.
@@ -806,10 +808,11 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 	}
 	r.mu.Lock()
 	agent := r.agents[agentID]
-	var workID, wrapperBranch, cmdID, sessionID *string
+	var workID, workQualifiedID, wrapperBranch, cmdID, sessionID *string
 	var running, adhoc bool
 	if agent != nil {
 		workID = optStrPtr(agent.workID)
+		workQualifiedID = workQualifiedIDOf(agent.workID, agent.entityID)
 		wrapperBranch = optStrPtr(agent.wrapperBranch)
 		cmdID = optStrPtr(agent.commandID)
 		sessionID = optStrPtr(agent.sessionID)
@@ -817,6 +820,7 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 		adhoc = agent.adhoc
 	} else if stored, ok := r.readMetadata(agentID); ok {
 		workID = stored.WorkID
+		workQualifiedID = workQualifiedIDOf(V(stored.WorkID), V(stored.EntityID))
 		wrapperBranch = stored.WrapperBranch
 		sessionID = stored.SessionID
 		adhoc = stored.Adhoc
@@ -834,15 +838,16 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 		repos = r.worktrees.Status(agentID)
 	}
 	return AgentView{
-		AgentID:        agentID,
-		WorkID:         workID,
-		WrapperBranch:  wrapperBranch,
-		Path:           path,
-		HarnessRunning: running,
-		CommandID:      cmdID,
-		SessionID:      sessionID,
-		Repositories:   repos,
-		Adhoc:          adhoc,
+		AgentID:         agentID,
+		WorkID:          workID,
+		WorkQualifiedID: workQualifiedID,
+		WrapperBranch:   wrapperBranch,
+		Path:            path,
+		HarnessRunning:  running,
+		CommandID:       cmdID,
+		SessionID:       sessionID,
+		Repositories:    repos,
+		Adhoc:           adhoc,
 	}, nil
 }
 

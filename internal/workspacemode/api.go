@@ -406,16 +406,17 @@ func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 		}
 	}
 	out := agentWorktreeJSON{
-		AgentID:        v.AgentID,
-		WorkID:         v.WorkID,
-		WrapperBranch:  v.WrapperBranch,
-		Path:           v.Path,
-		HarnessRunning: v.HarnessRunning,
-		CommandID:      v.CommandID,
-		SessionID:      v.SessionID,
-		Branches:       branches,
-		Dirty:          dirty,
-		Unpushed:       unpushed,
+		AgentID:         v.AgentID,
+		WorkID:          v.WorkID,
+		WorkQualifiedID: v.WorkQualifiedID,
+		WrapperBranch:   v.WrapperBranch,
+		Path:            v.Path,
+		HarnessRunning:  v.HarnessRunning,
+		CommandID:       v.CommandID,
+		SessionID:       v.SessionID,
+		Branches:        branches,
+		Dirty:           dirty,
+		Unpushed:        unpushed,
 	}
 	if v.Adhoc {
 		out.Adhoc = &v.Adhoc
