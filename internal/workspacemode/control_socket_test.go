@@ -188,6 +188,7 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 		Provisioned{WorkspaceID: S("ws-1"), Head: S("abc")},
 		ProvisionFailed{WorkspaceID: S("ws-1"), Message: S("boom")},
 		AgentBranchPushed{AgentID: S("a1"), Repository: S("r"), Branch: S("b"), SHA: S("s")},
+		AgentPushRefused{AgentID: S("a1"), Repository: S("r"), Branch: S("b"), SHA: S("s"), Kind: S(PushRefused), Reason: S("no")},
 		AgentHarnessExit{AgentID: S("a1"), CommandID: S("c1")},
 		AgentActivity{CommandID: S("c1"), State: S(StateEnded), ExitCode: &ec},
 	}

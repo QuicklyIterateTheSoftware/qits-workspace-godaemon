@@ -96,13 +96,14 @@ func NewControlSocket(cfg Config, handlers ControlSocketHandlers, logger *slog.L
 // isStickyFrame matches Java ControlSocket.send's terminal frame classification:
 // Provisioned, ProvisionFailed, AgentBranchPushed, AgentHarnessExit, and killed
 // AgentActivity (exitCode != nil) are never dropped and survive reconnects.
+// So is AgentPushRefused, which Java does not have.
 func isStickyFrame(raw []byte) bool {
 	msg, err := Decode(raw)
 	if err != nil {
 		return false
 	}
 	switch m := msg.(type) {
-	case Provisioned, ProvisionFailed, AgentBranchPushed, AgentHarnessExit:
+	case Provisioned, ProvisionFailed, AgentBranchPushed, AgentPushRefused, AgentHarnessExit:
 		return true
 	case AgentActivity:
 		return m.ExitCode != nil

@@ -61,3 +61,18 @@ qits-5063). qits-workspaces works the name out and sends it with
 `POST <base>/agent-worktrees/{agentId}/session-name`, or as `sessionName` on the start. The daemon types
 it as `/rename <name>`, under the rules for a notice to a person: only at an idle, empty prompt, and
 after a notice that waits.
+
+## Pushing the agents' commits
+
+`internal/workspacemode/origin_sync.go` pushes what the agents commit. A push that succeeds is reported
+to qits-workspaces as `agentBranchPushed`; one that the git host refuses for good as `agentPushRefused`
+(qits-5113), and qits-workspaces tells the agent.
+
+- `kind` is `REFUSED` (a `[remote rejected]` line, or a 403) or `DIVERGED` (a `[rejected]` line).
+  `internal/workspacemode/push_refusal.go` reads git's own lines only: what the host says on its
+  `remote:` lines quotes commit subjects, so it never decides the class.
+- It is sent once per head commit. The head is tried again after 30 seconds, and at most every 10
+  minutes in the end, as the rule at the host may change. A diverged head is not tried again.
+- A network fault, a timeout, any other HTTP status and a hook of the host that broke are no refusals:
+  they are logged and tried again.
+- `reason` is what the host and git wrote, at most 1000 characters and without a credential.

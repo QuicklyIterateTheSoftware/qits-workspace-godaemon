@@ -31,6 +31,8 @@ const (
 	PushOutcomeDiverged
 	PushOutcomeFailed
 	PushOutcomeRetryLater
+	// PushOutcomeRefused is the git host's own refusal of the push.
+	PushOutcomeRefused
 )
 
 func (o PushOutcome) String() string {
@@ -43,18 +45,12 @@ func (o PushOutcome) String() string {
 		return "FAILED"
 	case PushOutcomeRetryLater:
 		return "RETRY_LATER"
+	case PushOutcomeRefused:
+		return "REFUSED"
 	default:
 		return "UNKNOWN"
 	}
 }
-
-type pushRejection int
-
-const (
-	rejectionNonFastForward pushRejection = iota
-	rejectionTransient
-	rejectionFatal
-)
 
 // WorktreeInfo represents one entry from `git worktree list --porcelain`.
 type WorktreeInfo struct {
@@ -67,6 +63,8 @@ type WorktreeInfo struct {
 type PushResult struct {
 	Outcome PushOutcome
 	Message string
+	// Reason is what an agent is told of a refused or diverged push.
+	Reason string
 }
 
 type syncTarget struct {
@@ -125,6 +123,7 @@ type OriginSync struct {
 	stateMu  sync.Mutex
 	handled  map[string]string
 	failing  map[string]failingHead
+	refused  map[string]string // the head whose refusal was reported
 	warnings map[string]syncWarning
 	warned   map[string]struct{}
 }
@@ -194,6 +193,7 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 		stopCh:           make(chan struct{}),
 		handled:          make(map[string]string),
 		failing:          make(map[string]failingHead),
+		refused:          make(map[string]string),
 		warnings:         make(map[string]syncWarning),
 		warned:           make(map[string]struct{}),
 	}
@@ -488,7 +488,7 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		delete(s.failing, key)
 		s.stateMu.Unlock()
 		s.cleared(subject)
-	case PushOutcomeFailed, PushOutcomeRetryLater:
+	case PushOutcomeRefused, PushOutcomeFailed, PushOutcomeRetryLater:
 		s.stateMu.Lock()
 		f := s.failing[key]
 		failures := 1
@@ -499,12 +499,21 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		s.failing[key] = failingHead{head: head, failures: failures, retryAt: s.now().Add(wait)}
 		s.stateMu.Unlock()
 		kind := "transient"
-		if res.Outcome == PushOutcomeFailed {
+		switch res.Outcome {
+		case PushOutcomeRefused:
 			kind = "refused"
+		case PushOutcomeFailed:
+			kind = "no answer about the push"
 		}
 		s.warn(subject, res.Outcome.String()+" "+res.Message,
 			fmt.Sprintf("Pushing %s in %s for agent %s failed (%s, %d in a row; next try in %d s): %s",
 				branch, target.where, agentID, kind, failures, int(wait.Seconds()), res.Message))
+	}
+	switch res.Outcome {
+	case PushOutcomeRefused:
+		s.reportRefused(key, PushRefused, target, agentID, branch, head, res.Reason)
+	case PushOutcomeDiverged:
+		s.reportRefused(key, PushDiverged, target, agentID, branch, head, res.Reason)
 	}
 	if res.Outcome == PushOutcomePushed {
 		return &AgentBranchPushed{
@@ -517,6 +526,26 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 	return nil
 }
 
+// reportRefused tells qits-workspaces, once per head, that a push was refused for good. The head is
+// tried again (failureBackoff), as the rule at the host may change, but not reported again.
+func (s *OriginSync) reportRefused(key, kind string, target syncTarget, agentID, branch, head, reason string) {
+	s.stateMu.Lock()
+	reported := s.refused[key] == head
+	s.refused[key] = head
+	s.stateMu.Unlock()
+	if reported {
+		return
+	}
+	s.emit(AgentPushRefused{
+		AgentID:    S(agentID),
+		Repository: S(target.name),
+		Branch:     S(branch),
+		SHA:        S(head),
+		Kind:       S(kind),
+		Reason:     S(reason),
+	})
+}
+
 // Push pushes a single branch with transient retry and never force-pushes diverged branches.
 func (s *OriginSync) Push(repository string, credential map[string]string, branch string) PushResult {
 	backoff := s.backoffInitial
@@ -527,14 +556,18 @@ func (s *OriginSync) Push(repository string, credential map[string]string, branc
 		if res.OK() {
 			return PushResult{Outcome: PushOutcomePushed}
 		}
-		msg = RedactURLUserInfo(res.Message())
+		token := credential[AgentCredentialEnv]
+		msg = redactPushOutput(res.Message(), token)
 		if res.TimedOut() {
 			return PushResult{Outcome: PushOutcomeRetryLater, Message: msg}
 		}
-		switch classifyPushRejection(res.Message()) {
+		output := res.Stdout + "\n" + res.Stderr
+		switch classifyPushRejection(output) {
 		case rejectionNonFastForward:
 			s.logger.Info("not pushing diverged branch", "branch", branch, "err", msg)
-			return PushResult{Outcome: PushOutcomeDiverged, Message: msg}
+			return PushResult{Outcome: PushOutcomeDiverged, Message: msg, Reason: pushRefusalReason(output, token)}
+		case rejectionRefused:
+			return PushResult{Outcome: PushOutcomeRefused, Message: msg, Reason: pushRefusalReason(output, token)}
 		case rejectionFatal:
 			return PushResult{Outcome: PushOutcomeFailed, Message: msg}
 		case rejectionTransient:
@@ -771,26 +804,6 @@ var urlUserInfoPattern = regexp.MustCompile(`://[^/@\s]+@`)
 // RedactURLUserInfo masks userinfo credentials embedded in URLs before logging.
 func RedactURLUserInfo(msg string) string {
 	return urlUserInfoPattern.ReplaceAllString(msg, "://***@")
-}
-
-func classifyPushRejection(output string) pushRejection {
-	o := strings.ToLower(output)
-	if strings.Contains(o, "fetch first") ||
-		strings.Contains(o, "non-fast-forward") ||
-		strings.Contains(o, "[rejected]") {
-		return rejectionNonFastForward
-	}
-	if strings.Contains(o, "cannot lock ref") ||
-		strings.Contains(o, "failed to lock") ||
-		strings.Contains(o, "unable to create") ||
-		strings.Contains(o, "index.lock") ||
-		strings.Contains(o, "could not read from remote") ||
-		strings.Contains(o, "hung up") ||
-		strings.Contains(o, "connection") ||
-		strings.Contains(o, "timed out") {
-		return rejectionTransient
-	}
-	return rejectionFatal
 }
 
 func failureBackoff(failures int) time.Duration {

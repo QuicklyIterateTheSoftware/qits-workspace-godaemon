@@ -42,6 +42,7 @@ const (
 	TypeAgentActivity    = "agentActivity"
 	TypeWorkspaceChanged = "workspaceChanged"
 	TypeAgentBranch      = "agentBranchPushed"
+	TypeAgentPushRefused = "agentPushRefused" // not of the Java protocol (qits-5113)
 	TypeAgentHarnessExit = "agentHarnessExit"
 	TypeTranscriptChunk  = "transcriptChunk"
 	// service -> daemon
@@ -167,6 +168,18 @@ type AgentActivity struct {
 // AgentBranchPushed reports a branch pushed for an agent.
 type AgentBranchPushed struct{ AgentID, Repository, Branch, SHA *string }
 
+// The AgentPushRefused kinds.
+const (
+	// PushRefused: the git host refused the push by one of its rules.
+	PushRefused = "REFUSED"
+	// PushDiverged: the branch at the git host has commits that this one lacks.
+	PushDiverged = "DIVERGED"
+)
+
+// AgentPushRefused reports, once per head, a branch whose push was refused for good. Reason is what
+// the git host and git wrote, without a credential.
+type AgentPushRefused struct{ AgentID, Repository, Branch, SHA, Kind, Reason *string }
+
 // AgentHarnessExit reports a settled agent harness command.
 type AgentHarnessExit struct {
 	AgentID, CommandID, AgentType, Status *string
@@ -236,6 +249,7 @@ func (ConfigView) Type() string        { return TypeConfigView }
 func (GitStatus) Type() string         { return TypeGitStatus }
 func (AgentActivity) Type() string     { return TypeAgentActivity }
 func (AgentBranchPushed) Type() string { return TypeAgentBranch }
+func (AgentPushRefused) Type() string  { return TypeAgentPushRefused }
 func (AgentHarnessExit) Type() string  { return TypeAgentHarnessExit }
 func (TranscriptChunk) Type() string   { return TypeTranscriptChunk }
 func (WorkspaceChanged) Type() string  { return TypeWorkspaceChanged }
@@ -355,6 +369,13 @@ func Encode(m Message) ([]byte, error) {
 		w.str("repository", m.Repository)
 		w.str("branch", m.Branch)
 		w.str("sha", m.SHA)
+	case AgentPushRefused:
+		w.str("agentId", m.AgentID)
+		w.str("repository", m.Repository)
+		w.str("branch", m.Branch)
+		w.str("sha", m.SHA)
+		w.str("kind", m.Kind)
+		w.str("reason", m.Reason)
 	case AgentHarnessExit:
 		w.str("agentId", m.AgentID)
 		w.str("commandId", m.CommandID)
@@ -534,6 +555,15 @@ func Decode(data []byte) (Message, error) {
 			Repository: f.str("repository"),
 			Branch:     f.str("branch"),
 			SHA:        f.str("sha"),
+		}, nil
+	case TypeAgentPushRefused:
+		return AgentPushRefused{
+			AgentID:    f.str("agentId"),
+			Repository: f.str("repository"),
+			Branch:     f.str("branch"),
+			SHA:        f.str("sha"),
+			Kind:       f.str("kind"),
+			Reason:     f.str("reason"),
 		}, nil
 	case TypeAgentHarnessExit:
 		m := AgentHarnessExit{
