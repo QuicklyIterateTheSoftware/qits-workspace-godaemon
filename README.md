@@ -38,6 +38,28 @@ value can quote a program, a file, an error or a person is local. `go test ./int
 of this. The logger masks credentials it can tell and cuts long texts, but it cannot tell a prompt: never log
 one, nor an error that holds one.
 
+### The export to qits-observability
+
+With `QITS_WORKSPACE_DAEMON_TELEMETRY=true` the daemon of a workspace also sends its log to
+`https://observability.qits.<domain>/observability/api/otel` (`internal/telemetry`, qits-5124).
+qits-workspaces sets the variable, never on a person's own machine. Any other value, or the project mode,
+means no export and no connection.
+
+- stdout stays complete. What leaves is the time, the level from INFO up, the constant message and the
+  attributes of `ExportedKeys`, each text redacted and at most 300 characters. So a new key on that list
+  leaves the container.
+- The sender is `service.name=qits-workspace-godaemon` with its version, the workspace, the repository's
+  name and the project. qits-observability takes the identity from the token, whatever this says.
+- The bearer is the daemon's own token, read for each request, and goes to the platform's hosts only.
+- A 401 or 403 is one line on stdout and a pause of 10 minutes. Other failures are at most one line a
+  minute. Neither line is exported.
+- The daemon never waits for it, except at the very end of its stop: up to 2 seconds when the receiver
+  does not answer, none when it already failed. What is not sent then is lost.
+- The daemon takes the variable out of its own environment, so no program it starts sees it. No `OTEL_`
+  variable is set. No metrics and no spans are sent.
+
+A test sends to `internal/telemetry/receiver`, never to the live service.
+
 ## Pasted images
 
 `POST <base>/agent-worktrees/{agentId}/images` stores a PNG or JPEG that a person pastes into an
