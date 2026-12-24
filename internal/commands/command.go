@@ -412,11 +412,6 @@ func IsErrorResultLine(line string) bool {
 	return node.Type == "result" && (node.IsError || node.Subtype == "error")
 }
 
-// String implements fmt.Stringer for CommandStatus.
-// String implements fmt.Stringer for CommandKind.
-// String implements fmt.Stringer for LogChannel.
-// String implements fmt.Stringer for LogSeverity.
-// String implements fmt.Stringer for AgentSessionSource.
 var _ = fmt.Sprintf
 
 // Int64Of is n as an answer has it.
