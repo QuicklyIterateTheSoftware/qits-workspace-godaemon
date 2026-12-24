@@ -111,7 +111,7 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
 			idle()
 		}
-	case event == "UserPromptSubmit":
+	case event == "UserPromptSubmit", event == "PreInvocation":
 		h.started, h.dialog, h.idleSince = true, false, time.Time{}
 	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
 		idle()
@@ -301,7 +301,7 @@ func (r *AgentRuntime) givenLocked(agent *runtimeAgent, m *agentMessage, command
 
 // confirms reports whether cmd's hooks, or its session file, tell which prompts it took.
 func (r *AgentRuntime) confirms(cmd commands.Command) bool {
-	if cmd.AgentType != string(codingagents.AgentTypeKimi) && !isJavaBlank(r.claudeMount) {
+	if (cmd.AgentType == "" || cmd.AgentType == string(codingagents.AgentTypeClaude)) && !isJavaBlank(r.claudeMount) {
 		return true
 	}
 	var record struct {
@@ -322,10 +322,11 @@ func (r *AgentRuntime) takenLocked(agent *runtimeAgent, m *agentMessage, at time
 	}
 }
 
-// heardLocked looks whether a UserPromptSubmit is the agent's message.
+// heardLocked looks whether a UserPromptSubmit (or Antigravity PreInvocation) is the agent's message.
 func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activity AgentActivity) {
 	m := agent.message
-	if m == nil || V(activity.HookEvent) != "UserPromptSubmit" || m.state == MessageTaken ||
+	hookEvent := V(activity.HookEvent)
+	if m == nil || (hookEvent != "UserPromptSubmit" && hookEvent != "PreInvocation") || m.state == MessageTaken ||
 		(m.typings == 0 && !m.giving) || activity.At < m.since.UnixMilli() {
 		return
 	}
@@ -333,7 +334,9 @@ func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activi
 		return
 	}
 	// How another harness words its hook is not known, so there any prompt after the typing counts.
-	if agent.harness == codingagents.AgentTypeKimi || transcript.ContainsText(activity.Prompt, m.text) {
+	if agent.harness == codingagents.AgentTypeKimi ||
+		(agent.harness == codingagents.AgentTypeAgy && activity.Prompt == "") ||
+		transcript.ContainsText(activity.Prompt, m.text) {
 		r.takenLocked(agent, m, time.UnixMilli(activity.At))
 	}
 }

@@ -1,7 +1,8 @@
 {
   "agents": [
     "CLAUDE",
-    "KIMI"
+    "KIMI",
+    "AGY"
   ],
   "defaultAgent": "CLAUDE",
   "imageVersion": "contract",

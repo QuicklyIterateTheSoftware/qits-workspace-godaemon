@@ -1607,7 +1607,7 @@ components:
     # --- coding agents -----------------------------------------------------------------------
     AgentType:
       type: string
-      enum: [CLAUDE, KIMI]
+      enum: [CLAUDE, KIMI, AGY]
     AgentLaunchMode:
       type: string
       description: |
@@ -2207,7 +2207,7 @@ components:
           type: [string, "null"]
           description: |
             The session the harness runs: the resumed one, or a new one. Null for a fresh Kimi
-            session until its first hook reports it.
+            or Antigravity session until its first hook or init event reports it.
         instructionState:
           $ref: "#/components/schemas/AgentMessageState"
           description: |
@@ -2427,7 +2427,8 @@ x-websockets:
             The only frame the server acts on. Anything else is ignored, as on the terminal.
       serverToClient: |
         One JSON object per line — the harness's own `stream-json` events, passed through (Kimi's
-        ACP events are normalized to the same envelope first), plus qits' own synthetic lines.
+        ACP events and Antigravity's stream-json events are normalized to the same envelope first),
+        plus qits' own synthetic lines.
 
         **Render the user's own turn from the server's echo, never optimistically.** The daemon
         emits a synthetic `{"type":"user","text":…}` for every message sent, and rendering from it

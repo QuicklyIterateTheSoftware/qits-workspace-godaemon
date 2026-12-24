@@ -3,6 +3,7 @@ package codingagents
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -340,12 +341,15 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	}
 	cfg := s.configurationFor(surface)
 	var factory commands.ChatProtocolFactory
-	if agentType == AgentTypeKimi {
+	switch agentType {
+	case AgentTypeKimi:
 		acpCfg := s.BuildAcpSessionConfig(req.Scope, surface, pinned, false, req.Environment)
 		factory = func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
 			return acp.NewAcpChatProtocol(proc, acpCfg)
 		}
-	} else {
+	case AgentTypeAgy:
+		factory = s.agyChatProtocol(pinned)
+	default:
 		factory = s.claudeChatProtocol(pinned, surface, cfg, entityKey)
 	}
 
@@ -393,12 +397,15 @@ func (s *AgentLaunchService) LaunchAutonomous(name, agentConfigDir string) (comm
 	}
 	cfg := s.configurationFor(AgentSurfaceEpicAutonomous)
 	var factory commands.ChatProtocolFactory
-	if agentType == AgentTypeKimi {
+	switch agentType {
+	case AgentTypeKimi:
 		acpCfg := s.BuildAcpSessionConfig(AgentMcpScopeRepository, AgentSurfaceEpicAutonomous, pinned, true, nil)
 		factory = func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
 			return acp.NewAcpChatProtocol(proc, acpCfg)
 		}
-	} else {
+	case AgentTypeAgy:
+		factory = s.agyChatProtocol(pinned)
+	default:
 		factory = s.claudeChatProtocol(pinned, AgentSurfaceEpicAutonomous, cfg, containerEntityKey)
 	}
 
@@ -438,8 +445,8 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		return commands.Command{}, err
 	}
 	agentType := s.resolveHarness(req.ResumeSessionID, req.AgentType)
-	if agentType == AgentTypeKimi && req.Fork {
-		return commands.Command{}, commands.NewInvalidCommandRequestError("fork is not supported by Kimi Code")
+	if !agentType.SupportsFork() && req.Fork {
+		return commands.Command{}, commands.NewInvalidCommandRequestError("fork is not supported by " + agentLabel(agentType))
 	}
 	if err := s.requireSignedIn(agentType); err != nil {
 		return commands.Command{}, err
@@ -521,8 +528,11 @@ func (s *AgentLaunchService) LaunchLogin(agentType AgentType) (commands.Command,
 	}
 	spec := s.RenderLogin(agentType)
 	name := "Claude sign-in"
-	if agentType == AgentTypeKimi {
+	switch agentType {
+	case AgentTypeKimi:
 		name = "Kimi sign-in"
+	case AgentTypeAgy:
+		name = "Antigravity sign-in"
 	}
 	return s.commands.LaunchAgent(
 		name,
@@ -540,16 +550,17 @@ func (s *AgentLaunchService) LaunchLogin(agentType AgentType) (commands.Command,
 func (s *AgentLaunchService) RenderLogin(agentType AgentType) LaunchSpec {
 	env := make(map[string]string)
 	if strings.TrimSpace(s.claudeMount) != "" {
-		switch agentType {
-		case AgentTypeClaude:
+		if agentType.UsesHomeMount() {
 			env["HOME"] = s.claudeMount
-		case AgentTypeKimi:
+		} else if agentType == AgentTypeKimi {
 			env["KIMI_CODE_HOME"] = s.claudeMount + "/.kimi-code"
 		}
 	}
 	switch agentType {
 	case AgentTypeKimi:
 		return LaunchSpec{Script: "exec kimi login", Interactive: true, Environment: env}
+	case AgentTypeAgy:
+		return LaunchSpec{Script: "exec agy login", Interactive: true, Environment: env}
 	default:
 		return LaunchSpec{Script: "exec claude" + NoAttributionFlag(), Interactive: true, Environment: env}
 	}
@@ -562,7 +573,7 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 		if fork {
 			return PinnedSession{}, commands.NewInvalidCommandRequestError("fork requires resumeSessionId")
 		}
-		if agentType == AgentTypeKimi {
+		if !agentType.PinsSessionID() {
 			return PinnedSession{CommandID: commandID, Ref: nil}, nil
 		}
 		return PinnedSession{
@@ -582,8 +593,8 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 			"Session " + resumeSessionID + " was not started in this container and cannot be resumed here")
 	}
 	if fork {
-		if agentType == AgentTypeKimi {
-			return PinnedSession{}, commands.NewInvalidCommandRequestError("fork is not supported by Kimi Code")
+		if !agentType.SupportsFork() {
+			return PinnedSession{}, commands.NewInvalidCommandRequestError("fork is not supported by " + agentLabel(agentType))
 		}
 		return PinnedSession{
 			CommandID: commandID,
@@ -739,17 +750,15 @@ func (s *AgentLaunchService) render(
 		return RenderedLaunch{}, err
 	}
 	for _, srv := range attached.Servers {
+		if srv.Key == QitsMCPKey && len(srv.Headers) == 0 && agentType.UsesHomeMount() {
+			continue
+		}
+		agent.McpServer(srv.Key, HTTPMcpWithHeaders(srv.URL, srv.Headers))
 		if agentType == AgentTypeClaude && srv.Key == QitsMCPKey {
-			if len(srv.Headers) == 0 {
-				continue
-			}
-			agent.McpServer(srv.Key, HTTPMcpWithHeaders(srv.URL, srv.Headers))
 			agent.AllowedTools(QitsPreApprovedTools)
-		} else {
-			agent.McpServer(srv.Key, HTTPMcpWithHeaders(srv.URL, srv.Headers))
 		}
 	}
-	if agentType == AgentTypeClaude && s.mcpServers != nil {
+	if agentType.SupportsLocalMcp() && s.mcpServers != nil {
 		for _, srv := range s.mcpServers.LocalServers() {
 			agent.McpServer(srv.Key, StdioMcp(srv.Command))
 			agent.AllowedTools(srv.AllowedTools)
@@ -796,7 +805,7 @@ func (s *AgentLaunchService) configureAgent(
 	agentConfigDir string,
 	entityKey string,
 ) {
-	if agentType == AgentTypeClaude && strings.TrimSpace(s.claudeMount) != "" {
+	if agentType.UsesHomeMount() && strings.TrimSpace(s.claudeMount) != "" {
 		agent.Environment("HOME", s.claudeMount)
 	}
 	if agentType == AgentTypeClaude && agentConfigDir != "" {
@@ -855,17 +864,17 @@ func (s *AgentLaunchService) buildLaunchRecord(
 			ReadOnly: strings.Contains(srv.URL, ReadOnlyMarker),
 		})
 	}
-	if agentType == AgentTypeClaude && s.mcpServers != nil {
+	if agentType.SupportsLocalMcp() && s.mcpServers != nil {
 		for _, srv := range s.mcpServers.LocalServers() {
 			servers = append(servers, AttachedServer{Server: srv.Key, ReadOnly: false})
 		}
 	}
 	rcName := ""
-	if cfg.RemoteControl && agentType == AgentTypeClaude {
+	if cfg.RemoteControl && agentType.SupportsRemoteControl() {
 		rcName = s.remoteName(pinned, entityKey, cfg.Surface)
 	}
 	effort := ""
-	if agentType == AgentTypeClaude {
+	if agentType.SupportsEffort() {
 		effort = cfg.Effort
 	}
 	notes := append([]string(nil), rendered.RenderNotes()...)
@@ -886,6 +895,23 @@ func (s *AgentLaunchService) buildLaunchRecord(
 		ExternalMcpServers: cfg.ExternalMcpServerKeys(),
 		Configured:         !cfg.Shipped,
 		Notes:              notes,
+	}
+}
+
+func (s *AgentLaunchService) agyChatProtocol(pinned PinnedSession) commands.ChatProtocolFactory {
+	cmdID := pinned.CommandID
+	mount := s.claudeMount
+	return func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
+		return NewAgyStreamJsonChatProtocol(proc, cmdID, func(sessionID string) {
+			transcriptPath := ""
+			if strings.TrimSpace(mount) != "" {
+				transcriptPath = filepath.Join(
+					configDirFor(mount, AgentTypeAgy),
+					NewAgyCodeAgent().TranscriptPath(ContainerCwd, sessionID),
+				)
+			}
+			_ = s.commands.ReportAgentSession(cmdID, sessionID, transcriptPath)
+		})
 	}
 }
 
@@ -1217,7 +1243,7 @@ func normalizeEntityKey(key string) string {
 }
 
 func validateSessionIDForHarness(value, label string, agentType AgentType) error {
-	if agentType == AgentTypeKimi {
+	if !agentType.UsesUUIDSessions() {
 		if !isValidKimiSessionID(value) {
 			return commands.NewInvalidCommandRequestError("Invalid " + label + ": " + value)
 		}
@@ -1258,6 +1284,11 @@ func harnessDisplayName(agentType AgentType, interactive bool) string {
 			return "Kimi Code terminal"
 		}
 		return "Kimi Code"
+	case AgentTypeAgy:
+		if interactive {
+			return "Antigravity terminal"
+		}
+		return "Antigravity"
 	default:
 		if interactive {
 			return "Claude Code terminal"
