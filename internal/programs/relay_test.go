@@ -130,6 +130,17 @@ func zipped(b []byte) []byte {
 	return out.Bytes()
 }
 
+// bomb is less than a megabyte that unpacks to 200.
+func bomb() []byte {
+	var out bytes.Buffer
+	w := gzip.NewWriter(&out)
+	for range 200 {
+		_, _ = w.Write(make([]byte, 1<<20))
+	}
+	_ = w.Close()
+	return out.Bytes()
+}
+
 func open(address string) bool {
 	conn, err := net.DialTimeout("tcp", address, time.Second)
 	if err == nil {
@@ -178,7 +189,9 @@ func TestRecordsArriveInEveryForm(t *testing.T) {
 	id := func(n int) []byte { return bytes.Repeat([]byte{0xab}, n) }
 	span := &tracepb.Span{TraceId: id(16), SpanId: id(8), Name: "binary", Kind: tracepb.Span_SPAN_KIND_SERVER}
 	record := &logpb.LogRecord{Body: text("hello"), SeverityText: "INFO", TraceId: id(16), SpanId: id(8)}
-	raw, _ := proto.Marshal(spansOf(span))
+	unnamed := spansOf(span)
+	unnamed.ResourceSpans[0].Resource = &resource.Resource{Attributes: []*common.KeyValue{textAttribute("service.name", "unknown_service:node")}}
+	raw, _ := proto.Marshal(unnamed)
 	for name, status := range map[string]int{
 		"JSON":             f.post(l.Address+traces, "application/json; charset=utf-8", []byte(jsonSpans), "Authorization", "Bearer "+planted),
 		"JSON packed":      f.post(l.Address+traces, "application/json", zipped([]byte(jsonSpans)), "Content-Encoding", "gzip"),
@@ -506,7 +519,7 @@ func TestAFloodIsCut(t *testing.T) {
 	stop()
 	arrived := len(r.Spans())
 	missing, reasons := drops(t, r)
-	if arrived > perMinuteRecords || arrived == 0 || arrived+missing != requests*500 {
+	if arrived > 600 || arrived == 0 || arrived+missing != requests*500 {
 		t.Errorf("%d arrived, %d are said to be missing: %v", arrived, missing, reasons)
 	}
 	if grown > 64<<20 || took > 20*time.Second {
@@ -555,7 +568,7 @@ func TestBodiesThatGrow(t *testing.T) {
 		"empty links":            {wrap(1, wrap(2, wrap(2, fill(0x6a)))), "", 413},
 		"empty values":           {wrap(1, wrap(2, wrap(2, wrap(9, wrap(2, wrap(5, fill(0x0a))))))), "", 413},
 		"empty spans in JSON":    {fmt.Appendf(nil, `{"resourceSpans":[{"scopeSpans":[{"spans":[%s]}]}]}`, list("{}")), "application/json", 413},
-		"a bomb":                 {zipped(make([]byte, 600<<20)), "", 413},
+		"a bomb":                 {bomb(), "", 413},
 		"too large":              {make([]byte, maxBody+1), "", 413},
 		"much too large":         {make([]byte, 5*maxBody), "", 413},
 		"as large as it may be":  {wrap(1, wrap(99, make([]byte, maxBody-20))), "", 200},
@@ -563,6 +576,9 @@ func TestBodiesThatGrow(t *testing.T) {
 	} {
 		if c.contentType == "" {
 			c.contentType = "application/x-protobuf"
+		}
+		if name == "a bomb" && len(c.body) > maxBody/2 {
+			t.Fatalf("the bomb has %d bytes", len(c.body))
 		}
 		begin := time.Now()
 		grown := peak(func() {
@@ -592,7 +608,7 @@ func TestTheMinuteEnds(t *testing.T) {
 	mu.Unlock()
 	f.message(l.Address, traces, spansOf(many(500)...))
 	f.Close()
-	if n := len(r.Spans()); n != perMinuteRecords+500 {
+	if n := len(r.Spans()); n != 1100 {
 		t.Errorf("%d arrived", n)
 	}
 	if n, _ := drops(t, r); n != 900 {
@@ -617,7 +633,7 @@ func TestWhatIsKeptInAMinuteIsBounded(t *testing.T) {
 	}
 	f.Close()
 	missing, _ := drops(t, r)
-	if size := len(r.Raw()); size > perMinuteKept+4096 || size < perMinuteKept/2 || len(r.Records())-1+missing != 400 {
+	if size := len(r.Raw()); size > 1<<20+4096 || size < 1<<19 || len(r.Records())-1+missing != 400 {
 		t.Errorf("%d bytes left, %d records arrived, %d missing", size, len(r.Records()), missing)
 	}
 }

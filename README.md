@@ -105,6 +105,13 @@ the token, and nothing of a program's request but its records goes on.
   or 403 pauses it for 10 minutes. All of it is apart from the daemon's own export.
 - The daemon's log never has the random path or anything a program said.
 
+`qits-with-telemetry go run .` is how a program gets there (`internal/withtelemetry`). The command is the
+daemon's binary under a second name. It registers, sets the variables of OpenTelemetry, Quarkus and our own
+libraries for this one program, says on stderr how to find the records, and becomes the program, so exit
+code, signals and terminal are the program's own. An `OTEL_` or `QUARKUS_OTEL_` variable that is set already
+stays. Where the daemon sends nothing it says so and runs the program all the same. Nothing else sets these
+variables: not for an agent, not for a command of the daemon.
+
 ## Pasted images
 
 `POST <base>/agent-worktrees/{agentId}/images` stores a PNG or JPEG that a person pastes into an

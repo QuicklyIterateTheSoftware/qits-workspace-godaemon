@@ -119,7 +119,9 @@ func pack(g group) []byte {
 func (c cleaner) resource(in *resource.Resource, l *launch) *resource.Resource {
 	attributes, dropped := c.attributes(in.GetAttributes(), roomForAttributes)
 	attributes = slices.DeleteFunc(attributes, func(a *common.KeyValue) bool {
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Key)), "qits.")
+		// An SDK that was told no name says "unknown_service" or "unknown_service:<program>".
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Key)), "qits.") ||
+			l.service != "" && a.Key == serviceAttribute && strings.HasPrefix(a.Value.GetStringValue(), "unknown_service")
 	})
 	if l.service != "" && !slices.ContainsFunc(attributes, func(a *common.KeyValue) bool { return a.Key == serviceAttribute }) {
 		attributes = append(attributes, textAttribute(serviceAttribute, l.service))

@@ -45,7 +45,8 @@ FROM ${WORKSPACE_BASE}
 
 COPY --from=build /out/qits-workspace-daemon /usr/local/bin/qits-workspace-daemon
 RUN chmod +x /usr/local/bin/qits-workspace-daemon \
- && ln -sf /usr/local/bin/qits-workspace-daemon /usr/local/bin/qits-projects-daemon
+ && ln -sf /usr/local/bin/qits-workspace-daemon /usr/local/bin/qits-projects-daemon \
+ && ln -sf /usr/local/bin/qits-workspace-daemon /usr/local/bin/qits-with-telemetry
 
 # Platform trust anchors (qits-2524): start through qits-trust-init, which writes anchors into
 # /etc/ssl/qits before exec'ing the daemon. Fail the build if the base predates it.

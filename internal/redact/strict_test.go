@@ -85,10 +85,15 @@ func TestStrictCutsAfterItMasks(t *testing.T) {
 	}
 	// Masks shrink a window, and must not pull a halved secret into sight.
 	many := strings.Repeat("password: "+strings.Repeat("x", 990)+"\n", 31)
-	pad := strings.Repeat("y", 32<<10-len(many)-20)
+	pad := strings.Repeat("y", 32<<10-len(many)-12)
 	text := many + pad + "\nAKIAIOSFODNN7EXAMPLE " + strings.Repeat("z ", 40<<10)
 	if got := r.Strict(text, 8<<10); strings.Contains(got, "AKIA") {
 		t.Errorf("a halved key is left: %q", got)
+	}
+	text = strings.Repeat("z ", 40<<10) + "\npassword: " + strings.Repeat("hunter2 ", 100)
+	text += strings.Repeat("\npassword: "+strings.Repeat("x", 990), (32<<10-400)/1001)
+	if got := r.Strict(text, 8<<10); strings.Contains(got, "hunter2") {
+		t.Errorf("the rest of a password is left: %q", got)
 	}
 }
 

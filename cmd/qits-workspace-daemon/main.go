@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/projectmode"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
@@ -143,5 +145,10 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 }
 
 func main() {
+	if filepath.Base(os.Args[0]) == withtelemetry.Name {
+		directory, _ := os.Getwd()
+		os.Exit(withtelemetry.Command{Args: os.Args[1:], Environ: os.Environ(), Directory: directory,
+			Stdout: os.Stdout, Stderr: os.Stderr, Exec: syscall.Exec}.Run())
+	}
 	os.Exit(run(context.Background(), os.Getenv, nil))
 }

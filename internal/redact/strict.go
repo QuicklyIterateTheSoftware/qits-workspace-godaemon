@@ -5,8 +5,9 @@ import (
 	"strings"
 )
 
-// strictEdge is what Strict gives up at the edge of a window: a secret that the edge halves is not
-// recognised, and masks before it can move it into what is kept.
+// strictEdge is what Strict gives up at the beginning of the tail's window: the rest of a secret whose
+// beginning is outside is not recognised, and masks behind it can move it into what is kept. A secret that
+// the head's window halves is masked by its beginning, or is the last word, which is given up.
 const strictEdge = 2 << 10
 
 // form is a kind of secret with a fixed shape. It is looked for only when the text has one of its marks.
@@ -58,7 +59,6 @@ func (r *Redactor) Strict(s string, limit int) string {
 	var head, tail string
 	if len(s) > 2*textWindow {
 		head = r.strict(s[:textWindow])
-		head = head[:max(0, len(head)-strictEdge)]
 		head = head[:strings.LastIndexAny(head, " \t\r\n")+1]
 		tail = r.strict(s[len(s)-textWindow:])
 		tail = tail[min(len(tail), strictEdge):]
