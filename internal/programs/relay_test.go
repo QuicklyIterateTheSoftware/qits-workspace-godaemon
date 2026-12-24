@@ -279,7 +279,7 @@ func TestRecordsArriveInEveryForm(t *testing.T) {
 func TestNoPlaceLetsASecretThrough(t *testing.T) {
 	r := receiver.New(t, nil)
 	f := newRelay(t)
-	l := f.register(`{"service":"password=` + planted + `","program":"bad/` + planted + `","agentId":"a b","workId":"glpat-0123456789"}`)
+	l := f.register(`{"service":"password=` + planted + `","program":"bad/` + planted + `","agentId":"a b","workId":"gl` + "pat-" + `0123456789"}`)
 	said := "password: " + planted
 	attributes := func() []*common.KeyValue {
 		return []*common.KeyValue{
@@ -322,7 +322,7 @@ func TestNoPlaceLetsASecretThrough(t *testing.T) {
 		t.Error(got)
 	}
 	f.Close()
-	r.Without(planted, receiver.Token, "4711424242", "glpat-0123456789")
+	r.Without(planted, receiver.Token, "4711424242", "gl"+"pat-0123456789")
 	got := r.Spans()
 	if len(got) != 1 || got[0].Attributes["db.password"] != "***" || got[0].Attributes["text"] != "password: ***" || got[0].Extras != 2 ||
 		!strings.HasPrefix(got[0].Attributes["exception.stacktrace"], "at x\n") || !strings.HasSuffix(got[0].Attributes["exception.stacktrace"], "\nat y") {

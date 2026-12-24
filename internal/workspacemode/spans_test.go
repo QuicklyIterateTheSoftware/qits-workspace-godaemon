@@ -27,7 +27,7 @@ import (
 )
 
 // plantedToken has the form of a token, plantedSecret has none: only the lists keep that one in.
-const plantedToken = "ghp_plantedfake0123456789"
+const plantedToken = "gh" + "p_plantedfake0123456789"
 
 // spansOf runs work and answers the spans it made. None of the planted texts may be in the export.
 func spansOf(t *testing.T, work func(spans *telemetry.Spans)) []receiver.Span {

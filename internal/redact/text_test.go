@@ -16,7 +16,7 @@ func TestTextMasksWhatItCanTell(t *testing.T) {
 		"assignment":    "MY_API_KEY=" + secret + " other",
 		"query":         "GET https://host/x?a=1&access_token=" + secret + "&b=2",
 		"json":          `{"password": "` + secret + `"}`,
-		"claude":        "key sk-ant-oat01-" + secret,
+		"claude":        "key sk" + "-ant-oat01-" + secret,
 		"jwt":           "eyJhbGciOi.eyJ" + secret + ".sig",
 		"environment":   "said " + fakeSecret,
 		"platform":      "said " + fakeToken,

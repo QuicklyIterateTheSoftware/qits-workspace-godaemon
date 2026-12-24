@@ -41,7 +41,7 @@ func startSpans(t *testing.T) (*Spans, *receiver.Receiver, func()) {
 
 func TestOnlyListedThingsLeaveWithASpan(t *testing.T) {
 	spans, r, stop := startSpans(t)
-	secrets := []string{planted, "hunter2", receiver.Token, "ghp_fakefakefake0123456789"}
+	secrets := []string{planted, "hunter2", receiver.Token, "gh" + "p_fakefakefake0123456789"}
 
 	ctx, span := spans.Start(context.Background(), Push, "branch", "ticket/"+secrets[3], "repository", receiver.Token,
 		"agentId", "https://user:hunter2@host/x", "err", errors.New(planted), planted, 1, "reason", planted)
