@@ -196,7 +196,7 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 		transcript := s.ResolveTranscript(configDir, agent, session)
 		col := &statCollector{agentType: harness}
 		if transcript != "" {
-			s.importJSONL(buf, transcript, col, newKimiNorm(harness, session.SessionID, ""))
+			s.importJSONL(buf, transcript, col, newTranscriptNormalizer(harness, session.SessionID, ""))
 			if firstVisit {
 				stats = append(stats, col.toStat(commandID, session.SessionID, "", sidechainMeta{}))
 			}
@@ -309,22 +309,31 @@ func findKimiTranscript(sessionsDir, sessionID string) string {
 	return found
 }
 
-func newKimiNorm(agentType AgentType, sessionID, sidechainAgentID string) *acp.KimiEventNormalizer {
-	if agentType != AgentTypeKimi {
+type transcriptNormalizer interface {
+	OnWireLine(rawLine string) []string
+	Reset()
+}
+
+func newTranscriptNormalizer(agentType AgentType, sessionID, sidechainAgentID string) transcriptNormalizer {
+	switch agentType {
+	case AgentTypeKimi:
+		n := acp.NewKimiEventNormalizer(sessionID)
+		if sidechainAgentID != "" {
+			n.AsSidechain(sidechainAgentID)
+		}
+		return n
+	case AgentTypeAgy:
+		return NewAgyTranscriptNormalizer(sessionID)
+	default:
 		return nil
 	}
-	n := acp.NewKimiEventNormalizer(sessionID)
-	if sidechainAgentID != "" {
-		n.AsSidechain(sidechainAgentID)
-	}
-	return n
 }
 
 func (s *AgentTranscriptService) importJSONL(
 	buf *importBuffer,
 	path string,
 	stats *statCollector,
-	normalizer *acp.KimiEventNormalizer,
+	normalizer transcriptNormalizer,
 ) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -435,7 +444,7 @@ func (s *AgentTranscriptService) importKimiSidechains(
 		meta := sidechainMeta{}
 		buf.add(agentMetaLine(agentID, meta), time.Now().UTC())
 		col := &statCollector{agentType: agentType}
-		s.importJSONL(buf, wire, col, newKimiNorm(agentType, sessionID, agentID))
+		s.importJSONL(buf, wire, col, newTranscriptNormalizer(agentType, sessionID, agentID))
 		stats = append(stats, col.toStat(commandID, sessionID, agentID, meta))
 	}
 	return stats
@@ -486,16 +495,24 @@ func agentMetaLine(agentID string, meta sidechainMeta) string {
 }
 
 func ownTimestampString(rawLine string) time.Time {
-	if !strings.Contains(rawLine, `"timestamp"`) {
+	if !strings.Contains(rawLine, `"timestamp"`) && !strings.Contains(rawLine, `"created_at"`) {
 		return time.Time{}
 	}
 	var obj struct {
 		Timestamp string `json:"timestamp"`
+		CreatedAt string `json:"created_at"`
 	}
-	if err := json.Unmarshal([]byte(rawLine), &obj); err != nil || obj.Timestamp == "" {
+	if err := json.Unmarshal([]byte(rawLine), &obj); err != nil {
 		return time.Time{}
 	}
-	t, err := time.Parse(time.RFC3339Nano, obj.Timestamp)
+	raw := obj.Timestamp
+	if raw == "" {
+		raw = obj.CreatedAt
+	}
+	if raw == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
 		return time.Time{}
 	}
@@ -512,6 +529,8 @@ func isConversationTurn(rawLine string, agentType AgentType) bool {
 		return isEnvelopeConversationTurn(node)
 	case AgentTypeKimi:
 		return isKimiRawConversationTurn(node)
+	case AgentTypeAgy:
+		return isAgyConversationTurn(node)
 	default:
 		return false
 	}
@@ -837,7 +856,7 @@ type transcriptTail struct {
 	nextSeq       int64
 	importedLines int64
 	partialLine   bytes.Buffer
-	normalizer    *acp.KimiEventNormalizer
+	normalizer    transcriptNormalizer
 }
 
 func (t *transcriptTail) poll() {
@@ -882,8 +901,8 @@ func (t *transcriptTail) locateLocked() bool {
 	if session == nil {
 		return false
 	}
-	if session.AgentType == AgentTypeKimi && t.normalizer == nil {
-		t.normalizer = acp.NewKimiEventNormalizer(session.SessionID)
+	if t.normalizer == nil {
+		t.normalizer = newTranscriptNormalizer(session.AgentType, session.SessionID, "")
 	}
 	agent, err := NewCodingAgent(session.AgentType)
 	if err != nil {

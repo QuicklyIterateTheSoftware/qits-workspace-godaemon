@@ -98,7 +98,7 @@ func (s *PromptRefinementService) Refine(transcript, preamble string) (string, e
 	if env == nil {
 		env = make(map[string]string)
 	}
-	if strings.TrimSpace(s.claudeMount) != "" && agentType == AgentTypeClaude {
+	if strings.TrimSpace(s.claudeMount) != "" && agentType.UsesHomeMount() {
 		env["HOME"] = s.claudeMount
 	}
 	res, err := s.processes.Exec([]string{"bash", "-lc", spec.Script}, s.workspaceRoot, env, refinementTimeout)

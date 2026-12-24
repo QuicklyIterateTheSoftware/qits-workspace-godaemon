@@ -240,7 +240,7 @@ func (s *AgentSessionQueryService) SessionTree() []AgentSessionNodeDTO {
 
 // --- AgentTranscripts ---
 
-// TranscriptConfigDir returns <claudeMount>/.claude or <claudeMount>/.kimi-code.
+// TranscriptConfigDir returns the harness's config directory under claudeMount.
 func TranscriptConfigDir(claudeMount string, agentType AgentType) string {
 	return configDirFor(claudeMount, agentType)
 }
@@ -249,6 +249,17 @@ func TranscriptConfigDir(claudeMount string, agentType AgentType) string {
 func TranscriptExists(claudeMount string, agentType AgentType, sessionID string) bool {
 	if strings.TrimSpace(claudeMount) == "" || sessionID == "" || agentType == "" {
 		return false
+	}
+	if agentType == AgentTypeAgy {
+		candidate := filepath.Join(
+			configDirFor(claudeMount, AgentTypeAgy),
+			"brain",
+			sessionID,
+			".system_generated",
+			"logs",
+			"transcript.jsonl",
+		)
+		return isRegularFile(candidate)
 	}
 	kimi := agentType == AgentTypeKimi
 	sub := "projects"

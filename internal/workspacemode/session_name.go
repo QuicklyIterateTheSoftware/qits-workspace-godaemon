@@ -48,7 +48,10 @@ func (r *AgentRuntime) renameWaitsLocked(agent *runtimeAgent) bool {
 		return false
 	}
 	cmd := r.runningLocked(agent)
-	if cmd == nil || cmd.Kind != commands.CommandKindTerminal || cmd.AgentType == string(codingagents.AgentTypeKimi) {
+	if cmd == nil || cmd.Kind != commands.CommandKindTerminal {
+		return false
+	}
+	if parsed, ok := codingagents.ParseAgentType(cmd.AgentType); ok && !parsed.SupportsRenameSlash() {
 		return false
 	}
 	// A rename left in the input line without its Enter goes on, also when its name is the old one again.

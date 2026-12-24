@@ -1,0 +1,595 @@
+package codingagents
+
+import (
+	"bufio"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
+)
+
+func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
+	if !slices.Equal(AllAgentTypes(), []AgentType{AgentTypeClaude, AgentTypeKimi, AgentTypeAgy}) {
+		t.Fatalf("unexpected AllAgentTypes: %v", AllAgentTypes())
+	}
+	parsed, ok := ParseAgentType("  agy ")
+	if !ok || parsed != AgentTypeAgy {
+		t.Fatalf("expected AGY, got %q ok=%v", parsed, ok)
+	}
+	agent, err := NewCodingAgent(AgentTypeAgy)
+	if err != nil {
+		t.Fatalf("NewCodingAgent(AGY): %v", err)
+	}
+	if _, ok := agent.(*AgyCodeAgent); !ok {
+		t.Fatalf("expected *AgyCodeAgent, got %T", agent)
+	}
+	if !AgentTypeAgy.UsesHomeMount() || !AgentTypeAgy.SupportsEffort() || !AgentTypeAgy.UsesUUIDSessions() || !AgentTypeAgy.SupportsLocalMcp() {
+		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, and local MCP")
+	}
+	if AgentTypeAgy.SupportsFork() || AgentTypeAgy.PinsSessionID() || AgentTypeAgy.SupportsRemoteControl() || AgentTypeAgy.SupportsRenameSlash() {
+		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, Claude remote control, or /rename")
+	}
+	if got := agentLabel(AgentTypeAgy); got != "Antigravity" {
+		t.Fatalf("agentLabel(AGY) = %q, want Antigravity", got)
+	}
+	if got := configDirFor("/claude-home", AgentTypeAgy); got != "/claude-home/.gemini/antigravity-cli" {
+		t.Fatalf("configDirFor(AGY) = %q", got)
+	}
+	shipped := ShippedHarnessCapabilities(AgentTypeAgy, "not installed")
+	if shipped.Harness != AgentTypeAgy || !shipped.EffortSupported || !shipped.ProbeFailed ||
+		!slices.Equal(shipped.Models, AgyModels) || !slices.Equal(shipped.EffortLevels, AgyEffortLevels) {
+		t.Fatalf("unexpected shipped AGY capabilities: %+v", shipped)
+	}
+}
+
+func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
+	const sid = "11111111-2222-3333-4444-555555555555"
+
+	// Bare interactive Start (no MCP / hooks -> exec agy).
+	a := NewAgyCodeAgent().
+		SkipPermissions().
+		Resume(sid).
+		Model("gemini-4-neon").
+		Effort("high").
+		InitialContext("hello world")
+	spec, err := a.Start()
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !spec.Interactive {
+		t.Fatal("expected interactive LaunchSpec")
+	}
+	wantStart := "exec agy --dangerously-skip-permissions --conversation " + sid +
+		" --model 'gemini-4-neon' --effort 'high' -i 'hello world'"
+	if spec.Script != wantStart {
+		t.Fatalf("Start script =\n%s\nwant:\n%s", spec.Script, wantStart)
+	}
+
+	// One-shot Run (default stream-json).
+	runSpec, err := NewAgyCodeAgent().
+		SkipPermissions().
+		Model("gemini-4-carbon").
+		Effort("medium").
+		Run("fix tests")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if runSpec.Interactive {
+		t.Fatal("expected non-interactive Run")
+	}
+	wantRun := "agy --output-format stream-json --dangerously-skip-permissions --model 'gemini-4-carbon' --effort 'medium' -p='fix tests'"
+	if runSpec.Script != wantRun {
+		t.Fatalf("Run script = %q, want %q", runSpec.Script, wantRun)
+	}
+
+	// PlainTextOutput Run (used by prompt refinement).
+	plainSpec, err := NewAgyCodeAgent().PlainTextOutput().Model("gemini-helium").Run("clean prompt")
+	if err != nil {
+		t.Fatalf("PlainTextOutput Run: %v", err)
+	}
+	wantPlain := "agy --output-format text --model 'gemini-helium' -p='clean prompt'"
+	if plainSpec.Script != wantPlain {
+		t.Fatalf("Plain Run script = %q, want %q", plainSpec.Script, wantPlain)
+	}
+
+	// Headless stream-json Chat.
+	chatSpec, err := NewAgyCodeAgent().
+		SkipPermissions().
+		Resume(sid).
+		Model("gemini-4-neon").
+		Effort("xhigh").
+		Chat()
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if chatSpec.Interactive {
+		t.Fatal("expected non-interactive Chat")
+	}
+	wantChat := "exec agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --conversation " + sid +
+		" --model 'gemini-4-neon' --effort 'xhigh' -p=''"
+	if chatSpec.Script != wantChat {
+		t.Fatalf("Chat script = %q, want %q", chatSpec.Script, wantChat)
+	}
+
+	// Render notes for unsupported Claude options.
+	noted := NewAgyCodeAgent()
+	noted.AppendSystemPrompt("steer me")
+	noted.RemoteControl("session-name")
+	if len(noted.RenderNotes()) != 2 {
+		t.Fatalf("expected 2 render notes, got %v", noted.RenderNotes())
+	}
+
+	// Fork & invalid UUID validation.
+	if _, err := NewAgyCodeAgent().Resume(sid).Fork("22222222-3333-4444-5555-666666666666").Start(); err == nil {
+		t.Fatal("expected fork error")
+	}
+	if _, err := NewAgyCodeAgent().Resume("not-a-uuid").Chat(); err == nil {
+		t.Fatal("expected invalid UUID error")
+	}
+	if _, err := NewAgyCodeAgent().SessionReporting("http://127.0.0.1:9999/hooks?a='bad'").Start(); err == nil {
+		t.Fatal("expected quote rejection in sessionReportingURL")
+	}
+}
+
+func TestAgyCodeAgentStagesPerLaunchHomeMcpAndHooksWithoutLeakingSecrets(t *testing.T) {
+	sharedHome := t.TempDir()
+	// Seed shared credential and existing config entry.
+	agyShared := filepath.Join(sharedHome, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyShared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyShared, "antigravity-oauth-token"), []byte("oauth-tok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgShared := filepath.Join(sharedHome, ".gemini", "config")
+	if err := os.MkdirAll(cfgShared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgShared, "config.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	secretVal := "Bearer super-secret-\"quote\"-token"
+	a := NewAgyCodeAgent().
+		Environment("HOME", sharedHome).
+		Environment(QitsEgressProxyEnv, "egress.local:3128").
+		Environment(secrets.Token, "tok-123").
+		McpServer("qits", HTTPMcpWithHeaders("https://mcp.example/mcp", map[string]string{
+			"Authorization": secretVal,
+		})).
+		McpServer("browser", StdioMcp("qits-browser-mcp")).
+		SessionReporting("http://127.0.0.1:13337/hooks/claude-code?commandId=cmd-1").
+		ActivityTracking(true).
+		SkipPermissions()
+
+	spec, err := a.Chat()
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	// Secret must never appear in the launch script!
+	if strings.Contains(spec.Script, "super-secret") {
+		t.Fatalf("launch script leaked MCP header secret:\n%s", spec.Script)
+	}
+	if !strings.Contains(spec.Script, "agy --no-server --input-format stream-json") {
+		t.Fatalf("expected --no-server in staged launch:\n%s", spec.Script)
+	}
+	if spec.Environment[MCPHeaderEnvPrefix+"0"] != secretVal {
+		t.Fatalf("expected MCP header in env, got %v", spec.Environment)
+	}
+	if !strings.Contains(spec.Environment["HTTPS_PROXY"], "egress.local:3128") {
+		t.Fatalf("expected egress proxy env, got %v", spec.Environment)
+	}
+
+	// Actually execute the prelude by replacing the final `agy ...` invocation with an inspection command!
+	lines := strings.Split(spec.Script, "\n")
+	lines[len(lines)-1] = `cat "$HOME/.gemini/config/mcp_config.json"; echo "===HOOKS==="; cat "$HOME/.gemini/config/hooks.json"; echo "===TOKEN==="; cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"; echo ""; echo "===ENV==="; printenv QITS_MCP_HEADER_0 || true`
+	testScript := strings.Join(lines, "\n")
+
+	cmd := exec.Command("bash", "-c", testScript)
+	cmd.Env = append(os.Environ(), "HOME="+sharedHome, MCPHeaderEnvPrefix+"0="+secretVal)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("prelude execution failed: %v\n%s", err, out)
+	}
+	parts := strings.Split(string(out), "\n===HOOKS===\n")
+	if len(parts) != 2 {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	var mcpDoc struct {
+		McpServers map[string]struct {
+			ServerURL string            `json:"serverUrl"`
+			Headers   map[string]string `json:"headers"`
+			Command   string            `json:"command"`
+			Disabled  bool              `json:"disabled"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(parts[0]), &mcpDoc); err != nil {
+		t.Fatalf("invalid staged mcp_config.json (%v):\n%s", err, parts[0])
+	}
+	if mcpDoc.McpServers["qits"].ServerURL != "https://mcp.example/mcp" ||
+		mcpDoc.McpServers["qits"].Headers["Authorization"] != secretVal ||
+		mcpDoc.McpServers["qits"].Disabled {
+		t.Fatalf("unexpected qits MCP config: %+v", mcpDoc.McpServers["qits"])
+	}
+	if mcpDoc.McpServers["browser"].Command != "qits-browser-mcp" || mcpDoc.McpServers["browser"].Disabled {
+		t.Fatalf("unexpected browser MCP config: %+v", mcpDoc.McpServers["browser"])
+	}
+
+	rest := strings.Split(parts[1], "\n===TOKEN===\n")
+	var hooksDoc map[string]map[string][]map[string]any
+	if err := json.Unmarshal([]byte(rest[0]), &hooksDoc); err != nil {
+		t.Fatalf("invalid staged hooks.json (%v):\n%s", err, rest[0])
+	}
+	entry := hooksDoc["qits-session-reporting"]
+	if len(entry["SessionStart"]) != 1 || len(entry["PreInvocation"]) != 1 || len(entry["Stop"]) != 1 {
+		t.Fatalf("unexpected hooks.json: %+v", hooksDoc)
+	}
+	tokenAndEnv := strings.Split(rest[1], "\n===ENV===\n")
+	if strings.TrimSpace(tokenAndEnv[0]) != "oauth-tok" {
+		t.Fatalf("expected symlinked oauth token, got %q", tokenAndEnv[0])
+	}
+	if strings.TrimSpace(tokenAndEnv[1]) != "" {
+		t.Fatalf("expected QITS_MCP_HEADER_0 unset before agy starts, got %q", tokenAndEnv[1])
+	}
+}
+
+func TestAgyAuthStatusAndCapabilities(t *testing.T) {
+	ws := t.TempDir()
+	mount := t.TempDir()
+
+	// Auth probe runs with HOME=mount and checks antigravity-oauth-token.
+	var seenHome string
+	var seenArg string
+	authRunner := &fakeRunner{
+		fn: func(cmd []string, _ string, env map[string]string) ProcessResult {
+			seenHome = env["HOME"]
+			seenArg = strings.Join(cmd, " ")
+			return ProcessResult{ExitCode: 0}
+		},
+	}
+	auth := NewAgentAuthStatus(authRunner, mount, ws)
+	ok, err := auth.IsLoggedIn(AgentTypeAgy)
+	if err != nil || !ok {
+		t.Fatalf("expected logged in, got ok=%v err=%v", ok, err)
+	}
+	if seenHome != mount || !strings.Contains(seenArg, "antigravity-oauth-token") {
+		t.Fatalf("unexpected auth probe: home=%q cmd=%q", seenHome, seenArg)
+	}
+
+	// Capabilities with version + help + models (including spinner CR frames).
+	capRunner := &fakeRunner{
+		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
+			switch {
+			case cmd[0] == "agy" && cmd[1] == "--version":
+				return ProcessResult{ExitCode: 0, Stdout: "1.6.4\n"}
+			case cmd[0] == "agy" && cmd[1] == "--help":
+				return ProcessResult{ExitCode: 0, Stdout: "  --effort  Reasoning effort (none|low|medium|high|xhigh|max)\n"}
+			case cmd[0] == "agy" && cmd[1] == "models":
+				return ProcessResult{
+					ExitCode: 0,
+					Stdout:   "\r⠋ Fetching...\rgemini-4-neon-high   Gemini Neon (High)\ngemini-4-carbon-low  Gemini Carbon (Low)\n",
+				}
+			default:
+				return ProcessResult{ExitCode: 1}
+			}
+		},
+	}
+	caps := NewAgyCodeAgent().Capabilities(capRunner, ws, map[string]string{"HOME": mount})
+	if caps.ProbeFailed || caps.HarnessVersion != "1.6.4" || !caps.ModelsEnumerated ||
+		!slices.Equal(caps.Models, []string{"gemini-4-neon-high", "gemini-4-carbon-low"}) ||
+		!caps.EffortSupported || !slices.Equal(caps.EffortLevels, AgyEffortLevels) {
+		t.Fatalf("unexpected AGY capabilities: %+v", caps)
+	}
+
+	// Capabilities falls back cleanly to shipped models when `agy models` fails (e.g. not signed in).
+	noModelsRunner := &fakeRunner{
+		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
+			if cmd[0] == "agy" && cmd[1] == "--version" {
+				return ProcessResult{ExitCode: 0, Stdout: "1.6.4\n"}
+			}
+			return ProcessResult{ExitCode: 1}
+		},
+	}
+	fallbackCaps := NewAgyCodeAgent().Capabilities(noModelsRunner, ws, nil)
+	if fallbackCaps.ProbeFailed || fallbackCaps.ModelsEnumerated || !slices.Equal(fallbackCaps.Models, AgyModels) {
+		t.Fatalf("unexpected fallback capabilities: %+v", fallbackCaps)
+	}
+
+	// Missing binary -> ProbeFailed with shipped capabilities.
+	failCaps := NewAgyCodeAgent().Capabilities(&fakeRunner{
+		fn: func(_ []string, _ string, _ map[string]string) ProcessResult { return ProcessResult{ExitCode: 127} },
+	}, ws, nil)
+	if !failCaps.ProbeFailed || !slices.Equal(failCaps.Models, AgyModels) {
+		t.Fatalf("expected ProbeFailed with shipped models, got %+v", failCaps)
+	}
+}
+
+func TestAgyStreamJsonChatProtocolAndNormalizer(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	proc := commands.ProcessPipes{StdinPipe: inW, StdoutPipe: outR}
+
+	var mu sync.Mutex
+	var emitted []string
+	wire := commands.ChatWireFunc(func(line string) {
+		mu.Lock()
+		emitted = append(emitted, line)
+		mu.Unlock()
+	})
+	sidCh := make(chan string, 1)
+	ended := make(chan struct{})
+
+	proto := NewAgyStreamJsonChatProtocol(proc, "cmd-agy-1", func(id string) {
+		sidCh <- id
+	})
+	if proto.Rename("anything") {
+		t.Fatal("expected Rename to return false for AGY")
+	}
+	proto.Start(wire, func() { close(ended) })
+
+	// Capture stdin writes from SendUser.
+	stdinCh := make(chan string, 4)
+	go func() {
+		r := bufio.NewReader(inR)
+		for {
+			line, err := r.ReadString('\n')
+			if line != "" {
+				stdinCh <- strings.TrimRight(line, "\r\n")
+			}
+			if err != nil {
+				close(stdinCh)
+				return
+			}
+		}
+	}()
+
+	proto.SendUser("hello agy")
+	select {
+	case sent := <-stdinCh:
+		want := `{"event":"user","message":{"role":"user","content":"hello agy"}}`
+		if sent != want {
+			t.Fatalf("stdin line = %q, want %q", sent, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for stdin write")
+	}
+
+	const convID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	events := []string{
+		`{"event":"init","conversation_id":"` + convID + `","init":{"cwd":"/workspace","tools":["run_command"]}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"` + convID + `","step_index":1,"state":"ACTIVE","step_type":"agent_response","thinking_delta":"Plan ","text_delta":"Hel"}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"` + convID + `","step_index":1,"state":"DONE","step_type":"agent_response","thinking_delta":"done","text_delta":"lo!"}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"` + convID + `","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"go test"}}}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"` + convID + `","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"go test"},"output":"PASS"}}}`,
+		`{"event":"result","result":{"conversation_id":"` + convID + `","status":"SUCCESS","response":"Hello!","duration_seconds":1.5,"num_turns":1}}`,
+		`{"event":"result","result":{"conversation_id":"` + convID + `","status":"ERROR","error":"quota exceeded"}}`,
+	}
+	for _, ev := range events {
+		_, _ = io.WriteString(outW, ev+"\n")
+	}
+	_ = outW.Close()
+	_ = proto.Close()
+
+	select {
+	case sid := <-sidCh:
+		if sid != convID {
+			t.Fatalf("reported sessionId = %q, want %q", sid, convID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for onSessionID")
+	}
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for onEnd")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	joined := strings.Join(emitted, "\n")
+	for _, want := range []string{
+		`{"type":"user","text":"hello agy"}`,
+		`"type":"system","subtype":"init","session_id":"` + convID + `"`,
+		`"thinking":"Plan done"`,
+		`"text":"Hello!"`,
+		`"type":"tool_use","id":"agy-step-2","name":"run_command"`,
+		`"type":"tool_result","tool_use_id":"agy-step-2","content":"PASS"`,
+		`"type":"result","subtype":"success","is_error":false`,
+		`"type":"result","subtype":"error","is_error":true,"result":"quota exceeded"`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing expected normalized envelope %q in:\n%s", want, joined)
+		}
+	}
+}
+
+func TestAgyTranscriptNormalizationSweepAndLiveTail(t *testing.T) {
+	mount := t.TempDir()
+	const sid = "3adc8836-3858-4148-8ec1-8172d76fd405"
+	agyAgent := NewAgyCodeAgent()
+	rel := agyAgent.TranscriptPath(ContainerCwd, sid)
+	if rel != filepath.Join("brain", sid, ".system_generated", "logs", "transcript.jsonl") {
+		t.Fatalf("unexpected TranscriptPath: %q", rel)
+	}
+
+	fullPath := filepath.Join(configDirFor(mount, AgentTypeAgy), rel)
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		`{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-20T19:00:00Z","content":"internal prompt"}`,
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-20T19:00:01Z","content":"<USER_REQUEST>\nFix the bug\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-20T19:00:02Z","model":"gemini-4-neon-high","thinking":"Inspect file","content":"Reading file now.","tool_calls":[{"name":"read_file","args":{"Path":"\"/workspace/main.go\""}}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-20T19:00:03Z","exit_code":0,"content":"package main"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-20T19:00:04Z","content":"Done!"}`,
+	}
+	if err := os.WriteFile(fullPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if !TranscriptExists(mount, AgentTypeAgy, sid) {
+		t.Fatal("expected TranscriptExists(AGY) to be true")
+	}
+
+	store := commands.NewCommandStore()
+	logSvc := commands.NewCommandLogService(store, nil)
+	sessStore := NewAgentSessionStore(10)
+	tsSvc := NewAgentTranscriptService(store, logSvc, sessStore, mount, nil)
+
+	cmdID := "cmd-agy-transcript"
+	cmd := commands.NewRunningCommand(cmdID, commands.CommandKindChat, "main", "abc", "", "Antigravity", "", false, string(AgentTypeAgy), "epic.chat", "", time.Now().UTC())
+	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sid, Source: commands.AgentSessionSourceReported, RecordedAt: time.Now().UTC()})
+	store.Put(cmd)
+
+	// Test live tail first.
+	tail := NewAgentTranscriptTailService(tsSvc, logSvc, time.Hour)
+	tail.StartTail(cmdID, AgentTypeAgy)
+	tail.PollNow(cmdID)
+	drained := tail.StopAndDrain(cmdID)
+	if drained != int64(len(lines)) {
+		t.Fatalf("expected %d raw lines tailed, got %d", len(lines), drained)
+	}
+	tailed := logSvc.Log(cmdID, "", commands.LogChannelTranscript)
+	if len(tailed) != 6 {
+		t.Fatalf("expected 6 normalized envelopes from live tail, got %d", len(tailed))
+	}
+
+	// Test exit sweep and session stats (3 conversation turns: 1 user + 2 assistant text).
+	tsSvc.OnCommandExit(cmdID)
+	swept := logSvc.Log(cmdID, "", commands.LogChannelTranscript)
+	if len(swept) != 6 {
+		t.Fatalf("expected 6 normalized envelopes from sweep, got %d", len(swept))
+	}
+	var all []string
+	for _, l := range swept {
+		all = append(all, l.Content)
+	}
+	joined := strings.Join(all, "\n")
+	for _, want := range []string{
+		`"text":"Fix the bug"`,
+		`"thinking":"Inspect file"`,
+		`"text":"Reading file now."`,
+		`"type":"tool_use","id":"agy-step-2-0","name":"read_file","input":{"Path":"/workspace/main.go"}`,
+		`"type":"tool_result","tool_use_id":"agy-step-2-0","content":"package main"`,
+		`"text":"Done!"`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in swept transcript:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "internal prompt") {
+		t.Fatalf("SYSTEM_MESSAGE must be omitted from normalized transcript:\n%s", joined)
+	}
+
+	stats := sessStore.FindBySessionIDs([]string{sid})
+	if len(stats) != 1 || stats[0].MessageCount != 3 {
+		t.Fatalf("expected MessageCount=3, got %+v", stats)
+	}
+	if stats[0].FirstTimestamp.IsZero() {
+		t.Fatal("expected FirstTimestamp parsed from created_at")
+	}
+}
+
+func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
+	mount := t.TempDir()
+	ws := t.TempDir()
+	runner := &fakeRunner{
+		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
+			return ProcessResult{ExitCode: 0}
+		},
+	}
+	fakeCmds := newFakeAgentCommands()
+	doc, err := ParseAgentConfigurationDocument(`{
+		"version": 2,
+		"surfaces": [{
+			"surface": "workspace.chat",
+			"harness": "AGY",
+			"model": "gemini-4-neon",
+			"effort": "high",
+			"permissionMode": "SKIP_PERMISSIONS",
+			"activityTracking": true
+		}]
+	}`, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := fakeDefaults{
+		agentType: AgentTypeAgy,
+		configs:   NewAgentSurfaceConfigurations(doc),
+	}
+	mcp := fakeMcpServers{
+		servers: []ScopedMcp{
+			{Key: QitsMCPKey, URL: "https://qits.local/mcp", Headers: map[string]string{"Authorization": "Bearer tok"}},
+		},
+		local: []LocalMcp{{Key: "browser", Command: "qits-browser-mcp"}},
+	}
+	svc := NewAgentLaunchService(fakeCmds, NewAgentAuthStatus(runner, mount, ws), nil, nil, defaults, mcp, nil, mount, 13337, "")
+
+	// Login terminal.
+	loginSpec := svc.RenderLogin(AgentTypeAgy)
+	if loginSpec.Script != "exec agy login" || loginSpec.Environment["HOME"] != mount {
+		t.Fatalf("unexpected AGY RenderLogin: %+v", loginSpec)
+	}
+	loginCmd, err := svc.LaunchLogin(AgentTypeAgy)
+	if err != nil || loginCmd.ActionName != "Antigravity sign-in" {
+		t.Fatalf("unexpected AGY LaunchLogin: cmd=%+v err=%v", loginCmd, err)
+	}
+
+	// Fresh PinSession does NOT pin a synthetic UUID for AGY.
+	pinned, err := svc.PinSession("", false, AgentTypeAgy)
+	if err != nil || pinned.Ref != nil {
+		t.Fatalf("expected nil Ref for fresh AGY session, got %+v err=%v", pinned, err)
+	}
+
+	// RenderedChat carries HOME=mount, effort, model, qits + local MCP servers.
+	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, AgentSurfaceWorkspaceChat, pinned, AgentTypeAgy, "", nil, "")
+	if err != nil {
+		t.Fatalf("RenderedChat: %v", err)
+	}
+	if rendered.Spec.Environment["HOME"] != mount {
+		t.Fatalf("expected HOME=%s, got %v", mount, rendered.Spec.Environment)
+	}
+	if rendered.Record.Harness != AgentTypeAgy || rendered.Record.Effort != "high" || rendered.Record.Model != "gemini-4-neon" {
+		t.Fatalf("unexpected AGY launch record: %+v", rendered.Record)
+	}
+	if len(rendered.Record.McpServers) != 2 {
+		t.Fatalf("expected 2 MCP servers (qits + browser), got %+v", rendered.Record.McpServers)
+	}
+	if !strings.Contains(rendered.Spec.Script, "--effort 'high'") || !strings.Contains(rendered.Spec.Script, "--model 'gemini-4-neon'") {
+		t.Fatalf("expected model and effort in script:\n%s", rendered.Spec.Script)
+	}
+
+	// LaunchChat wires AgyStreamJsonChatProtocol.
+	chatCmd, err := svc.LaunchChat(AgentLaunchRequest{
+		Scope:     AgentMcpScopeRepository,
+		Surface:   AgentSurfaceWorkspaceChat,
+		AgentType: AgentTypeAgy,
+	})
+	if err != nil || chatCmd.ActionName != "Antigravity" {
+		t.Fatalf("unexpected LaunchChat: cmd=%+v err=%v", chatCmd, err)
+	}
+	factory := fakeCmds.factories[chatCmd.ID]
+	if factory == nil {
+		t.Fatal("expected AGY chat protocol factory")
+	}
+	proto := factory(commands.ProcessPipes{}, chatCmd.ID)
+	if _, ok := proto.(*AgyStreamJsonChatProtocol); !ok {
+		t.Fatalf("expected *AgyStreamJsonChatProtocol, got %T", proto)
+	}
+
+	// Fork is rejected for AGY.
+	const existingID = "aaaaaaaa-1111-2222-3333-444444444444"
+	fakeCmds.ownsSession[existingID] = true
+	if _, err := svc.PinSession(existingID, true, AgentTypeAgy); err == nil {
+		t.Fatal("expected fork rejected for AGY")
+	}
+}

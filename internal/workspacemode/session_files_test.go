@@ -5,7 +5,34 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 )
+
+func TestSessionFilesExistForAgy(t *testing.T) {
+	mount := t.TempDir()
+	rt := &AgentRuntime{
+		claudeMount:  mount,
+		sessionFiles: NewSessionFiles(mount),
+	}
+	const sid = "3adc8836-3858-4148-8ec1-8172d76fd405"
+	if rt.SessionFilesExist(codingagents.AgentTypeAgy, "/workspace", sid) {
+		t.Fatal("expected false before transcript exists")
+	}
+	path := filepath.Join(mount, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !rt.SessionFilesExist(codingagents.AgentTypeAgy, "/workspace", sid) {
+		t.Fatal("expected true when agy transcript exists")
+	}
+	if rt.restoreWanted(&runtimeAgent{harness: codingagents.AgentTypeAgy, directory: "/workspace", sessionID: sid}) {
+		t.Fatal("expected restoreWanted false for AGY")
+	}
+}
 
 func TestSessionFilesStageAtomicRestoreAndOffsetMismatch(t *testing.T) {
 	mount := t.TempDir()

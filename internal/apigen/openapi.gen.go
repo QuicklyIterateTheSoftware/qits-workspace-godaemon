@@ -531,6 +531,7 @@ type AgentType struct{ isAgentType string }
 var (
 	AgentTypeClaude = AgentType{"CLAUDE"}
 	AgentTypeKimi   = AgentType{"KIMI"}
+	AgentTypeAgy    = AgentType{"AGY"}
 )
 
 // ParseAgentType is the AgentType that s names, or an *apicall.EnumError.
@@ -540,6 +541,8 @@ func ParseAgentType(s string) (AgentType, error) {
 		return AgentTypeClaude, nil
 	case "KIMI":
 		return AgentTypeKimi, nil
+	case "AGY":
+		return AgentTypeAgy, nil
 	}
 	return AgentType{}, &apicall.EnumError{Enum: "AgentType", Value: s}
 }
@@ -1137,8 +1140,8 @@ type AgentWorktreeStarted struct {
 	Launched bool `json:"launched"`
 	// True when the harness was started on the stored session.
 	Resumed bool `json:"resumed"`
-	// The session the harness runs: the resumed one, or a new one. Null for a fresh Kimi session
-	// until its first hook reports it.
+	// The session the harness runs: the resumed one, or a new one. Null for a fresh Kimi or
+	// Antigravity session until its first hook or init event reports it.
 	SessionID *string `json:"sessionId"`
 	// Only when the request had an `instructionId`. `TYPED`: the launch prompt has it. `HELD`: a
 	// harness was already running (`launched: false`), so say it with `POST …/turn` and the

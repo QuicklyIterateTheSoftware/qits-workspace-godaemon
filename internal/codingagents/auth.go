@@ -47,6 +47,8 @@ func (s *AgentAuthStatus) IsLoggedIn(agentType AgentType) (bool, error) {
 		return s.probeClaude(), nil
 	case AgentTypeKimi:
 		return s.probeKimi(), nil
+	case AgentTypeAgy:
+		return s.probeAgy(), nil
 	default:
 		return false, nil
 	}
@@ -81,6 +83,26 @@ func (s *AgentAuthStatus) probeKimi() bool {
 		},
 		s.workspaceRoot,
 		map[string]string{"KIMI_CODE_HOME": kimiHome},
+		authProbeTimeout,
+	)
+	if err != nil || res.TimedOut {
+		return false
+	}
+	return res.ExitCode == 0
+}
+
+func (s *AgentAuthStatus) probeAgy() bool {
+	if s.processes == nil {
+		return false
+	}
+	res, err := s.processes.Exec(
+		[]string{
+			"bash",
+			"-c",
+			`test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
+		},
+		s.workspaceRoot,
+		map[string]string{"HOME": s.claudeMount},
 		authProbeTimeout,
 	)
 	if err != nil || res.TimedOut {
