@@ -111,6 +111,28 @@ qits-5063). qits-workspaces works the name out and sends it with
 it as `/rename <name>`, under the rules for a notice to a person: only at an idle, empty prompt, and
 after a notice that waits.
 
+## Platform messages for an ad-hoc agent
+
+A person works in an ad-hoc agent's terminal, so the platform's text is typed there only while Claude Code
+is idle at an empty prompt (`internal/workspacemode/person_turns.go`, qits-4756). Its hooks tell when.
+Running background work does not hold a message; an open dialog does (qits-5172):
+
+- An ad-hoc agent has more hooks than a work agent (`withDialogHooks` in `internal/codingagents/claude.go`).
+  Claude Code opens a subagent's permission dialog only once the `PermissionRequest` hook was answered, and
+  the daemon does not answer while it writes. So nothing is typed into a dialog that has just opened.
+  The `Notification` hook is too late for this: it comes 6 seconds after the dialog.
+- Some dialogs of MCP tools and of `WebFetch` have no `PermissionRequest`. A subagent's call of those holds a
+  message from its `PreToolUse` on.
+- The dialog has ended with the subagent's `PostToolBatch` or `SubagentStop`. A turn that starts or ends
+  beside it says nothing: a background shell that ends starts one while the dialog stays open.
+- Background work other than subagents, shells and monitors holds a message, and so does a `Stop` hook without
+  its lists of background work.
+
+A held message with an id names its `reason`: `STARTING`, `WORKING`, `DIALOG`, `DRAFT`, `MENU`,
+`BACKGROUND_WORK` or `LINE_BUSY` (`docs/openapi.yml`, `AgentTurnResult`).
+
+All of this was seen in Claude Code 2.1.337. Check it again when hooks or dialogs change there.
+
 ## Pushing the agents' commits
 
 `internal/workspacemode/origin_sync.go` pushes what the agents commit. A push that succeeds is reported
