@@ -74,6 +74,7 @@ type Relay struct {
 	full   chan struct{}
 	cancel context.CancelFunc
 	done   chan struct{}
+	served chan struct{} // closed once the server serves no more, and its port with it
 }
 
 // launch is one start of a program. All but used is fixed.
@@ -226,7 +227,11 @@ func (r *Relay) listen() error {
 	var ctx context.Context
 	ctx, r.cancel = context.WithCancel(context.Background())
 	r.done = make(chan struct{})
-	go func(server *http.Server) { _ = server.Serve(listener) }(r.server)
+	r.served = make(chan struct{})
+	go func(server *http.Server) {
+		defer close(r.served)
+		_ = server.Serve(listener)
+	}(r.server)
 	go r.run(ctx)
 	return nil
 }
@@ -244,6 +249,8 @@ func (r *Relay) Close() {
 	defer cancel()
 	_ = server.Shutdown(ctx)
 	_ = server.Close()
+	// A server that had not begun to serve knew no port to close: Serve closes it then (qits-5231).
+	<-r.served
 	r.handlers.Wait()
 	r.cancel()
 	<-r.done

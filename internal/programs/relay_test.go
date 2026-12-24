@@ -149,6 +149,20 @@ func open(address string) bool {
 	return err == nil
 }
 
+// Close may come before the server has begun to serve (qits-5231): the port is closed when it returns.
+func TestAClosedRelayHasNoPort(t *testing.T) {
+	for i := range 200 {
+		r := New(Config{})
+		if _, err := r.launch(LaunchRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		if host := r.address; open(host) {
+			t.Fatalf("round %d: %s still listens", i, host)
+		}
+	}
+}
+
 func TestNothingListensUnlessAProgramIsRegistered(t *testing.T) {
 	r := receiver.New(t, nil)
 	f := newRelay(t)
