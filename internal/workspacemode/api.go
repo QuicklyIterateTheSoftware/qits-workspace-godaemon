@@ -407,7 +407,6 @@ func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 	}
 	out := agentWorktreeJSON{
 		AgentID:         v.AgentID,
-		WorkID:          v.WorkID,
 		WorkQualifiedID: v.WorkQualifiedID,
 		WrapperBranch:   v.WrapperBranch,
 		Path:            v.Path,

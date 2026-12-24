@@ -43,8 +43,8 @@ func TestAgentWorktreeNamesItsWorkItemReadably(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", when, rec.Code, rec.Body)
 		}
-		if string(got["workQualifiedId"]) != want {
-			t.Fatalf("%s: %s, want workQualifiedId %s", when, rec.Body, want)
+		if _, technical := got["workId"]; technical || string(got["workQualifiedId"]) != want {
+			t.Fatalf("%s: %s, want workQualifiedId %s and no workId", when, rec.Body, want)
 		}
 	}
 	req := adhocStart("one")

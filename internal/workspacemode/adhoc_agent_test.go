@@ -64,7 +64,7 @@ func TestAdhocAgentStartsWithoutWorkInAWorktreeOfItsOwn(t *testing.T) {
 		t.Fatal("a person's agent has the prompt of an unattended run")
 	}
 	view, err := rt.View("one")
-	if err != nil || view.WorkID != nil || !view.Adhoc || len(view.Repositories) != 1 || V(view.Repositories[0].Branch) != "external/one" {
+	if err != nil || view.WorkQualifiedID != nil || !view.Adhoc || len(view.Repositories) != 1 || V(view.Repositories[0].Branch) != "external/one" {
 		t.Fatalf("view %+v %v", view, err)
 	}
 	if again, err := rt.Start(adhocStart("one")); err != nil || again.Launched || again.CommandID != one.CommandID {
@@ -74,7 +74,7 @@ func TestAdhocAgentStartsWithoutWorkInAWorktreeOfItsOwn(t *testing.T) {
 	// The daemon came up again: only the metadata is known.
 	delete(rt.agents, "one")
 	view, err = rt.View("one")
-	if err != nil || view.WorkID != nil || !view.Adhoc || view.HarnessRunning || view.SessionID == nil {
+	if err != nil || view.WorkQualifiedID != nil || !view.Adhoc || view.HarnessRunning || view.SessionID == nil {
 		t.Fatalf("view after a restart %+v %v", view, err)
 	}
 	covARWriteSessionFile(t, rt, one.Path, *one.SessionID)
@@ -123,7 +123,7 @@ func TestAdhocAgentGetsAWorkItemLater(t *testing.T) {
 	if again, err := rt.Start(req); err != nil || again.Launched || again.CommandID != started.CommandID {
 		t.Fatalf("%+v %v", again, err)
 	}
-	if view, _ := rt.View("one"); V(view.WorkID) != "qits-7" {
+	if view, _ := rt.View("one"); V(view.WorkQualifiedID) != "qits-7" {
 		t.Fatalf("view %+v", view)
 	}
 	endCommand(t, rt.store, started.CommandID)
@@ -218,7 +218,7 @@ func TestOnlyAdhocAnswersNameTheNewFields(t *testing.T) {
 	}
 	call(http.MethodPost, "/agent-worktrees", `{"agentId":"person","wrapperBranch":"external/person","adhoc":true}`)
 	call(http.MethodPost, "/agent-worktrees", `{"agentId":"work","workId":"qits-1","wrapperBranch":"ticket/qits-1"}`)
-	if got := call(http.MethodGet, "/agent-worktrees/person", ""); string(got["adhoc"]) != "true" || string(got["workId"]) != "null" {
+	if got := call(http.MethodGet, "/agent-worktrees/person", ""); string(got["adhoc"]) != "true" || string(got["workQualifiedId"]) != "null" {
 		t.Fatalf("%s", got)
 	}
 	if got := call(http.MethodPost, "/agent-worktrees/person/turn", `{"text":"hi"}`); string(got["held"]) != "true" {

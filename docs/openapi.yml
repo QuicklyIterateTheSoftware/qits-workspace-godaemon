@@ -452,7 +452,7 @@ paths:
         **A JSON array**, the one top-level array on this API. It lists every agent whose worktree
         is on the workspace volume, whether or not this process has started it since it came up:
         after a container restart an agent is listed with `harnessRunning: false`, and its
-        `workId`, `workQualifiedId`, `wrapperBranch` and `sessionId` come from the `agent.json` the daemon keeps
+        `workQualifiedId`, `wrapperBranch` and `sessionId` come from the `agent.json` the daemon keeps
         beside the worktree (no credential is ever written there).
 
         Each repository's state is read from git on every call, so this is not a cheap poll.
@@ -3113,16 +3113,15 @@ components:
             same id.
     AgentWorktree:
       type: object
-      required: [agentId, workId, workQualifiedId, wrapperBranch, path, harnessRunning, commandId, sessionId,
+      required: [agentId, workQualifiedId, wrapperBranch, path, harnessRunning, commandId, sessionId,
         branches, dirty, unpushed]
       properties:
         agentId: {type: string}
-        workId: {type: [string, "null"]}
         workQualifiedId:
           type: [string, "null"]
           description: |
             The top-level work item the agent works on, as a person names it (`qits-123`): the
-            `entityId` its start gave, or `workId` when that is one already. Null for an agent
+            `entityId` its start gave, or the start's `workId` when that is one already. Null for an agent
             without a work item, and when the start named the item by its UUID alone.
         wrapperBranch: {type: [string, "null"]}
         path:

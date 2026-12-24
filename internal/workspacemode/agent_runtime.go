@@ -96,8 +96,7 @@ type AgentTurnResult struct {
 // AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
 type AgentView struct {
 	AgentID string
-	WorkID  *string
-	// WorkQualifiedID is the item of WorkID as a person names it; nil when the start did not say.
+	// WorkQualifiedID is the agent's work item as a person names it; nil when the start did not say.
 	WorkQualifiedID *string
 	WrapperBranch   *string
 	Path            string
@@ -808,10 +807,9 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 	}
 	r.mu.Lock()
 	agent := r.agents[agentID]
-	var workID, workQualifiedID, wrapperBranch, cmdID, sessionID *string
+	var workQualifiedID, wrapperBranch, cmdID, sessionID *string
 	var running, adhoc bool
 	if agent != nil {
-		workID = optStrPtr(agent.workID)
 		workQualifiedID = workQualifiedIDOf(agent.workID, agent.entityID)
 		wrapperBranch = optStrPtr(agent.wrapperBranch)
 		cmdID = optStrPtr(agent.commandID)
@@ -819,7 +817,6 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 		running = r.runningLocked(agent) != nil
 		adhoc = agent.adhoc
 	} else if stored, ok := r.readMetadata(agentID); ok {
-		workID = stored.WorkID
 		workQualifiedID = workQualifiedIDOf(V(stored.WorkID), V(stored.EntityID))
 		wrapperBranch = stored.WrapperBranch
 		sessionID = stored.SessionID
@@ -839,7 +836,6 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 	}
 	return AgentView{
 		AgentID:         agentID,
-		WorkID:          workID,
 		WorkQualifiedID: workQualifiedID,
 		WrapperBranch:   wrapperBranch,
 		Path:            path,

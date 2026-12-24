@@ -1,7 +1,6 @@
 [
   {
     "agentId": "00000000-0000-4000-8000-0000000000a1",
-    "workId": "00000000-0000-4000-8000-000000000001",
     "workQualifiedId": "contract-00000001-10",
     "wrapperBranch": "ticket/contract-00000001-10",
     "path": "/workspace/agents/00000000-0000-4000-8000-0000000000a1/wrapper",

@@ -423,7 +423,6 @@
           "frozen": {
             "ids": [
               "$.agentId",
-              "$.workId",
               "$.commandId",
               "$.sessionId"
             ],
@@ -482,7 +481,6 @@
           "frozen": {
             "ids": [
               "$[*].agentId",
-              "$[*].workId",
               "$[*].commandId",
               "$[*].sessionId"
             ],

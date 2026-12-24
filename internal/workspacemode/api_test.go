@@ -267,7 +267,7 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 	}
 	var gm map[string]any
 	_ = json.Unmarshal(getRes.Body.Bytes(), &gm)
-	for _, key := range []string{"agentId", "workId", "wrapperBranch", "path", "harnessRunning", "commandId", "sessionId", "branches", "dirty", "unpushed"} {
+	for _, key := range []string{"agentId", "workQualifiedId", "wrapperBranch", "path", "harnessRunning", "commandId", "sessionId", "branches", "dirty", "unpushed"} {
 		if _, exists := gm[key]; !exists {
 			t.Fatalf("missing key %q in AgentWorktree JSON: %s", key, getRes.Body.String())
 		}

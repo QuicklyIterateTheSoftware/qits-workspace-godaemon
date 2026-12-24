@@ -1148,11 +1148,10 @@ type AgentWorktreeStarted struct {
 
 // AgentWorktree is the document's schema.
 type AgentWorktree struct {
-	AgentID string  `json:"agentId"`
-	WorkID  *string `json:"workId"`
+	AgentID string `json:"agentId"`
 	// The top-level work item the agent works on, as a person names it (`qits-123`): the
-	// `entityId` its start gave, or `workId` when that is one already. Null for an agent without
-	// a work item, and when the start named the item by its UUID alone.
+	// `entityId` its start gave, or the start's `workId` when that is one already. Null for an
+	// agent without a work item, and when the start named the item by its UUID alone.
 	WorkQualifiedID *string `json:"workQualifiedId"`
 	WrapperBranch   *string `json:"wrapperBranch"`
 	// The agent's wrapper worktree.
