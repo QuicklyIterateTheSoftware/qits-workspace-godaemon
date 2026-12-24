@@ -40,7 +40,7 @@ one, nor an error that holds one.
 
 ### The export to qits-observability
 
-With `QITS_WORKSPACE_DAEMON_TELEMETRY=true` the daemon of a workspace also sends its log to
+With `QITS_WORKSPACE_DAEMON_TELEMETRY=true` the daemon of a workspace also sends its log and a few spans to
 `https://observability.qits.<domain>/observability/api/otel` (`internal/telemetry`, qits-5124).
 qits-workspaces sets the variable, never on a person's own machine. Any other value, or the project mode,
 means no export and no connection.
@@ -56,7 +56,25 @@ means no export and no connection.
 - The daemon never waits for it, except at the very end of its stop: up to 2 seconds when the receiver
   does not answer, none when it already failed. What is not sent then is lost.
 - The daemon takes the variable out of its own environment, so no program it starts sees it. No `OTEL_`
-  variable is set. No metrics and no spans are sent.
+  variable is set. No metrics are sent.
+
+The spans (`internal/telemetry/spans.go`) are for coarse operations, and none runs by a clock:
+
+| Span | When |
+|---|---|
+| `provision`, below it `provision.clone` and `provision.submodules` | the workspace's own checkout, at the start |
+| `agent.start`, below it `agent.launch` | a start of an agent that does not run; `agent.launch` alone when a turn starts its harness again |
+| `session.restore` | from the first question to the host for a session until the start that follows it |
+| `push` | one push of an agent's branch, with its retries |
+| `control.connect` | one attempt to connect to qits-workspaces, not the connection |
+
+- `Spans` is the only way to the exporter. It holds the lists of names, attributes and reasons, redacts and
+  cuts each text, and makes at most 30 spans of one operation in a minute. What is not listed is left out.
+  There are no events and no links. A library's span does not leave.
+- A failed span has a reason of `daemonlog` as its status, never the error. A stop of the daemon is
+  `result=cancelled`, no failure. `End` must be deferred: a span that ends with nothing said failed by a panic.
+- A log line written with the context of a span carries its trace id in the export.
+- No request and no program gets a trace id from the daemon.
 
 A test sends to `internal/telemetry/receiver`, never to the live service.
 
