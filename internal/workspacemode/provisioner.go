@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // Provisioner constants mirroring Java's Provisioner.
@@ -67,7 +69,7 @@ func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok
 		if r := recover(); r != nil {
 			emit(ProvisionFailed{
 				WorkspaceID: S(env.WorkspaceID),
-				Message:     S(fmt.Sprintf("self-provision error: %v", r)),
+				Message:     S("self-provision error: " + daemonlog.Panic(r)),
 			})
 			ok = false
 		}

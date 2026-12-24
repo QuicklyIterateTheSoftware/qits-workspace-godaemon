@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
@@ -130,7 +131,7 @@ func (o *OtherProjects) ended() bool {
 func (o *OtherProjects) pass() {
 	defer func() {
 		if r := recover(); r != nil {
-			o.log("ERROR", fmt.Sprintf("the checkouts of the other projects: %v", r))
+			o.log("ERROR", "the checkouts of the other projects: "+daemonlog.Panic(r))
 		}
 	}()
 	projects, err := o.projects()
