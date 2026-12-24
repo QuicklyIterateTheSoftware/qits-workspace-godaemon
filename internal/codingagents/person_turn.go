@@ -16,8 +16,8 @@ type PersonTurn struct {
 	// nothing since, so it is still there as it was.
 	Typed     string
 	Untouched bool
-	// Idle is asked before each piece of text.
-	Idle func() bool
+	// IfIdle calls write, for one piece of text, only if the harness is idle and stays so meanwhile.
+	IfIdle func(write func() bool) bool
 	// Submit asks once more, and calls enter only if the harness is still idle.
 	Submit func(enter func() bool) bool
 }
@@ -44,7 +44,7 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 	if typed != TurnOneLine(turn.Text) || !turn.Untouched {
 		for typed != "" { // Backspace does nothing in a line that is empty already
 			count := min(utf8.RuneCountInString(typed), TerminalChunkChars)
-			if !turn.Idle() || !registry.Input(commandID, bytes.Repeat([]byte{0x7f}, count)) {
+			if !turn.IfIdle(func() bool { return registry.Input(commandID, bytes.Repeat([]byte{0x7f}, count)) }) {
 				return typed, sure, false
 			}
 			sure = true
@@ -56,7 +56,7 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		}
 		for _, chunk := range TurnChunks(turn.Text) {
 			mark := registry.OutputMark(commandID)
-			if !turn.Idle() || !registry.Input(commandID, chunk) {
+			if !turn.IfIdle(func() bool { return registry.Input(commandID, chunk) }) {
 				return typed, sure, false
 			}
 			typed, sure = typed+string(chunk), true

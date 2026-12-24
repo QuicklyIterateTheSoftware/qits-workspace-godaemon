@@ -399,7 +399,7 @@ func TestAnAdhocAgentsMessage(t *testing.T) {
 	s.hook("UserPromptSubmit", `"prompt":"do it"`)
 	say("m1", "do it", MessageTaken, "")
 
-	say("m2", "and that", MessageHeld, "") // it works
+	say("m2", "and that", MessageHeld, HeldWorking)
 	s.asks()
 	say("m2", "and that", MessageHeld, HeldDialog)
 	s.works()
@@ -422,7 +422,7 @@ func TestAnAdhocAgentsMessage(t *testing.T) {
 	// It goes to the next session, once.
 	s.idles()
 	s.types("/model\r") // the prompt is not known to be free
-	say("m3", "at last", MessageHeld, "")
+	say("m3", "at last", MessageHeld, HeldMenu)
 	endCommand(t, s.rt.store, s.id)
 	s.rt.registry.Terminate(s.id)
 	time.Sleep(50 * time.Millisecond)

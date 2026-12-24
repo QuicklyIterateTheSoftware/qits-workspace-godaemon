@@ -50,6 +50,8 @@ type CodingAgent interface {
 	Fork(newUUID string) CodingAgent
 	SessionReporting(url string) CodingAgent
 	ActivityTracking(on bool) CodingAgent
+	// DialogHooks reports each dialog that a tool call may open, before it opens.
+	DialogHooks(on bool) CodingAgent
 	WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent
 	AgentConfig(dir string, enabledPlugins map[string]bool) CodingAgent
 	DisabledPlugins(plugins []string) CodingAgent
@@ -104,6 +106,7 @@ type baseCodingAgent struct {
 	forkRequested        bool
 	sessionReportingURL  string
 	activityTracking     bool
+	dialogHooks          bool
 	workLinks            bool
 	workLinkProjects     []string
 	platformDomain       string

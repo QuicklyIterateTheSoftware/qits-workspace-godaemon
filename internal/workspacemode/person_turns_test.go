@@ -64,6 +64,7 @@ func newPersonSession(t *testing.T) *personSession {
 	s.rt.logger = slog.New(slog.NewTextHandler(&s.log, nil))
 	s.hooks = NewHookWebhook(HookWebhookOptions{
 		Send:                 func(m Message) { s.rt.Tag(m) },
+		OnHook:               s.rt.ObserveHook,
 		BackgroundShellGrace: 200 * time.Millisecond,
 	})
 	t.Cleanup(s.hooks.Close)

@@ -251,6 +251,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		Launches:             launches,
 		Port:                 r.cfg.HooksPort,
 		Send:                 r.sendTagged,
+		OnHook:               r.observeHook,
 		OnActivity:           r.forwardActivity,
 		BackgroundShellGrace: r.cfg.BackgroundShellGrace,
 		BackgroundWorkGrace:  r.cfg.BackgroundWorkGrace,
@@ -721,6 +722,15 @@ func (r *Runtime) sendControl(msg Message) {
 	r.mu.RUnlock()
 	if cs != nil {
 		cs.Send(msg)
+	}
+}
+
+func (r *Runtime) observeHook(commandID string, hook HarnessHook) {
+	r.mu.RLock()
+	ag := r.agents
+	r.mu.RUnlock()
+	if ag != nil {
+		ag.ObserveHook(commandID, hook)
 	}
 }
 

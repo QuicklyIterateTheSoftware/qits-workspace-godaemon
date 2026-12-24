@@ -738,16 +738,20 @@ type AgentTurnRequest = json.RawMessage
 
 // AgentTurnResultReason: Why the message is `HELD`: the harness is still starting; it shows a
 // dialog that only a person can answer; a person has unsent text in the terminal; other text
-// is being typed. Left out when an ad-hoc agent's message waits only for the harness to be
-// idle or for the turns before it.
+// is being typed. For an ad-hoc agent also: it works, on the turns before this one too; the
+// person pressed a key at the prompt that may have opened a menu; something in the background
+// may open a dialog unannounced, or the harness did not say what runs there.
 type AgentTurnResultReason struct{ isAgentTurnResultReason string }
 
 // The values of AgentTurnResultReason. There are no others: the zero AgentTurnResultReason is no value, and is not written.
 var (
-	AgentTurnResultReasonStarting = AgentTurnResultReason{"STARTING"}
-	AgentTurnResultReasonDialog   = AgentTurnResultReason{"DIALOG"}
-	AgentTurnResultReasonDraft    = AgentTurnResultReason{"DRAFT"}
-	AgentTurnResultReasonLineBusy = AgentTurnResultReason{"LINE_BUSY"}
+	AgentTurnResultReasonStarting       = AgentTurnResultReason{"STARTING"}
+	AgentTurnResultReasonDialog         = AgentTurnResultReason{"DIALOG"}
+	AgentTurnResultReasonDraft          = AgentTurnResultReason{"DRAFT"}
+	AgentTurnResultReasonLineBusy       = AgentTurnResultReason{"LINE_BUSY"}
+	AgentTurnResultReasonWorking        = AgentTurnResultReason{"WORKING"}
+	AgentTurnResultReasonMenu           = AgentTurnResultReason{"MENU"}
+	AgentTurnResultReasonBackgroundWork = AgentTurnResultReason{"BACKGROUND_WORK"}
 )
 
 // ParseAgentTurnResultReason is the AgentTurnResultReason that s names, or an *apicall.EnumError.
@@ -761,6 +765,12 @@ func ParseAgentTurnResultReason(s string) (AgentTurnResultReason, error) {
 		return AgentTurnResultReasonDraft, nil
 	case "LINE_BUSY":
 		return AgentTurnResultReasonLineBusy, nil
+	case "WORKING":
+		return AgentTurnResultReasonWorking, nil
+	case "MENU":
+		return AgentTurnResultReasonMenu, nil
+	case "BACKGROUND_WORK":
+		return AgentTurnResultReasonBackgroundWork, nil
 	}
 	return AgentTurnResultReason{}, &apicall.EnumError{Enum: "AgentTurnResultReason", Value: s}
 }
@@ -806,9 +816,10 @@ type AgentTurnResult struct {
 	// When the session took the message. With `TAKEN` only.
 	TakenAt json.RawMessage `json:"takenAt,omitempty"`
 	// Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
-	// person can answer; a person has unsent text in the terminal; other text is being typed.
-	// Left out when an ad-hoc agent's message waits only for the harness to be idle or for the
-	// turns before it.
+	// person can answer; a person has unsent text in the terminal; other text is being typed. For
+	// an ad-hoc agent also: it works, on the turns before this one too; the person pressed a key
+	// at the prompt that may have opened a menu; something in the background may open a dialog
+	// unannounced, or the harness did not say what runs there.
 	Reason AgentTurnResultReason `json:"reason,omitzero"`
 }
 

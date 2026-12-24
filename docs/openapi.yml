@@ -693,8 +693,8 @@ paths:
         `HELD` with `LINE_BUSY`, not a `503`.
 
         **An ad-hoc agent's terminal has a person at it.** The text waits (`held: true`) until the
-        hooks say that the harness is idle at its prompt, and the person has pressed no key since
-        and has no unsent text. Waiting turns are then typed without another call: the oldest one
+        hooks say that the harness is idle at its prompt with no dialog open, and the person has
+        opened no menu since and has no unsent text. Background work alone does not hold it. Waiting turns are then typed without another call: the oldest one
         each time the harness is idle. Without a hook they wait on. A stopped harness's waiting
         turns go to the agent's next session; they are kept in memory only.
 
@@ -1717,12 +1717,13 @@ components:
           description: When the session took the message. With `TAKEN` only.
         reason:
           type: string
-          enum: [STARTING, DIALOG, DRAFT, LINE_BUSY]
+          enum: [STARTING, DIALOG, DRAFT, LINE_BUSY, WORKING, MENU, BACKGROUND_WORK]
           description: |
             Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
             person can answer; a person has unsent text in the terminal; other text is being typed.
-            Left out when an ad-hoc agent's message waits only for the harness to be idle or for the
-            turns before it.
+            For an ad-hoc agent also: it works, on the turns before this one too; the person pressed a
+            key at the prompt that may have opened a menu; something in the background may open a
+            dialog unannounced, or the harness did not say what runs there.
     AgentBlockedRequest:
       # Checked in its own words.
       x-qits-raw: true

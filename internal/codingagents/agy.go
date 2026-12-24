@@ -102,6 +102,9 @@ func (a *AgyCodeAgent) ActivityTracking(on bool) CodingAgent {
 	a.activityTracking = on
 	return a
 }
+
+// DialogHooks does nothing: Antigravity's Stop does not list background work, so none is typed beside.
+func (a *AgyCodeAgent) DialogHooks(bool) CodingAgent { return a }
 func (a *AgyCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent {
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a

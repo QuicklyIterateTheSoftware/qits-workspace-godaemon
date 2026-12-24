@@ -252,6 +252,10 @@ func (a *ClaudeCodeAgent) ActivityTracking(on bool) CodingAgent {
 	a.activityTracking = on
 	return a
 }
+func (a *ClaudeCodeAgent) DialogHooks(on bool) CodingAgent {
+	a.dialogHooks = on
+	return a
+}
 func (a *ClaudeCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent {
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a
@@ -453,6 +457,9 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 		settings = newOrderedObject()
 	}
 	withEnvironmentGuard(settings)
+	if interactive && a.dialogHooks && a.sessionReportingURL != "" {
+		a.withDialogHooks(settings)
+	}
 	if strings.TrimSpace(resolveClaudeEnv(a.environment, QitsEgressProxyEnv)) != "" {
 		settings.set("skipWebFetchPreflight", true)
 	}
@@ -501,7 +508,7 @@ func (a *ClaudeCodeAgent) activityHookSettings() (*orderedObject, error) {
 	if strings.Contains(a.sessionReportingURL, "'") {
 		return nil, fmt.Errorf("session-reporting URL must not contain quotes: %s", a.sessionReportingURL)
 	}
-	post := `curl -fsS -m 5 -X POST -H "Content-Type: application/json" --data-binary @- ` + a.sessionReportingURL
+	post := a.postHook()
 	group := []*orderedObject{
 		newOrderedObject().set("hooks", []*orderedObject{
 			newOrderedObject().set("type", "command").set("command", post),
@@ -517,6 +524,26 @@ func (a *ClaudeCodeAgent) activityHookSettings() (*orderedObject, error) {
 		hooks.set("SessionEnd", group)
 	}
 	return newOrderedObject().set("hooks", hooks), nil
+}
+
+func (a *ClaudeCodeAgent) postHook() string {
+	return `curl -fsS -m 5 -X POST -H "Content-Type: application/json" --data-binary @- ` + a.sessionReportingURL
+}
+
+// withDialogHooks reports the dialogs that tool calls open, and their end (qits-5172). Claude Code
+// 2.1.337 opens a subagent's permission dialog only once the PermissionRequest hook has returned. It
+// sends no such hook for some dialogs of MCP tools and of WebFetch, so there the whole call counts.
+// PostToolBatch comes when each call of a step has ended or was refused.
+func (a *ClaudeCodeAgent) withDialogHooks(settings *orderedObject) {
+	// An exit code 2 would refuse the call.
+	hook := []*orderedObject{newOrderedObject().set("type", "command").set("command", a.postHook()+" || true")}
+	hooks := settingsHooks(settings)
+	for _, event := range []string{"PermissionRequest", "PostToolBatch", "SubagentStop"} {
+		hooks.set(event, []*orderedObject{newOrderedObject().set("hooks", hook)})
+	}
+	before, _ := hooks.get("PreToolUse")
+	guards, _ := before.([]*orderedObject)
+	hooks.set("PreToolUse", append(guards, newOrderedObject().set("matcher", "mcp__.*|WebFetch").set("hooks", hook)))
 }
 
 // settingsHooks returns settings' "hooks" object, creating it when absent.

@@ -1021,9 +1021,6 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 	}
 	agent := r.agents[agentID]
 	fresh := agent != nil && agent.observeHook(commandID, activity)
-	if agent != nil && agent.adhoc {
-		r.observePersonLocked(agent, commandID, activity)
-	}
 	if fresh {
 		r.heardLocked(agent, commandID, activity)
 	}

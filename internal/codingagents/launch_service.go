@@ -825,6 +825,7 @@ func (s *AgentLaunchService) configureAgent(
 		}
 	}
 	agent.ActivityTracking(cfg.ActivityTracking).
+		DialogHooks(pinned.PersonLed).
 		SessionReporting(s.SessionReportURL(pinned.CommandID))
 	if s.defaults != nil {
 		agent.WorkLinks(s.defaults.WorkLinksEnabled(), s.defaults.WorkLinkProjects(), s.defaults.PlatformDomain())
