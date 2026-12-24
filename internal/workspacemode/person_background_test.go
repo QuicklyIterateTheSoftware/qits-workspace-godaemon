@@ -247,3 +247,14 @@ func TestADialogEndsWithItsHarness(t *testing.T) {
 	s.stops("subagent")
 	s.submitted("second")
 }
+
+// Antigravity starts a turn with PreInvocation, and says nothing of background work when it ends.
+func TestAntigravityWorksFromPreInvocation(t *testing.T) {
+	s := newPersonSession(t)
+	s.starts()
+	s.hook("PreInvocation", `"lastUserInput":"hello"`)
+	s.says("m1", HeldWorking)
+	s.hook("Stop", ``)
+	s.says("m1", HeldBackground)
+	s.submitted()
+}

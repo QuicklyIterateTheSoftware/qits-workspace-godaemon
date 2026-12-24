@@ -112,7 +112,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		if !p.opening {
 			away = ""
 		}
-	case "UserPromptSubmit":
+	case "UserPromptSubmit", "PreInvocation":
 		p.opening = false
 		// The person pressed Enter on a turn that was left in the input line.
 		if len(p.held) > 0 {

@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -86,7 +87,7 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage)
 		AgentID:      rawJSONString(body, "agent_id"),
 		Source:       rawJSONString(body, "source"),
 		Notification: rawJSONString(body, "notification_type"),
-		Prompt:       rawJSONString(body, "prompt"),
+		Prompt:       cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
 		At:           h.now(),
 		Subagents:    mayHaveBackgroundAgent(body),
 		Unwatched:    unwatchedBackground(body),
