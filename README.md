@@ -29,6 +29,15 @@ operation does not name there is a 500, so a new one goes into the document firs
 mode tells the paths apart, since what is not wired yet or not allowed is answered before an operation is
 reached: a new operation needs its line there too. The hook webhook and the web sockets are no operations.
 
+## The daemon's log
+
+A log line is a constant message with key and value pairs; what varies goes into the attributes, never into
+the message (qits-5124). A warning or an error also names a `reason`, one of the codes in
+`internal/daemonlog/vocabulary.go`. The same file lists every attribute key as exported or local: a key whose
+value can quote a program, a file, an error or a person is local. `go test ./internal/daemonlog` checks all
+of this. The logger masks credentials it can tell and cuts long texts, but it cannot tell a prompt: never log
+one, nor an error that holds one.
+
 ## Pasted images
 
 `POST <base>/agent-worktrees/{agentId}/images` stores a PNG or JPEG that a person pastes into an
