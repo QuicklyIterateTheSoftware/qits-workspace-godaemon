@@ -72,6 +72,8 @@ func NewCodingAgent(agentType AgentType) (CodingAgent, error) {
 		return NewClaudeCodeAgent(), nil
 	case AgentTypeKimi:
 		return NewKimiCodeAgent(), nil
+	case AgentTypeAgy:
+		return NewAgyCodeAgent(), nil
 	default:
 		return nil, fmt.Errorf("unknown agent type: %s", agentType)
 	}

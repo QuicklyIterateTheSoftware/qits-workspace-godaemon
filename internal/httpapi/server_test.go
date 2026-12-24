@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -264,5 +265,24 @@ func TestReadJSON(t *testing.T) {
 	req3, _ := http.NewRequest(http.MethodPost, "/", strings.NewReader(`{not json`))
 	if err := ReadJSON(req3, &dst, 64); err == nil {
 		t.Fatal("expected JSON error")
+	}
+}
+
+func TestTheRegistrationIsUnknownUnlessThereIsOne(t *testing.T) {
+	for _, launches := range []http.HandlerFunc{nil, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }} {
+		srv, err := NewHooksServer(HooksConfig{Launches: launches}, func(string, []byte) { t.Error("a hook") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		for method, want := range map[string]int{http.MethodPost: http.StatusAccepted, http.MethodGet: http.StatusNotFound} {
+			if launches == nil {
+				want = http.StatusNotFound
+			}
+			w := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(w, httptest.NewRequest(method, LaunchesPath, strings.NewReader("{}")))
+			if w.Code != want {
+				t.Errorf("%s: %d, not %d", method, w.Code, want)
+			}
+		}
 	}
 }

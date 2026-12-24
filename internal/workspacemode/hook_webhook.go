@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -40,6 +41,7 @@ type HookWebhook struct {
 	stoppedByDaemon      func(commandID string) bool
 	now                  func() time.Time
 	logger               *slog.Logger
+	launches             http.HandlerFunc
 
 	mu                  sync.Mutex
 	lastByCommand       map[string]AgentActivity
@@ -63,6 +65,8 @@ type HookWebhookOptions struct {
 	StoppedByDaemon      func(commandID string) bool
 	Now                  func() time.Time
 	Logger               *slog.Logger
+	// Launches serves the registration of programs for telemetry; none when nil.
+	Launches http.HandlerFunc
 }
 
 // HarnessHook is one hook as the harness sent it. AgentID is the subagent that it is about, "" for the
@@ -129,6 +133,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		stoppedByDaemon:      stopped,
 		now:                  now,
 		logger:               logger,
+		launches:             opts.Launches,
 		lastByCommand:        make(map[string]AgentActivity),
 		graceTimers:          make(map[string]*graceEntry),
 		backgroundByCommand:  make(map[string]struct{}),
@@ -137,7 +142,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 
 // Start binds and starts the loopback hook HTTP server.
 func (h *HookWebhook) Start() error {
-	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port}, func(commandID string, body []byte) {
+	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port, Launches: h.launches}, func(commandID string, body []byte) {
 		h.HandleRaw(commandID, body)
 	})
 	if err != nil {
@@ -176,7 +181,11 @@ func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
 			body = map[string]json.RawMessage{}
 		}
 	}
-	h.Handle(rawJSONString(body, "hook_event_name"), body, commandID)
+	hookEvent := rawJSONString(body, "hook_event_name")
+	if hookEvent == "" {
+		hookEvent = rawJSONString(body, "hookEventName")
+	}
+	h.Handle(hookEvent, body, commandID)
 }
 
 // Handle maps one hook event payload to an AgentActivity frame and relays it.
@@ -217,7 +226,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 		} else {
 			delete(h.backgroundByCommand, commandID)
 		}
-	} else if hookEvent == "UserPromptSubmit" || state == StateEnded {
+	} else if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" || state == StateEnded {
 		delete(h.backgroundByCommand, commandID)
 	}
 
@@ -246,20 +255,31 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	}
 	_, bg := h.backgroundByCommand[commandID]
 	h.seq++
+	sessionID := optJSONString(body, "session_id")
+	if sessionID == nil {
+		sessionID = optJSONString(body, "conversationId")
+	}
+	transcriptPath := optJSONString(body, "transcript_path")
+	if transcriptPath == nil {
+		transcriptPath = optJSONString(body, "transcriptPath")
+	}
 	activity := AgentActivity{
 		Seq:            h.seq,
 		CommandID:      S(commandID),
-		SessionID:      optJSONString(body, "session_id"),
+		SessionID:      sessionID,
 		State:          S(state),
 		HookEvent:      S(hookEvent),
 		Source:         optJSONString(body, "source"),
-		TranscriptPath: optJSONString(body, "transcript_path"),
+		TranscriptPath: transcriptPath,
 		At:             h.now().UnixMilli(),
 		AwaitingInput:  awaiting,
 		BackgroundWork: boolPtr(bg),
 	}
-	if hookEvent == "UserPromptSubmit" {
+	if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" {
 		activity.Prompt = rawJSONString(body, "prompt")
+		if activity.Prompt == "" {
+			activity.Prompt = rawJSONString(body, "lastUserInput")
+		}
 	}
 	if hookEvent == "Notification" {
 		activity.Notification = rawJSONString(body, "notification_type")
@@ -441,7 +461,7 @@ func mapHookState(hookEvent string) string {
 	switch hookEvent {
 	case "SessionStart":
 		return StateIdle
-	case "UserPromptSubmit":
+	case "UserPromptSubmit", "PreInvocation":
 		return StateBusy
 	case "Stop", "StopFailure":
 		return StateIdle

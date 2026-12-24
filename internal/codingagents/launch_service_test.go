@@ -342,6 +342,14 @@ func TestHarnessCapabilityService(t *testing.T) {
 				return ProcessResult{ExitCode: 0, Stdout: `{"models":{"m1":{},"m2":{}}}`}
 			case cmd[0] == "kimi" && cmd[1] == "--version":
 				return ProcessResult{ExitCode: 0, Stdout: "0.9.0\n"}
+			case cmd[0] == "agy" && cmd[1] == "--version":
+				return ProcessResult{ExitCode: 0, Stdout: "1.6.4\n"}
+			case cmd[0] == "agy" && cmd[1] == "--help":
+				return ProcessResult{ExitCode: 0, Stdout: "  --effort  Reasoning effort (none|low|medium|high|xhigh|max)\n"}
+			case cmd[0] == "agy" && cmd[1] == "models":
+				return ProcessResult{ExitCode: 0, Stdout: "gemini-4-neon-high   Gemini Neon (High)\nclaude-opus-5-5-high Claude Opus 5.5 (High)\n"}
+			case cmd[0] == "bash" && len(cmd) >= 3 && strings.Contains(cmd[2], "antigravity-oauth-token"):
+				return ProcessResult{ExitCode: 0}
 			default:
 				return ProcessResult{ExitCode: 1}
 			}
@@ -352,8 +360,8 @@ func TestHarnessCapabilityService(t *testing.T) {
 	svc := NewHarnessCapabilityService(runner, auth, mount, ws)
 
 	first := svc.CachedReportAll()
-	if len(first) != 2 {
-		t.Fatalf("expected 2 reports, got %d", len(first))
+	if len(first) != 3 {
+		t.Fatalf("expected 3 reports, got %d", len(first))
 	}
 	if !first[0].Authenticated || first[0].HarnessVersion != "1.2.3" {
 		t.Fatalf("unexpected claude report: %+v", first[0])
@@ -361,9 +369,14 @@ func TestHarnessCapabilityService(t *testing.T) {
 	if first[1].Authenticated || !first[1].ModelsEnumerated || !slices.Equal(first[1].Models, []string{"m1", "m2"}) {
 		t.Fatalf("unexpected kimi report: %+v", first[1])
 	}
+	if !first[2].Authenticated || first[2].Harness != AgentTypeAgy || first[2].HarnessVersion != "1.6.4" ||
+		!first[2].EffortSupported || !slices.Equal(first[2].EffortLevels, AgyEffortLevels) ||
+		!first[2].ModelsEnumerated || !slices.Equal(first[2].Models, []string{"gemini-4-neon-high", "claude-opus-5-5-high"}) {
+		t.Fatalf("unexpected agy report: %+v", first[2])
+	}
 	before := calls.Load()
 	cached := svc.CachedReportAll()
-	if calls.Load() != before || len(cached) != 2 {
+	if calls.Load() != before || len(cached) != 3 {
 		t.Fatalf("expected CachedReportAll to use cache")
 	}
 	_ = svc.Refresh()

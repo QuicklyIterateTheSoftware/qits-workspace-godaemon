@@ -33,6 +33,8 @@ func agentLabel(harness AgentType) string {
 		return "Claude Code"
 	case AgentTypeKimi:
 		return "Kimi Code"
+	case AgentTypeAgy:
+		return "Antigravity"
 	default:
 		return "the coding agent"
 	}

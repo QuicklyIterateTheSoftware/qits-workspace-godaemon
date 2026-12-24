@@ -78,6 +78,40 @@ The spans (`internal/telemetry/spans.go`) are for coarse operations, and none ru
 
 A test sends to `internal/telemetry/receiver`, never to the live service.
 
+### The telemetry of programs
+
+With the same switch the daemon also takes the telemetry of programs that run in the workspace, and sends
+it with its own token (`internal/programs`, qits-5126). A program must be registered for it:
+`POST /telemetry/launches` on the hook port answers an address on `127.0.0.1` with a port and a path that
+are random. Nothing listens there before the first registration, and never on 4317 or 4318. No program sees
+the token, and nothing of a program's request but its records goes on.
+
+- It takes OTLP over HTTP, protobuf or JSON, plain or gzip. No gRPC. Metrics are read and dropped.
+- The records have a source of their own, `_workspace/<project>/<repository>/ws-<id>/programs`, by the
+  attribute `qits.workspace.program=true`. With it go `qits.program.launch`, `qits.program.command`,
+  `qits.agent.id` and `qits.work.id`; what the program says under `qits.` in its resource is removed.
+- `clean.go` builds each record anew from the fields it knows, and `redact.Strict` masks every text. An
+  attribute whose name says it holds a secret becomes `***`. Command lines, `host.*` and binary values are
+  left out. Texts, attributes, events and links are bounded; a text is cut after it is masked.
+- What masking cannot catch: a secret in a sentence or of an unknown form, one split over two records,
+  customer data. So nobody's telemetry is on unless asked for.
+- All programs together get 600 records, 8 MiB read and 1 MiB kept a minute. A request may have 1 MiB and
+  2000 records, else it gets a 413. It is counted before it is decoded: a megabyte of empty spans would
+  take 150 as objects.
+- Beyond a limit the answer is still 200, since any other makes a program wait or complain. Once a minute a
+  WARN record `records of a program were dropped` says `reason`, `records`, `bytes` and `requests`.
+  `records` is 0 where they were not counted.
+- Records are collected for 5 seconds. The queue holds 2 MiB; what comes when it is full is dropped. A 401
+  or 403 pauses it for 10 minutes. All of it is apart from the daemon's own export.
+- The daemon's log never has the random path or anything a program said.
+
+`qits-with-telemetry go run .` is how a program gets there (`internal/withtelemetry`). The command is the
+daemon's binary under a second name. It registers, sets the variables of OpenTelemetry, Quarkus and our own
+libraries for this one program, says on stderr how to find the records, and becomes the program, so exit
+code, signals and terminal are the program's own. An `OTEL_` or `QUARKUS_OTEL_` variable that is set already
+stays. Where the daemon sends nothing it says so and runs the program all the same. Nothing else sets these
+variables: not for an agent, not for a command of the daemon.
+
 ## Pasted images
 
 `POST <base>/agent-worktrees/{agentId}/images` stores a PNG or JPEG that a person pastes into an

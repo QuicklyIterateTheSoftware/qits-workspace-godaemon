@@ -6,7 +6,7 @@
 #       --secret id=qits-client-id,src=<file> --secret id=qits-client-secret,src=<file> .
 
 ARG QITS_DOMAIN=wohlben.eu
-ARG WORKSPACE_BASE=registry.qits.${QITS_DOMAIN}/qits/workspace-base:2026.1224.142204
+ARG WORKSPACE_BASE=registry.qits.${QITS_DOMAIN}/qits/workspace-base:2026.1224.144541
 
 # --- build: static Go binary (no CGO required for the daemon itself) --------------------------
 FROM registry.qits.${QITS_DOMAIN}/hub/library/golang:1.27 AS build
@@ -44,7 +44,8 @@ RUN BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 FROM ${WORKSPACE_BASE}
 
 COPY --from=build /out/qits-workspace-daemon /usr/local/bin/qits-workspace-daemon
-RUN chmod +x /usr/local/bin/qits-workspace-daemon
+RUN chmod +x /usr/local/bin/qits-workspace-daemon \
+ && ln -sf /usr/local/bin/qits-workspace-daemon /usr/local/bin/qits-with-telemetry
 
 # Platform trust anchors (qits-2524): start through qits-trust-init, which writes anchors into
 # /etc/ssl/qits before exec'ing the daemon. Fail the build if the base predates it.

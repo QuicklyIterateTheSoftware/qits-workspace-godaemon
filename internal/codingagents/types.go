@@ -25,11 +25,12 @@ type AgentType string
 const (
 	AgentTypeClaude AgentType = "CLAUDE"
 	AgentTypeKimi   AgentType = "KIMI"
+	AgentTypeAgy    AgentType = "AGY"
 )
 
 // AllAgentTypes returns the supported harnesses in declaration order.
 func AllAgentTypes() []AgentType {
-	return []AgentType{AgentTypeClaude, AgentTypeKimi}
+	return []AgentType{AgentTypeClaude, AgentTypeKimi, AgentTypeAgy}
 }
 
 // ParseAgentType parses a harness name case-insensitively and trimmed.
@@ -39,12 +40,56 @@ func ParseAgentType(raw string) (AgentType, bool) {
 		return AgentTypeClaude, true
 	case AgentTypeKimi:
 		return AgentTypeKimi, true
+	case AgentTypeAgy:
+		return AgentTypeAgy, true
 	default:
 		return "", false
 	}
 }
 
 func (t AgentType) String() string { return string(t) }
+
+// UsesHomeMount reports whether the harness reads its credentials and config
+// from $HOME set to the shared credential volume (claudeMount).
+func (t AgentType) UsesHomeMount() bool {
+	return t == AgentTypeClaude || t == AgentTypeAgy
+}
+
+// SupportsEffort reports whether the harness accepts a reasoning effort level.
+func (t AgentType) SupportsEffort() bool {
+	return t == AgentTypeClaude || t == AgentTypeAgy
+}
+
+// UsesUUIDSessions reports whether the harness identifies sessions by UUID.
+func (t AgentType) UsesUUIDSessions() bool {
+	return t == AgentTypeClaude || t == AgentTypeAgy
+}
+
+// SupportsFork reports whether the harness supports branching an existing session.
+func (t AgentType) SupportsFork() bool {
+	return t == AgentTypeClaude
+}
+
+// PinsSessionID reports whether a fresh session can be given a pre-generated
+// session id on the command line before launch.
+func (t AgentType) PinsSessionID() bool {
+	return t == AgentTypeClaude
+}
+
+// SupportsLocalMcp reports whether the harness can attach in-container stdio MCP servers.
+func (t AgentType) SupportsLocalMcp() bool {
+	return t == AgentTypeClaude || t == AgentTypeAgy
+}
+
+// SupportsRemoteControl reports whether the harness supports claude.ai Remote Control.
+func (t AgentType) SupportsRemoteControl() bool {
+	return t == AgentTypeClaude
+}
+
+// SupportsRenameSlash reports whether an interactive terminal understands /rename.
+func (t AgentType) SupportsRenameSlash() bool {
+	return t == AgentTypeClaude
+}
 
 // AgentLaunchMode indicates how an agent launch is driven and rendered.
 type AgentLaunchMode string
@@ -1169,6 +1214,18 @@ var (
 	ClaudeEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 	// KimiModels is intentionally empty (models come from container config.toml).
 	KimiModels = []string{}
+	// AgyModels is the shipped fallback model set for Antigravity CLI.
+	AgyModels = []string{
+		"gemini-4-neon",
+		"gemini-4-carbon",
+		"gemini-helium",
+		"gemini-4-hydrogen",
+		"gemini-pro-orchestrator",
+		"claude-opus-5-5",
+		"claude-sonnet-5-5",
+	}
+	// AgyEffortLevels is the shipped fallback for Antigravity CLI --effort levels.
+	AgyEffortLevels = []string{"none", "low", "medium", "high", "xhigh", "max"}
 )
 
 // Available is the answer about the harnesses a container has.
@@ -1188,19 +1245,22 @@ func Available(byDefault AgentType, imageVersion, reportedBy string, reports []H
 
 // ShippedHarnessCapabilities returns the usable fallback report for a failed probe.
 func ShippedHarnessCapabilities(harness AgentType, why string) HarnessCapabilities {
-	claude := harness == AgentTypeClaude
 	models := slices.Clone(KimiModels)
 	levels := []string{}
-	if claude {
+	switch harness {
+	case AgentTypeClaude:
 		models = slices.Clone(ClaudeModels)
 		levels = slices.Clone(ClaudeEffortLevels)
+	case AgentTypeAgy:
+		models = slices.Clone(AgyModels)
+		levels = slices.Clone(AgyEffortLevels)
 	}
 	return HarnessCapabilities{
 		Harness:          harness,
 		HarnessVersion:   "",
 		Models:           models,
 		ModelsEnumerated: false,
-		EffortSupported:  claude,
+		EffortSupported:  harness.SupportsEffort(),
 		EffortLevels:     levels,
 		Authenticated:    false,
 		AuthDetail:       "Nobody has checked whether this harness is signed in.",
@@ -1259,11 +1319,15 @@ func escapeCwd(cwd string) string {
 	return sb.String()
 }
 
-// configDirFor returns <claudeMount>/.claude or <claudeMount>/.kimi-code.
+// configDirFor returns the harness's config directory under claudeMount:
+// .claude (CLAUDE), .kimi-code (KIMI), or .gemini/antigravity-cli (AGY).
 func configDirFor(claudeMount string, agentType AgentType) string {
-	dot := ".claude"
-	if agentType == AgentTypeKimi {
-		dot = ".kimi-code"
+	switch agentType {
+	case AgentTypeKimi:
+		return filepath.Clean(filepath.Join(claudeMount, ".kimi-code"))
+	case AgentTypeAgy:
+		return filepath.Clean(filepath.Join(claudeMount, ".gemini", "antigravity-cli"))
+	default:
+		return filepath.Clean(filepath.Join(claudeMount, ".claude"))
 	}
-	return filepath.Clean(filepath.Join(claudeMount, dot))
 }

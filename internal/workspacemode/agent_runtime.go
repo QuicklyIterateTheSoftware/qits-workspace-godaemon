@@ -527,7 +527,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 }
 
 func (r *AgentRuntime) restoreWanted(agent *runtimeAgent) bool {
-	if agent.sessionID == "" || agent.harness == codingagents.AgentTypeKimi {
+	if agent.sessionID == "" || (agent.harness != "" && agent.harness != codingagents.AgentTypeClaude) {
 		return false
 	}
 	if _, ok := r.sessionFiles.MainFile(agent.directory, agent.sessionID); !ok {
@@ -1058,6 +1058,9 @@ func (r *AgentRuntime) OnActivity(commandID, state string) {
 func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directory, session string) bool {
 	if isJavaBlank(r.claudeMount) || !sessionFileSafePattern.MatchString(session) {
 		return false
+	}
+	if harness == codingagents.AgentTypeAgy {
+		return codingagents.TranscriptExists(r.claudeMount, codingagents.AgentTypeAgy, session)
 	}
 	if harness == codingagents.AgentTypeKimi {
 		sessionsDir := filepath.Join(r.claudeMount, ".kimi-code", "sessions")

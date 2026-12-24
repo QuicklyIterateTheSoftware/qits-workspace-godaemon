@@ -2,6 +2,7 @@ package workspacemode
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -258,5 +259,36 @@ func TestHookWebhookDaemonStopEndVerdictAndReplay(t *testing.T) {
 	hw.ReportCurrent()
 	if len(sent) != 0 {
 		t.Fatalf("expected killed command evicted from replay, got %d", len(sent))
+	}
+}
+
+func TestHookWebhookAntigravityCamelCasePayloads(t *testing.T) {
+	var sent []AgentActivity
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send: func(m Message) {
+			if a, ok := m.(AgentActivity); ok {
+				sent = append(sent, a)
+			}
+		},
+		Now: func() time.Time { return time.UnixMilli(9000) },
+	})
+	defer hw.Close()
+
+	hw.HandleRaw("cmd-agy", []byte(`{"hookEventName":"SessionStart","conversationId":"11111111-2222-3333-4444-555555555555","transcriptPath":"/claude-home/.gemini/antigravity-cli/brain/11111111-2222-3333-4444-555555555555/.system_generated/logs/transcript.jsonl"}`))
+	hw.HandleRaw("cmd-agy", []byte(`{"hookEventName":"PreInvocation","conversationId":"11111111-2222-3333-4444-555555555555","lastUserInput":"Fix the tests"}`))
+	hw.HandleRaw("cmd-agy", []byte(`{"hookEventName":"Stop","conversationId":"11111111-2222-3333-4444-555555555555"}`))
+
+	if len(sent) != 3 {
+		t.Fatalf("expected 3 frames, got %d: %+v", len(sent), sent)
+	}
+	if V(sent[0].State) != StateIdle || V(sent[0].SessionID) != "11111111-2222-3333-4444-555555555555" ||
+		!strings.HasSuffix(V(sent[0].TranscriptPath), "transcript.jsonl") {
+		t.Fatalf("unexpected SessionStart frame: %+v", sent[0])
+	}
+	if V(sent[1].State) != StateBusy || sent[1].Prompt != "Fix the tests" {
+		t.Fatalf("unexpected PreInvocation frame: %+v", sent[1])
+	}
+	if V(sent[2].State) != StateIdle {
+		t.Fatalf("unexpected Stop frame: %+v", sent[2])
 	}
 }

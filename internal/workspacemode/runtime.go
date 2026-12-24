@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
@@ -30,7 +31,9 @@ const (
 type RuntimeOptions struct {
 	Logger *slog.Logger
 	// Spans makes the spans of the coarse operations; none when nil.
-	Spans        *telemetry.Spans
+	Spans *telemetry.Spans
+	// Programs takes the telemetry of programs in the workspace; nobody does when nil.
+	Programs     *programs.Relay
 	WorkspaceDir string
 	BaseDir      string
 	AgentsDir    string
@@ -239,7 +242,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 		go r.transcriptPollLoop(ctx, interval)
 	}
 
+	var launches http.HandlerFunc
+	if r.opts.Programs != nil {
+		r.opts.Programs.SetWorkspace(workspaceName(r.cfg.URL))
+		launches = r.opts.Programs.Register
+	}
 	r.hooks = NewHookWebhook(HookWebhookOptions{
+		Launches:             launches,
 		Port:                 r.cfg.HooksPort,
 		Send:                 r.sendTagged,
 		OnHook:               r.observeHook,
@@ -347,6 +356,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	if r.hooks != nil {
 		r.hooks.Close()
 	}
+	if r.opts.Programs != nil {
+		r.opts.Programs.Close()
+	}
 	if agents != nil {
 		agents.Close()
 	}
@@ -373,6 +385,16 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	r.bgWG.Wait()
 	return nil
+}
+
+// workspaceName is ws-<id>, by which qits-observability finds this workspace's records, or empty. The id
+// comes from the address of the control socket: the variable for it may hold another name.
+func workspaceName(url string) string {
+	id := url[strings.LastIndex(url, "/")+1:]
+	if id == "" || strings.Trim(id, "0123456789") != "" {
+		return ""
+	}
+	return "ws-" + id
 }
 
 func (r *Runtime) startProvisioning() {

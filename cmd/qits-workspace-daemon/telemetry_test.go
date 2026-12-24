@@ -129,10 +129,10 @@ func TestTheSwitchOfTheSpans(t *testing.T) {
 		t.Fatalf("%d requests while it is off", n)
 	}
 	t.Setenv(telemetry.Switch, "true")
-	_, spans, stop := newLogger("", os.Getenv)
-	stop()
-	if spans != nil {
-		t.Error("an idle daemon makes spans")
+	_, out := newLogger("", os.Getenv)
+	out.stop()
+	if out.spans != nil || out.programs != nil {
+		t.Error("an idle daemon exports")
 	}
 	if n := r.Requests(); n != 0 {
 		t.Fatalf("%d requests without the workspace mode", n)

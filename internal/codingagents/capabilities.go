@@ -101,12 +101,11 @@ func (s *HarnessCapabilityService) probeEnvironment(harness AgentType) map[strin
 	if s.claudeMount == "" {
 		return nil
 	}
-	switch harness {
-	case AgentTypeClaude:
+	if harness.UsesHomeMount() {
 		return map[string]string{"HOME": s.claudeMount}
-	case AgentTypeKimi:
-		return map[string]string{"KIMI_CODE_HOME": s.claudeMount + "/.kimi-code"}
-	default:
-		return nil
 	}
+	if harness == AgentTypeKimi {
+		return map[string]string{"KIMI_CODE_HOME": s.claudeMount + "/.kimi-code"}
+	}
+	return nil
 }

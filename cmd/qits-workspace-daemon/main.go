@@ -4,15 +4,19 @@ import (
 	"context"
 	"log"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
@@ -52,42 +56,47 @@ func runRuntime(ctx context.Context, rt daemonRuntime, mode string, logger *slog
 	return 0
 }
 
-// newLogger answers the process's log, what makes its spans, and what ends the export of both. An idle daemon
-// exports nothing.
-func newLogger(mode string, getenv func(string) string) (*slog.Logger, *telemetry.Spans, func()) {
+// export is what a workspace's daemon has beside its log when it sends telemetry: what makes its spans,
+// what takes the telemetry of programs, and what ends its own export. All but stop are nil otherwise.
+type export struct {
+	spans    *telemetry.Spans
+	programs *programs.Relay
+	stop     func()
+}
+
+// newLogger answers the process's log and its export. An idle daemon exports nothing.
+func newLogger(mode string, getenv func(string) string) (*slog.Logger, export) {
 	environ := os.Environ()
 	on := mode == modeWorkspace && getenv(telemetry.Switch) == "true"
 	// No program that the daemon starts inherits the switch, so a daemon among them does not export.
 	_ = os.Unsetenv(telemetry.Switch)
 	stdout := daemonlog.New(os.Stdout, environ)
 	if !on {
-		return stdout, nil, func() {}
+		return stdout, export{stop: func() {}}
 	}
 	cfg := workspacemode.LoadConfig(getenv)
-	export, spans, stop := telemetry.Start(telemetry.Config{
-		Domain: cfg.Domain,
-		Token:  func() string { return workspacemode.LoadConfig(getenv).Token },
-		Attributes: map[string]string{
-			"service.version":      buildinfo.Version,
-			"qits.workspace.id":    cfg.WorkspaceID,
-			"qits.repository.name": cfg.RepoName,
-			"qits.project.id":      cfg.ProjectID,
-		},
-		Stdout: stdout,
-	})
-	if export == nil {
-		return stdout, nil, stop
+	token := func() string { return workspacemode.LoadConfig(getenv).Token }
+	workspace := map[string]string{
+		"qits.workspace.id":    cfg.WorkspaceID,
+		"qits.repository.name": cfg.RepoName,
+		"qits.project.id":      cfg.ProjectID,
 	}
-	return daemonlog.New(os.Stdout, environ, export), spans, stop
+	own := maps.Clone(workspace)
+	own["service.version"] = buildinfo.Version
+	handler, spans, stop := telemetry.Start(telemetry.Config{Domain: cfg.Domain, Token: token, Attributes: own, Stdout: stdout})
+	if handler == nil {
+		return stdout, export{stop: stop}
+	}
+	relay := programs.New(programs.Config{Domain: cfg.Domain, Token: token, Attributes: workspace, Environ: environ, Stdout: stdout})
+	return daemonlog.New(os.Stdout, environ, handler), export{spans, relay, stop}
 }
 
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
 	mode := selectMode(getenv)
-	var spans *telemetry.Spans
+	var out export
 	if logger == nil {
-		var stopExport func()
-		logger, spans, stopExport = newLogger(mode, getenv)
-		defer stopExport()
+		logger, out = newLogger(mode, getenv)
+		defer out.stop()
 		slog.SetDefault(logger)
 		log.SetFlags(0)
 		log.SetOutput(daemonlog.LibraryWriter(logger))
@@ -107,7 +116,7 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 		"mode", mode, "version", buildinfo.Version, "buildTime", buildinfo.BuildTime)
 
 	cfg := workspacemode.LoadConfigFromEnv()
-	rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger, Spans: spans})
+	rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger, Spans: out.spans, Programs: out.programs})
 	if err != nil {
 		logger.Error("failed to initialize workspace mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
 		return 1
@@ -116,5 +125,10 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 }
 
 func main() {
+	if filepath.Base(os.Args[0]) == withtelemetry.Name {
+		directory, _ := os.Getwd()
+		os.Exit(withtelemetry.Command{Args: os.Args[1:], Environ: os.Environ(), Directory: directory,
+			Stdout: os.Stdout, Stderr: os.Stderr, Exec: syscall.Exec}.Run())
+	}
 	os.Exit(run(context.Background(), os.Getenv, nil))
 }
