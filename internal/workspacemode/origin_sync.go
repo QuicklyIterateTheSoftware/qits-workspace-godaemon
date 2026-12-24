@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 // AgentCredentialEnv is the sole env var read from an agent's environment for git pushes.
@@ -319,7 +321,9 @@ func (s *OriginSync) guarded(what string, work func()) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			s.warn("cycle:"+what, fmt.Sprint(r), fmt.Sprintf("Origin %s cycle panicked: %v", what, r))
+			if s.warnDue("cycle:"+what, fmt.Sprint(r)) {
+				s.logger.Warn("origin sync cycle panicked", "reason", daemonlog.Panicked, "cycle", what, "panic", daemonlog.Panic(r))
+			}
 		}
 	}()
 	work()
@@ -339,8 +343,10 @@ func (s *OriginSync) FetchAll() int {
 	for _, target := range targets {
 		if tampered := GitConfigViolationsMulti(target.dir, target.origins); len(tampered) > 0 {
 			failures++
-			s.warn("fetch:"+target.where, fmt.Sprint(tampered),
-				fmt.Sprintf("Not fetching %s: its config carries %v", target.where, tampered))
+			if s.warnDue("fetch:"+target.where, fmt.Sprint(tampered)) {
+				s.logger.Warn("not fetching: git config tampered", "reason", daemonlog.GitConfigTampered,
+					"repository", target.name, "target", target.where, "configKeys", gitConfigKeyNames(tampered))
+			}
 			continue
 		}
 		s.cleared("fetch:" + target.where)
@@ -359,8 +365,10 @@ func (s *OriginSync) FetchAll() int {
 				continue
 			}
 			msg := RedactURLUserInfo(fetched.Message())
-			s.warn("fetch-failed:"+target.where, msg,
-				fmt.Sprintf("Fetching %s failed: %s", target.where, msg))
+			if s.warnDue("fetch-failed:"+target.where, msg) {
+				s.logger.Warn("fetch failed", "reason", gitReason(fetched),
+					"repository", target.name, "target", target.where, "err", msg)
+			}
 		}
 	}
 	return failures
@@ -470,8 +478,10 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		return nil
 	}
 	if tampered := GitConfigViolationsMulti(target.dir, target.origins); len(tampered) > 0 {
-		s.warn("push:"+target.where, fmt.Sprint(tampered),
-			fmt.Sprintf("Not pushing in %s: its config carries %v", target.where, tampered))
+		if s.warnDue("push:"+target.where, fmt.Sprint(tampered)) {
+			s.logger.Warn("not pushing: git config tampered", "reason", daemonlog.GitConfigTampered,
+				"repository", target.name, "target", target.where, "configKeys", gitConfigKeyNames(tampered))
+		}
 		return nil
 	}
 	s.cleared("push:" + target.where)
@@ -498,16 +508,18 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		wait := failureBackoff(failures)
 		s.failing[key] = failingHead{head: head, failures: failures, retryAt: s.now().Add(wait)}
 		s.stateMu.Unlock()
-		kind := "transient"
+		reason := daemonlog.PushTransient
 		switch res.Outcome {
 		case PushOutcomeRefused:
-			kind = "refused"
+			reason = daemonlog.PushRefused
 		case PushOutcomeFailed:
-			kind = "no answer about the push"
+			reason = daemonlog.PushNoAnswer
 		}
-		s.warn(subject, res.Outcome.String()+" "+res.Message,
-			fmt.Sprintf("Pushing %s in %s for agent %s failed (%s, %d in a row; next try in %d s): %s",
-				branch, target.where, agentID, kind, failures, int(wait.Seconds()), res.Message))
+		if s.warnDue(subject, res.Outcome.String()+" "+res.Message) {
+			s.logger.Warn("push failed", "reason", reason, "branch", branch,
+				"repository", target.name, "target", target.where, "agentId", agentID,
+				"failures", failures, "retrySeconds", int(wait.Seconds()), "err", res.Message)
+		}
 	}
 	switch res.Outcome {
 	case PushOutcomeRefused:
@@ -683,13 +695,17 @@ func (s *OriginSync) walkAgentLocal(
 			expected, ok = ResolveSubmoduleURL(urlOut.Line(), parentURL)
 		}
 		if !ok {
-			s.warn("local:"+where, "unresolvable",
-				"Not syncing "+where+": its .gitmodules url is unresolvable")
+			if s.warnDue("local:"+where, "unresolvable") {
+				s.logger.Warn("not syncing: the .gitmodules url is unresolvable",
+					"reason", daemonlog.SubmoduleInvalid, "agentId", agentID, "target", where)
+			}
 			continue
 		}
 		if !ownCheckout(dir, filepath.Join(wrapper, relPath), modules) {
-			s.warn("local:"+where, "not its own",
-				"Not syncing "+where+": its checkout is not where this agent's git put it")
+			if s.warnDue("local:"+where, "not its own") {
+				s.logger.Warn("not syncing: the checkout is not where this agent's git put it",
+					"reason", daemonlog.SubmoduleInvalid, "agentId", agentID, "target", where)
+			}
 			continue
 		}
 		s.cleared("local:" + where)
@@ -799,11 +815,9 @@ func ListWorktrees(repository string) []WorktreeInfo {
 	return list
 }
 
-var urlUserInfoPattern = regexp.MustCompile(`://[^/@\s]+@`)
-
 // RedactURLUserInfo masks userinfo credentials embedded in URLs before logging.
 func RedactURLUserInfo(msg string) string {
-	return urlUserInfoPattern.ReplaceAllString(msg, "://***@")
+	return redact.URLUserInfo(msg)
 }
 
 func failureBackoff(failures int) time.Duration {
@@ -835,7 +849,7 @@ func (s *OriginSync) fastForwardIfCleanDefaultBranch(target syncTarget) {
 	}
 	if merged := Git(target.dir, "merge", "--ff-only", "--quiet", "origin/"+defaultBranch); !merged.OK() {
 		s.logger.Debug("could not fast-forward default branch",
-			"target", target.where, "branch", defaultBranch, "err", merged.Message())
+			"repository", target.name, "target", target.where, "branch", defaultBranch, "err", merged.Message())
 		return
 	}
 	s.initNewSubmodules(target)
@@ -862,8 +876,10 @@ func (s *OriginSync) initNewSubmodules(target syncTarget) {
 	})
 	subject := "submodules:" + target.where
 	if failed > 0 {
-		s.warn(subject, strings.Join(problems, "; "),
-			fmt.Sprintf("Could not initialise new submodules in %s: %s", target.where, strings.Join(problems, "; ")))
+		if said := strings.Join(problems, "; "); s.warnDue(subject, said) {
+			s.logger.Warn("could not initialise new submodules", "reason", daemonlog.GitFailed,
+				"repository", target.name, "target", target.where, "failed", failed, "err", said)
+		}
 	} else {
 		s.cleared(subject)
 	}
@@ -881,10 +897,12 @@ func (s *OriginSync) expectedWorktree(agentID string, repo Repo) string {
 	return filepath.Clean(filepath.Join(wrapper, repo.Path))
 }
 
-func (s *OriginSync) warn(subject, fingerprint, message string) {
+// warnDue reports, and counts, whether a warning about subject is to be logged now: a new one, or a
+// repeated one after OriginWarnInterval.
+func (s *OriginSync) warnDue(subject, fingerprint string) bool {
 	now := s.now()
-	var logNow bool
 	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	last, has := s.warnings[subject]
 	if !has || last.fingerprint != fingerprint || now.Sub(last.at) >= OriginWarnInterval {
 		count := 1
@@ -893,12 +911,9 @@ func (s *OriginSync) warn(subject, fingerprint, message string) {
 		}
 		s.warnings[subject] = syncWarning{fingerprint: fingerprint, at: now, count: count}
 		s.warned[subject] = struct{}{}
-		logNow = true
+		return true
 	}
-	s.stateMu.Unlock()
-	if logNow {
-		s.logger.Warn(message)
-	}
+	return false
 }
 
 func (s *OriginSync) cleared(subject string) {

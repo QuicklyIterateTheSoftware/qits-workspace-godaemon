@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/dial"
 )
 
@@ -181,7 +182,7 @@ func (m *Manager) ActiveCount() int {
 // binary frames bidirectionally until either side closes or CloseAll is called.
 func (m *Manager) Open(ctx context.Context, nonce, path, localAddr string) error {
 	if err := ValidatePath(path); err != nil {
-		m.logger.Warn("refusing stream dial-back path", "nonce", nonce, "path", path, "err", err)
+		m.logger.Warn("refusing stream dial-back path", "reason", daemonlog.StreamRefused, "nonce", nonce, "path", path, "err", err)
 		return err
 	}
 	if m.originErr != nil {
@@ -206,7 +207,7 @@ func (m *Manager) Open(ctx context.Context, nonce, path, localAddr string) error
 	if len(m.active) >= m.cfg.MaxTunnels {
 		m.mu.Unlock()
 		cancel()
-		m.logger.Warn("refusing stream: max tunnels reached", "nonce", nonce, "maxTunnels", m.cfg.MaxTunnels)
+		m.logger.Warn("refusing stream: max tunnels reached", "reason", daemonlog.StreamRefused, "nonce", nonce, "maxTunnels", m.cfg.MaxTunnels)
 		return ErrMaxTunnels
 	}
 	m.active[at.id] = at

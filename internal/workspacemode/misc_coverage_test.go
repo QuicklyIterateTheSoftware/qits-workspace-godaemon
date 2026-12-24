@@ -736,9 +736,12 @@ func TestCovMiscAgentKillWatchEdges(t *testing.T) {
 	w.store = commands.NewCommandStore()
 	w.CommandsChanged()
 
-	// Not-archived line helper with nil owner.
-	if line := killWatchNotArchivedLine(nil, &codingagents.RemoteControlOutcome{Session: "s", Archive: "failed"}); !strings.Contains(line, "(none)") {
-		t.Fatalf("unexpected not-archived line: %q", line)
+	// A session left open, of a command without an owner.
+	var logs bytes.Buffer
+	w.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	w.logExit(commands.Command{ID: "cmd-open"}, nil, &codingagents.RemoteControlOutcome{Session: "s", Archive: "failed"})
+	if !strings.Contains(logs.String(), "remoteSession=s remoteArchive=failed") {
+		t.Fatalf("no warning of the open session: %s", &logs)
 	}
 }
 

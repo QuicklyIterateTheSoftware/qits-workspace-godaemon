@@ -14,6 +14,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
@@ -199,12 +200,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 	if r.apiServer != nil {
 		if err := r.apiServer.Start(); err != nil {
-			r.logger.Error("workspace-daemon API failed to bind", "addr", r.apiServer.Addr(), "err", err)
+			r.logger.Error("workspace-daemon API failed to bind", "reason", daemonlog.BindFailed, "addr", r.apiServer.Addr(), "err", err)
 		} else {
 			r.logger.Info("workspace-daemon API listening", "addr", r.apiServer.Addr())
 		}
 	} else {
-		r.logger.Warn("no API token configured; workspace API stays unbound")
+		r.logger.Warn("no API token configured; workspace API stays unbound", "reason", daemonlog.NotConfigured)
 	}
 
 	if r.opts.SkipLoops {
@@ -212,7 +213,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	}
 
 	if isJavaBlank(r.cfg.URL) {
-		r.logger.Warn("no QITS_WORKSPACE_DAEMON_URL configured; workspace-daemon idle")
+		r.logger.Warn("no QITS_WORKSPACE_DAEMON_URL configured; workspace-daemon idle", "reason", daemonlog.NotConfigured)
 		return nil
 	}
 
@@ -245,7 +246,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		Logger:               r.logger,
 	})
 	if err := r.hooks.Start(); err != nil {
-		r.logger.Error("workspace-daemon hook webhook failed to bind", "port", r.cfg.HooksPort, "err", err)
+		r.logger.Error("workspace-daemon hook webhook failed to bind", "reason", daemonlog.BindFailed, "port", r.cfg.HooksPort, "err", err)
 	}
 
 	cs := NewControlSocket(r.cfg, ControlSocketHandlers{

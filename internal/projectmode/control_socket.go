@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/dial"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/tunnel"
@@ -256,13 +257,13 @@ func (c *ControlSocket) HandleFrame(raw []byte) {
 	case OpenStream:
 		port := c.apiPort()
 		if port <= 0 {
-			c.logger.Warn("projects-daemon refused openStream: no API port configured", "nonce", m.Nonce)
+			c.logger.Warn("projects-daemon refused openStream: no API port configured", "reason", daemonlog.NotConfigured, "nonce", m.Nonce)
 			return
 		}
 		ctx := c.activeContext()
 		localAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 		if err := c.tunnelMgr.Open(ctx, m.Nonce, m.Path, localAddr); err != nil {
-			c.logger.Warn("projects-daemon failed to open stream tunnel", "nonce", m.Nonce, "path", m.Path, "err", err)
+			c.logger.Warn("projects-daemon failed to open stream tunnel", "reason", daemonlog.StreamRefused, "nonce", m.Nonce, "path", m.Path, "err", err)
 		}
 	case SessionCredentials:
 		if c.cfg.Credentials != nil {

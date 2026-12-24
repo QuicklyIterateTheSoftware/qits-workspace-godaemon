@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
 
@@ -76,7 +78,7 @@ type ClaudeTokenPreflight struct {
 	cwd             string
 	env             map[string]string
 	now             func() time.Time
-	log             func(level, msg string)
+	logger          *slog.Logger
 }
 
 // NewClaudeTokenPreflight constructs a ClaudeTokenPreflight with injectable seams for testing.
@@ -86,7 +88,7 @@ func NewClaudeTokenPreflight(
 	cwd string,
 	env map[string]string,
 	now func() time.Time,
-	log func(level, msg string),
+	logger *slog.Logger,
 ) *ClaudeTokenPreflight {
 	if readCredentials == nil {
 		readCredentials = func() (string, bool) { return "", false }
@@ -97,8 +99,8 @@ func NewClaudeTokenPreflight(
 	if now == nil {
 		now = time.Now
 	}
-	if log == nil {
-		log = func(string, string) {}
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	envCopy := make(map[string]string, len(env))
 	for k, v := range env {
@@ -110,13 +112,13 @@ func NewClaudeTokenPreflight(
 		cwd:             cwd,
 		env:             envCopy,
 		now:             now,
-		log:             log,
+		logger:          logger,
 	}
 }
 
 // DefaultClaudeTokenPreflight builds the production preflight reading
 // $CLAUDE_CONFIG_DIR/.credentials.json (else <claudeMount>/.claude/.credentials.json).
-func DefaultClaudeTokenPreflight(claudeMount, claudeConfigDir, cwd string, log func(level, msg string)) *ClaudeTokenPreflight {
+func DefaultClaudeTokenPreflight(claudeMount, claudeConfigDir, cwd string, logger *slog.Logger) *ClaudeTokenPreflight {
 	file := ClaudeCredentialsFile(claudeMount, claudeConfigDir)
 	env := map[string]string{}
 	if strings.TrimSpace(claudeMount) != "" {
@@ -134,7 +136,7 @@ func DefaultClaudeTokenPreflight(claudeMount, claudeConfigDir, cwd string, log f
 		cwd,
 		env,
 		time.Now,
-		log,
+		logger,
 	)
 }
 
@@ -199,7 +201,8 @@ func ClaudeTokenNeedsRefresh(content string, hasContent bool, nowMs int64) bool 
 func (p *ClaudeTokenPreflight) EnsureFresh(ctx context.Context) (outcome TokenOutcome) {
 	defer func() {
 		if r := recover(); r != nil {
-			p.log("WARN", "front desk: the claude.ai token preflight failed (panic); launching anyway")
+			p.logger.Warn("the claude.ai token preflight panicked; launching anyway",
+				"reason", daemonlog.Panicked, "panic", daemonlog.Panic(r))
 			outcome = TokenFailed
 		}
 	}()
@@ -223,18 +226,14 @@ func (p *ClaudeTokenPreflight) EnsureFresh(ctx context.Context) (outcome TokenOu
 	after, afterOK := p.readCredentials()
 	if !ClaudeTokenNeedsRefresh(after, afterOK, p.now().UnixMilli()) {
 		expiry, _ := ClaudeTokenExpiresAt(after)
-		p.log("INFO", fmt.Sprintf(
-			"front desk: refreshed the claude.ai token before launch (valid until %s)",
-			time.UnixMilli(expiry).UTC().Format(time.RFC3339),
-		))
+		p.logger.Info("refreshed the claude.ai token before launch",
+			"validUntil", time.UnixMilli(expiry).UTC().Format(time.RFC3339))
 		return TokenRefreshed
 	}
 
-	p.log("WARN", fmt.Sprintf(
-		"front desk: the claude.ai token is still stale after the refresh preflight (%s);"+
-			" launching anyway — Remote Control may need /remote-control once the model has refreshed it",
-		detail,
-	))
+	p.logger.Warn("the claude.ai token is still stale after the refresh preflight;"+
+		" launching anyway — Remote Control may need /remote-control once the model has refreshed it",
+		"reason", daemonlog.CredentialStale, "detail", detail)
 	return TokenFailed
 }
 

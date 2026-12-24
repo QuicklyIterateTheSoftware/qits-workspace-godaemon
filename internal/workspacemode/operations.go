@@ -11,6 +11,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/files"
@@ -84,7 +85,7 @@ func said[A any](answer func(json.RawMessage) A) func(apigen.Error) A {
 
 // failed is the body of a 500.
 func (a *WorkspaceAPI) failed(r *http.Request, err error) any {
-	a.logger.Error("workspace-daemon API failed", "path", r.URL.Path, "err", err)
+	a.logger.Error("workspace-daemon API failed", "reason", daemonlog.Because(err, daemonlog.RequestFailed), "path", r.URL.Path, "err", err)
 	return apigen.Error{Message: "Internal error"}
 }
 

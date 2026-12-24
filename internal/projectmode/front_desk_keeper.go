@@ -2,7 +2,6 @@ package projectmode
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"maps"
 	"os"
@@ -14,6 +13,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // DeskBrief constants matching qits-projects-daemon-protocol DeskBrief.java.
@@ -227,14 +227,12 @@ func (r *FrontDeskSessionRecord) Write(sessionID string) {
 
 func (r *FrontDeskSessionRecord) warnOnce(op string, err error) {
 	if r.warned {
-		r.log().Debug("could not "+op+" session record", "owner", r.owner, "path", r.path, "err", err)
+		r.log().Debug("could not use session record", "op", op, "owner", r.owner, "path", r.path, "err", err)
 		return
 	}
 	r.warned = true
-	r.log().Warn(fmt.Sprintf(
-		"Could not %s the %s's session record %s (%v); a new daemon process resumes only what qits names",
-		op, r.owner, r.path, err,
-	))
+	r.log().Warn("could not use session record; a new daemon process resumes only what qits names",
+		"reason", daemonlog.IOFailed, "op", op, "owner", r.owner, "path", r.path, "err", err)
 }
 
 func (r *FrontDeskSessionRecord) log() *slog.Logger {

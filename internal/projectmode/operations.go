@@ -12,6 +12,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 )
@@ -49,7 +50,7 @@ func statusOf(err error) int {
 
 // failed is the body of a 500.
 func (a *ProjectsAPI) failed(r *http.Request, err error) any {
-	a.logger.Error("projects-daemon API failed", "path", r.URL.Path, "err", err)
+	a.logger.Error("projects-daemon API failed", "reason", daemonlog.Because(err, daemonlog.RequestFailed), "path", r.URL.Path, "err", err)
 	return apigen.Error{Message: "Internal error"}
 }
 
@@ -258,7 +259,7 @@ func (a *ProjectsAPI) LaunchAgent(_ context.Context, call apigen.LaunchAgentCall
 		return apigen.LaunchAgent503(apigen.Error{Message: WaitingForSessionCredentialsMessage}).
 			With("Retry-After", strconv.Itoa(SessionCredentialsRetryAfterSeconds)), nil
 	case errors.As(err, &missing):
-		a.logger.Warn("Refused a launch: no session credential", "key", missing.Key)
+		a.logger.Warn("Refused a launch: no session credential", "reason", daemonlog.NoCredential, "key", missing.Key)
 	case errors.As(err, &notSignedIn):
 		return apigen.LaunchAgent409(apigen.NotSignedIn{Error: apigen.NotSignedInErrorNotSignedIn,
 			AgentType: enum.Of(apigen.ParseAgentType, notSignedIn.Harness), Message: notSignedIn.Error()}), nil

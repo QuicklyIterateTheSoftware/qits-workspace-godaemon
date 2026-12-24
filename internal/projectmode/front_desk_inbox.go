@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
@@ -281,12 +282,12 @@ func (in *FrontDeskInbox) Prompt(text string) PromptOutcome {
 			return PromptOutcome{Kind: PromptNoDesk}
 		}
 		if len(in.queue) >= FrontDeskInboxCapacity {
-			in.logger.Info(in.label+" prompt refused: inbox full", "capacity", FrontDeskInboxCapacity)
+			in.logger.Info("prompt refused: inbox full", "label", in.label, "capacity", FrontDeskInboxCapacity)
 			return PromptOutcome{Kind: PromptFull}
 		}
 		in.queue = append(in.queue, text)
 		pos := len(in.queue)
-		in.logger.Debug(in.label+" prompt queued while launching", "position", pos)
+		in.logger.Debug("prompt queued while launching", "label", in.label, "position", pos)
 		in.scheduleRetryLocked()
 		return PromptOutcome{Kind: PromptQueued, Position: &pos}
 	}
@@ -305,7 +306,7 @@ func (in *FrontDeskInbox) Prompt(text string) PromptOutcome {
 		switch written {
 		case commands.GuardedInputWritten:
 			in.typedLocked(started)
-			in.logger.Debug(in.label+" prompt typed", "commandId", commandID)
+			in.logger.Debug("prompt typed", "label", in.label, "commandId", commandID)
 			id := commandID
 			return PromptOutcome{Kind: PromptDelivered, CommandID: &id, State: statePtr}
 		case commands.GuardedInputNotRunning:
@@ -316,14 +317,14 @@ func (in *FrontDeskInbox) Prompt(text string) PromptOutcome {
 	}
 
 	if len(in.queue) >= FrontDeskInboxCapacity {
-		in.logger.Info(in.label+" prompt refused: inbox full", "capacity", FrontDeskInboxCapacity)
+		in.logger.Info("prompt refused: inbox full", "label", in.label, "capacity", FrontDeskInboxCapacity)
 		id := commandID
 		return PromptOutcome{Kind: PromptFull, CommandID: &id, State: statePtr}
 	}
 	in.queue = append(in.queue, text)
 	pos := len(in.queue)
 	id := commandID
-	in.logger.Debug(in.label+" prompt queued", "position", pos, "state", stateStr)
+	in.logger.Debug("prompt queued", "label", in.label, "position", pos, "state", stateStr)
 	in.scheduleRetryLocked()
 	return PromptOutcome{Kind: PromptQueued, CommandID: &id, State: statePtr, Position: &pos}
 }
@@ -373,10 +374,10 @@ func (in *FrontDeskInbox) FlushOne() {
 	if written == commands.GuardedInputWritten {
 		in.queue = in.queue[1:]
 		in.typedLocked(started)
-		in.logger.Debug(in.label+" queued turn typed", "commandId", commandID, "remaining", len(in.queue))
+		in.logger.Debug("queued turn typed", "label", in.label, "commandId", commandID, "remaining", len(in.queue))
 		return
 	}
-	in.logger.Debug(in.label+" queued turn kept", "result", written.String())
+	in.logger.Debug("queued turn kept", "label", in.label, "result", written.String())
 }
 
 // Turn reports whether a turn carrying marker reached commandID's transcript (or the kept
@@ -446,7 +447,7 @@ func (in *FrontDeskInbox) Submit() FrontDeskSubmit {
 	}
 	written := in.session.Submit(commandID)
 	id := commandID
-	in.logger.Info(in.label+": lone Enter sent", "commandId", commandID, "submitted", written)
+	in.logger.Info("lone Enter sent", "label", in.label, "commandId", commandID, "submitted", written)
 	return FrontDeskSubmit{Submitted: written, CommandID: &id}
 }
 
@@ -508,7 +509,7 @@ func (in *FrontDeskInbox) idleLocked(commandID, state string) bool {
 	if ended == nil || in.clock()-ended.UnixMilli() < FrontDeskStartGrace.Milliseconds() {
 		return false
 	}
-	in.logger.Info(in.label+": transcript shows the turn ended; overriding stale hook state",
+	in.logger.Info("transcript shows the turn ended; overriding stale hook state", "label", in.label,
 		"commandId", commandID, "hookState", state, "turnEndedAt", ended.UTC().Format(transcript.InstantLayout))
 	return true
 }
@@ -552,21 +553,21 @@ func (in *FrontDeskInbox) awaitingStartLocked() bool {
 		return false
 	}
 	if transcript.PromptSince(in.transcriptOf(commandID), in.typedAt) {
-		in.logger.Debug(in.label + ": typed turn reached transcript without a hook")
+		in.logger.Debug("typed turn reached transcript without a hook", "label", in.label)
 		in.typedAt = -1
 		return false
 	}
 	if !in.enterPressed && !in.session.HasDraft(commandID) {
 		in.enterPressed = true
 		written := in.session.Submit(commandID)
-		in.logger.Info(in.label+": turn did not start in grace window; lone Enter pressed",
+		in.logger.Info("turn did not start in grace window; lone Enter pressed", "label", in.label,
 			"commandId", commandID, "graceMs", graceMs, "submitted", written)
 		in.graceFrom = now
 		return true
 	}
 	if !in.heldLogged {
 		in.heldLogged = true
-		in.logger.Warn(in.label+": typed turn is still unsent in input line; holding subsequent turns",
+		in.logger.Warn("typed turn is still unsent in input line; holding subsequent turns", "label", in.label, "reason", daemonlog.InputNotTaken,
 			"commandId", commandID)
 	}
 	return true

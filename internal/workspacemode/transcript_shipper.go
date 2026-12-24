@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
@@ -289,7 +290,7 @@ func (ts *TranscriptShipper) Resync(resync TranscriptResync) {
 	}
 	local := transcriptSizeOf(cursor.path)
 	if resync.Size > local {
-		ts.logger.Warn("host transcript exceeds local file; clamping to EOF",
+		ts.logger.Warn("host transcript exceeds local file; clamping to EOF", "reason", daemonlog.TranscriptBehind,
 			"sessionId", sessionID, "file", file, "hostSize", resync.Size, "localSize", local)
 		cursor.position = local
 		return
@@ -355,7 +356,7 @@ func (ts *TranscriptShipper) shipFileLocked(
 	size := transcriptSizeOf(cursor.path)
 	if cursor.position > size {
 		if !cursor.shrunkLogged {
-			ts.logger.Warn("transcript shrank below shipped offset; waiting for growth",
+			ts.logger.Warn("transcript shrank below shipped offset; waiting for growth", "reason", daemonlog.TranscriptBehind,
 				"sessionId", sess.sessionID, "file", file, "position", cursor.position, "size", size)
 			cursor.shrunkLogged = true
 		}
@@ -467,7 +468,7 @@ func decodeUTF8(b []byte, cursor *transcriptCursor, logger *slog.Logger) string 
 		return string(b)
 	}
 	if !cursor.malformedLog {
-		logger.Warn("transcript is not valid UTF-8; shipping with replacements", "path", cursor.path)
+		logger.Warn("transcript is not valid UTF-8; shipping with replacements", "reason", daemonlog.InvalidText, "path", cursor.path)
 		cursor.malformedLog = true
 	}
 	return strings.ToValidUTF8(string(b), "\uFFFD")
@@ -484,7 +485,7 @@ func (ts *TranscriptShipper) evictLocked(nowMS int64) {
 		elapsed := nowMS - sess.endedAt
 		if elapsed >= TranscriptEndedRetention.Milliseconds() {
 			if !sess.drained() {
-				ts.logger.Warn("forgetting ended transcript session with unshipped bytes", "sessionId", sid)
+				ts.logger.Warn("forgetting ended transcript session with unshipped bytes", "reason", daemonlog.TranscriptUnfinished, "sessionId", sid)
 			}
 			delete(ts.sessions, sid)
 			continue

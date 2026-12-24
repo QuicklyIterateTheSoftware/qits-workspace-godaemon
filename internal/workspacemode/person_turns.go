@@ -7,6 +7,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // DefaultHeldTurnRetry is how often a turn held for a person is tried again.
@@ -135,7 +136,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	if !r.atPromptLocked(agent, cmd.ID) {
 		if len(p.held) > 0 && p.hooked != cmd.ID && p.warned != cmd.ID && time.Since(p.held[0].since) > r.terminalTurns.timeout {
 			p.warned = cmd.ID
-			r.logger.Warn("no hook from the harness yet; its turns stay held until one tells that it is idle",
+			r.logger.Warn("no hook from the harness yet; its turns stay held until one tells that it is idle", "reason", daemonlog.Timeout,
 				"agentId", agent.agentID, "commandId", cmd.ID, "held", len(p.held), "timeout", r.terminalTurns.timeout)
 		}
 		return

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 )
 
@@ -181,21 +182,21 @@ func (h *HookWebhook) notify(commandID, state string) {
 	h.mu.RUnlock()
 
 	if launch != nil {
-		safeNotify(h.logger, "AgentLaunchService.onActivity failed", commandID, func() {
+		safeNotify(h.logger, "launch", commandID, func() {
 			launch(commandID, state)
 		})
 	}
 	if activity != nil {
-		safeNotify(h.logger, "activity listener failed", commandID, func() {
+		safeNotify(h.logger, "activity", commandID, func() {
 			activity(commandID, state)
 		})
 	}
 }
 
-func safeNotify(logger *slog.Logger, msg, commandID string, fn func()) {
+func safeNotify(logger *slog.Logger, listener, commandID string, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			logger.Debug(msg, "commandId", commandID, "panic", r)
+			logger.Debug("hook listener panicked", "listener", listener, "commandId", commandID, "panic", daemonlog.Panic(r))
 		}
 	}()
 	fn()

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 const (
@@ -211,7 +213,7 @@ func (c *AgentConfigCheckout) Tree(agentID string) (string, bool) {
 // Existing checkouts are returned as-is without resetting local uncommitted memories.
 func (c *AgentConfigCheckout) Ensure(agentID, wrapperBranch string, config AgentConfig, env map[string]string, workRef string) (string, bool) {
 	if !ValidAgentID(agentID) || !ValidRepositoryPath(config.RepositoryPath) {
-		c.getLogger().Warn("no agent config checkout for invalid input", "agentId", agentID, "config", config)
+		c.getLogger().Warn("no agent config checkout for invalid input", "reason", daemonlog.InvalidInput, "agentId", agentID, "path", config.RepositoryPath)
 		return "", false
 	}
 	cred := map[string]string{}
@@ -236,11 +238,11 @@ func (c *AgentConfigCheckout) Ensure(agentID, wrapperBranch string, config Agent
 		return c.Tree(agentID)
 	}
 	if c.gitBase == "" {
-		c.getLogger().Warn("no git base URL configured; skipping agent config checkout", "agentId", agentID, "repo", AgentConfigRepository)
+		c.getLogger().Warn("no git base URL configured; skipping agent config checkout", "reason", daemonlog.NotConfigured, "agentId", agentID, "repository", AgentConfigRepository)
 		return "", false
 	}
 	if failure := c.checkout(agentID, wrapperBranch, c.repoURL(config), cred); failure != "" {
-		c.getLogger().Warn("could not check out agent config repository", "agentId", agentID, "repo", AgentConfigRepository, "branch", wrapperBranch, "err", failure)
+		c.getLogger().Warn("could not check out agent config repository", "reason", daemonlog.GitFailed, "agentId", agentID, "repository", AgentConfigRepository, "branch", wrapperBranch, "err", failure)
 		_ = os.RemoveAll(filepath.Join(c.root, agentID))
 		return "", false
 	}
@@ -320,7 +322,7 @@ func (c *AgentConfigCheckout) SyncLater(agentID string) {
 	case c.bgCh <- agentID:
 	default:
 		// If channel is full, run synchronously on a helper check only? Drop gracefully to avoid blocking hook.
-		c.getLogger().Warn("agent config sync queue full; dropping request", "agentId", agentID)
+		c.getLogger().Warn("agent config sync queue full; dropping request", "reason", daemonlog.QueueFull, "agentId", agentID)
 	}
 }
 
@@ -338,7 +340,7 @@ func (c *AgentConfigCheckout) commit(agentID string, agent rememberedAgentConfig
 	}
 	addArgs := append([]string{"add", "-A", "--"}, paths...)
 	if added := c.inTree(agentID, nil, addArgs...); !added.OK() {
-		c.getLogger().Warn("staging agent config failed", "agentId", agentID, "err", added.Message())
+		c.getLogger().Warn("staging agent config failed", "reason", gitReason(added), "agentId", agentID, "err", added.Message())
 		return
 	}
 	if c.inTree(agentID, nil, "diff", "--cached", "--quiet").Exit != 1 {
@@ -355,7 +357,7 @@ func (c *AgentConfigCheckout) commit(agentID string, agent rememberedAgentConfig
 		"commit", "--quiet", "-m", agent.message,
 	)
 	if !committed.OK() {
-		c.getLogger().Warn("committing agent config failed", "agentId", agentID, "err", committed.Message())
+		c.getLogger().Warn("committing agent config failed", "reason", gitReason(committed), "agentId", agentID, "err", committed.Message())
 	}
 }
 
@@ -365,14 +367,14 @@ func (c *AgentConfigCheckout) push(agentID string, agent rememberedAgentConfig) 
 	}
 	gitDir := c.gitDir(agentID)
 	if tampered := GitConfigViolations(gitDir, c.repoURL(agent.config)); len(tampered) > 0 {
-		c.getLogger().Warn("refusing to push tampered agent config checkout", "agentId", agentID, "violations", tampered)
+		c.getLogger().Warn("refusing to push tampered agent config checkout", "agentId", agentID, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
 		return
 	}
 	ref := "refs/heads/" + agent.branch
 	agentDir := filepath.Join(c.root, agentID)
 	pushed := GitNetwork(agentDir, agent.credential, "--git-dir="+gitDir, "push", "--quiet", "origin", ref+":"+ref)
 	if !pushed.OK() {
-		c.getLogger().Info("pushing agent config failed", "agentId", agentID, "err", pushed.Message())
+		c.getLogger().Info("pushing agent config failed", "reason", gitReason(pushed), "agentId", agentID, "err", pushed.Message())
 		return
 	}
 	sha := Git(agentDir, "--git-dir="+gitDir, "rev-parse", ref)

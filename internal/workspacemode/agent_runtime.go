@@ -21,6 +21,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // Constants matching Java's AgentRuntime.
@@ -617,7 +618,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 			r.mu.Lock()
 			delivered = typed == commands.GuardedInputWritten
 			if typed == commands.GuardedInputLineBusy || (!delivered && r.supersededLocked(agent, cmd.ID)) {
-				r.logger.Warn("a turn was not typed", "agentId", agentID, "commandId", cmd.ID, "result", typed.String())
+				r.logger.Warn("a turn was not typed", "reason", daemonlog.InputNotTaken, "agentId", agentID, "commandId", cmd.ID, "result", typed.String())
 				return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,
 					"The text was not typed: the agent's terminal was taken or stopped meanwhile. Send it again.")
 			}
@@ -775,7 +776,7 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		}
 	}
 	if err := r.images.Remove(agentID); err != nil {
-		r.logger.Warn("could not remove the agent's pasted images", "agentId", agentID, "err", err)
+		r.logger.Warn("could not remove the agent's pasted images", "reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
 	}
 	delete(r.agents, agentID)
 	for cmdID, ownerID := range r.commandAgents {
@@ -1049,9 +1050,9 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 	session := agent.sessionID
 	resume := session != "" && r.SessionFilesExist(agent.harness, agent.directory, session)
 	if session != "" && !resume {
-		reason := "no copy from the host"
+		reason := daemonlog.NoHostCopy
 		if session == agent.restoreAsked {
-			reason = "the host's restore did not complete"
+			reason = daemonlog.RestoreIncomplete
 		}
 		r.logger.Info("starting new session (files missing)",
 			"agentId", agent.agentID, "sessionId", session, "claudeMount", r.claudeMount, "reason", reason)
@@ -1211,7 +1212,7 @@ func (r *AgentRuntime) installEnabledPlugins(agentID, tree string) {
 	}
 	installed, err := r.plugins.InstalledIDs()
 	if err != nil {
-		r.logger.Warn("could not read installed plugins", "agentId", agentID, "err", err)
+		r.logger.Warn("could not read installed plugins", "reason", daemonlog.PluginFailed, "agentId", agentID, "err", err)
 		return
 	}
 	for _, key := range wanted {
@@ -1220,7 +1221,7 @@ func (r *AgentRuntime) installEnabledPlugins(agentID, tree string) {
 		}
 		bare := strings.TrimSuffix(key, AgentMarketplaceSuffix)
 		if err := r.plugins.Install(bare); err != nil {
-			r.logger.Warn("could not install plugin", "agentId", agentID, "plugin", key, "err", err)
+			r.logger.Warn("could not install plugin", "reason", daemonlog.PluginFailed, "agentId", agentID, "plugin", key, "err", err)
 		}
 	}
 }
@@ -1354,7 +1355,7 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		r.logger.Warn("could not write agent metadata", "agentId", agent.agentID, "err", err)
+		r.logger.Warn("could not write agent metadata", "reason", daemonlog.IOFailed, "agentId", agent.agentID, "err", err)
 		return
 	}
 	_, werr := f.Write(raw)
@@ -1365,7 +1366,7 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
-		r.logger.Warn("could not rename agent metadata", "agentId", agent.agentID, "err", err)
+		r.logger.Warn("could not rename agent metadata", "reason", daemonlog.IOFailed, "agentId", agent.agentID, "err", err)
 	}
 }
 
@@ -1478,7 +1479,7 @@ func (g *TerminalTurnGate) Forget(commandID string) {
 		if h.fallback != nil {
 			h.fallback.Stop()
 		}
-		g.logger.Warn("command ended before harness started; dropped held turns",
+		g.logger.Warn("command ended before harness started; dropped held turns", "reason", daemonlog.CommandEnded,
 			"commandId", commandID, "count", len(h.turns))
 	}
 }
@@ -1512,7 +1513,7 @@ func (g *TerminalTurnGate) timedOut(commandID string, expected *heldTurns) {
 	}
 	count := len(expected.turns)
 	g.mu.Unlock()
-	g.logger.Warn("no SessionStart received within timeout; typing held turns anyway",
+	g.logger.Warn("no SessionStart received within timeout; typing held turns anyway", "reason", daemonlog.Timeout,
 		"commandId", commandID, "timeout", g.timeout, "count", count)
 	g.flush(commandID)
 }
@@ -1535,11 +1536,11 @@ func (g *TerminalTurnGate) flush(commandID string) {
 		typed := typist(commandID, text)
 		for typed == commands.GuardedInputLineBusy && g.IsStarted(commandID) {
 			// The caller was told that it is delivered, so it is not dropped while the terminal runs.
-			g.logger.Warn("a held turn still waits for the input line", "commandId", commandID)
+			g.logger.Warn("a held turn still waits for the input line", "reason", daemonlog.InputNotTaken, "commandId", commandID)
 			typed = typist(commandID, text)
 		}
 		if typed != commands.GuardedInputWritten {
-			g.logger.Warn("command stopped before held turn could be typed", "commandId", commandID)
+			g.logger.Warn("command stopped before held turn could be typed", "reason", daemonlog.CommandEnded, "commandId", commandID)
 			return
 		}
 	}

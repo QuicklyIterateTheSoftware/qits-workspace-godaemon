@@ -149,6 +149,19 @@ func IsForeignPromisor(key, value string) bool {
 		key[first+1:last] != originRemoteName
 }
 
+// gitConfigKeyNames is keys for a log: url.https://user:password@host/.insteadof becomes url.*.insteadof,
+// as the middle of a key can be anything.
+func gitConfigKeyNames(keys []string) []string {
+	names := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if first, last := strings.IndexByte(key, '.'), strings.LastIndexByte(key, '.'); last > first {
+			key = key[:first] + ".*" + key[last:]
+		}
+		names = append(names, key)
+	}
+	return uniqueStrings(names)
+}
+
 func uniqueStrings(in []string) []string {
 	if len(in) == 0 {
 		return []string{}

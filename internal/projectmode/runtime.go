@@ -17,6 +17,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
@@ -142,7 +143,7 @@ func NewRuntime(cfg Config, opts ...RuntimeOption) (*Runtime, error) {
 	}
 
 	for _, warn := range cfg.Warnings {
-		o.logger.Warn(warn)
+		o.logger.Warn("project mode setting ignored", "reason", daemonlog.ConfigInvalid, "warning", warn)
 	}
 
 	rawToken := func() string { return strings.TrimSpace(cfg.Token) }
@@ -255,12 +256,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.mu.Unlock()
 
 	if strings.TrimSpace(r.cfg.URL) == "" {
-		r.logger.Warn("No qits.projects-daemon.url configured — projects-daemon is idle.")
+		r.logger.Warn("No qits.projects-daemon.url configured — projects-daemon is idle.", "reason", daemonlog.NotConfigured)
 		return nil
 	}
 
 	if err := r.hooksServer.Start(); err != nil {
-		r.logger.Error("projects-daemon hook webhook failed to bind", "port", r.cfg.HooksPort, "err", err)
+		r.logger.Error("projects-daemon hook webhook failed to bind", "reason", daemonlog.BindFailed, "port", r.cfg.HooksPort, "err", err)
 	}
 
 	if r.opts.skipClone {
@@ -466,11 +467,11 @@ func (r *Runtime) startProvisioning() {
 
 func (r *Runtime) startAPI() {
 	if r.apiServer == nil {
-		r.logger.Warn("No qits.projects-daemon.api-token configured — the API stays unbound.")
+		r.logger.Warn("No qits.projects-daemon.api-token configured — the API stays unbound.", "reason", daemonlog.NotConfigured)
 		return
 	}
 	if err := r.apiServer.Start(); err != nil {
-		r.logger.Error("projects-daemon API failed to bind", "addr", r.apiServer.Addr(), "err", err)
+		r.logger.Error("projects-daemon API failed to bind", "reason", daemonlog.BindFailed, "addr", r.apiServer.Addr(), "err", err)
 		return
 	}
 	r.logger.Info("projects-daemon API listening", "addr", r.apiServer.Addr())
@@ -634,16 +635,7 @@ func (r *Runtime) wireAgents(
 		r.cfg.ClaudeMount,
 		r.cfg.ClaudeConfigDir,
 		os.TempDir(),
-		func(level, msg string) {
-			switch strings.ToUpper(level) {
-			case "WARN":
-				r.logger.Warn(msg)
-			case "ERROR":
-				r.logger.Error(msg)
-			default:
-				r.logger.Info(msg)
-			}
-		},
+		r.logger,
 	)
 	deliverySettings := DeliverySettings{
 		Enabled:      r.cfg.Delivery,

@@ -3,7 +3,6 @@ package workspacemode
 import (
 	"bytes"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // What the git host's hooks write for each rule (qits-githost-goservice internal/hooks and
@@ -60,7 +61,7 @@ func newRefusalFixture(t *testing.T) *refusalFixture {
 		AutoPush:    true,
 		MaxAttempts: 1,
 		Now:         func() time.Time { return f.now },
-		Logger:      slog.New(slog.NewTextHandler(&f.logs, nil)),
+		Logger:      daemonlog.New(&f.logs, nil),
 	})
 	return f
 }
@@ -215,7 +216,7 @@ func TestOnlyTheHostsRefusalIsReportedOfHTTPAnswers(t *testing.T) {
 		if (len(got) == 1) != c.refused {
 			t.Errorf("%d: reported %+v\n%s", c.status, got, f.logs.String())
 		}
-		if !strings.Contains(f.logs.String(), "failed (") {
+		if !strings.Contains(f.logs.String(), "push failed") {
 			t.Errorf("%d: no failed push in the log: %s", c.status, f.logs.String())
 		}
 		for _, r := range got {

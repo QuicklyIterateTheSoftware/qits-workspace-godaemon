@@ -168,17 +168,17 @@ func TestCovOSOriginSyncDefaultsLoopsAndWarnings(t *testing.T) {
 		Now:            func() time.Time { return nowTime },
 		Logger:         logger,
 	})
-	s.warn("subj", "fp1", "first warning")
-	s.warn("subj", "fp1", "suppressed warning")
+	s.warnDue("subj", "fp1")
+	s.warnDue("subj", "fp1")
 	if got := s.WarningCount("subj"); got != 1 {
 		t.Fatalf("expected count 1, got %d", got)
 	}
-	s.warn("subj", "fp2", "changed fingerprint")
+	s.warnDue("subj", "fp2")
 	if got := s.WarningCount("subj"); got != 2 {
 		t.Fatalf("expected count 2, got %d", got)
 	}
 	nowTime = nowTime.Add(OriginWarnInterval + time.Second)
-	s.warn("subj", "fp2", "interval elapsed")
+	s.warnDue("subj", "fp2")
 	if got := s.WarningCount("subj"); got != 3 {
 		t.Fatalf("expected count 3, got %d", got)
 	}

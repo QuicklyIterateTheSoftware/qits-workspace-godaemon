@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 )
 
@@ -395,7 +396,8 @@ func (h *HookWebhook) forward(commandID, state string) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			h.logger.Warn("workspace-daemon activity listener panicked", "commandId", commandID, "panic", r)
+			h.logger.Warn("workspace-daemon activity listener panicked", "reason", daemonlog.Panicked,
+				"commandId", commandID, "panic", daemonlog.Panic(r))
 		}
 	}()
 	h.onActivity(commandID, state)

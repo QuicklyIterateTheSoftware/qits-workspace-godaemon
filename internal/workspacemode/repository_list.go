@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // repositoryList holds the base clone's repositories, wrapper first (qits-4347).
@@ -144,11 +146,8 @@ func (l *repositoryList) warn(reason string) {
 		return
 	}
 	l.warning = syncWarning{fingerprint: reason, at: now, count: l.warning.count + 1}
-	kept := "using the last good list"
-	if l.repos == nil {
-		kept = "using what git listed before it failed"
-	}
-	l.logger.Warn("could not read the repository list, "+kept, "base", l.base, "err", reason)
+	l.logger.Warn("could not read the repository list; using the last good one, else what git listed",
+		"reason", daemonlog.GitFailed, "hasLastGood", l.repos != nil, "base", l.base, "err", reason)
 }
 
 // changed reports whether git may answer differently now than at the last read.

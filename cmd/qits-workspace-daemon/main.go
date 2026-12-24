@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -10,17 +11,18 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/projectmode"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
 const (
-	envMode            = "QITS_AGENT_DAEMON_MODE"
-	envProjectsURL     = "QITS_PROJECTS_DAEMON_URL"
-	envWorkspaceURL    = "QITS_WORKSPACE_DAEMON_URL"
-	shutdownGrace      = 10 * time.Second
-	modeProject        = "project"
-	modeWorkspace      = "workspace"
+	envMode         = "QITS_AGENT_DAEMON_MODE"
+	envProjectsURL  = "QITS_PROJECTS_DAEMON_URL"
+	envWorkspaceURL = "QITS_WORKSPACE_DAEMON_URL"
+	shutdownGrace   = 10 * time.Second
+	modeProject     = "project"
+	modeWorkspace   = "workspace"
 )
 
 func selectMode(getenv func(string) string) string {
@@ -44,9 +46,9 @@ type daemonRuntime interface {
 	Close(ctx context.Context) error
 }
 
-func runRuntime(ctx context.Context, rt daemonRuntime, label string, logger *slog.Logger) int {
+func runRuntime(ctx context.Context, rt daemonRuntime, mode string, logger *slog.Logger) int {
 	if err := rt.Run(ctx); err != nil {
-		logger.Error(label+" mode runtime stopped with error", "error", err)
+		logger.Error("mode runtime stopped with error", "mode", mode, "reason", daemonlog.RuntimeFailed, "err", err)
 		return 1
 	}
 	closeCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
@@ -57,8 +59,10 @@ func runRuntime(ctx context.Context, rt daemonRuntime, label string, logger *slo
 
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
 	if logger == nil {
-		logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		logger = daemonlog.New(os.Stdout, os.Environ())
 		slog.SetDefault(logger)
+		log.SetFlags(0)
+		log.SetOutput(daemonlog.LibraryWriter(logger))
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
@@ -78,12 +82,9 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 	switch mode {
 	case modeProject:
 		cfg := projectmode.LoadConfigFromEnv()
-		for _, w := range cfg.Warnings {
-			logger.Warn("projectmode config warning", "warning", w)
-		}
 		rt, err := projectmode.NewRuntime(cfg, projectmode.WithLogger(logger))
 		if err != nil {
-			logger.Error("failed to initialize project mode runtime", "error", err)
+			logger.Error("failed to initialize project mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
 			return 1
 		}
 		return runRuntime(ctx, rt, modeProject, logger)
@@ -92,7 +93,7 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 		cfg := workspacemode.LoadConfigFromEnv()
 		rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger})
 		if err != nil {
-			logger.Error("failed to initialize workspace mode runtime", "error", err)
+			logger.Error("failed to initialize workspace mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
 			return 1
 		}
 		return runRuntime(ctx, rt, modeWorkspace, logger)

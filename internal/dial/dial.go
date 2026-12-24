@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 const (
@@ -328,7 +330,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}()
 
 	if strings.TrimSpace(c.cfg.URL) == "" {
-		c.logger.Warn("no control socket URL configured; dial client idle")
+		c.logger.Warn("no control socket URL configured; dial client idle", "reason", daemonlog.NotConfigured)
 		<-runCtx.Done()
 		return nil
 	}
@@ -349,9 +351,9 @@ func (c *Client) Run(ctx context.Context) error {
 			ever := c.everConnected
 			c.mu.Unlock()
 			if ever {
-				c.logger.Warn("control socket dial failed; will retry", "attempt", attempt, "err", err)
+				c.logger.Warn("control socket dial failed; will retry", "attempt", attempt, "reason", daemonlog.Because(err, daemonlog.ConnectionFailed), "err", err)
 			} else {
-				c.logger.Info("control socket initial dial failed; will retry", "attempt", attempt, "err", err)
+				c.logger.Info("control socket initial dial failed; will retry", "attempt", attempt, "reason", daemonlog.Because(err, daemonlog.ConnectionFailed), "err", err)
 			}
 			attempt++
 		}
@@ -569,7 +571,12 @@ func (c *Client) logReceiveError(err error, tooBig bool) {
 	c.recvErrMu.Unlock()
 
 	if due {
+		reason := daemonlog.ConnectionFailed
+		if tooBig {
+			reason = daemonlog.MessageTooBig
+		}
 		c.logger.Warn("control socket receive error; closing to reconnect",
+			"reason", reason,
 			"err", err,
 			"maxMessageBytes", c.cfg.MaxMessageBytes,
 			"tooBig", tooBig,

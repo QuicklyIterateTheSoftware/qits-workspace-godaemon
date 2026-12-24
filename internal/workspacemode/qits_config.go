@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 
 	"gopkg.in/yaml.v3"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // DefaultConfigRelPath is the preferred checkout config file path under the base clone.
@@ -643,6 +646,8 @@ func (h *ConfigHolder) Config() DaemonQitsConfig {
 	return h.State().Config
 }
 
+var yamlErrorLine = regexp.MustCompile(`\bline \d+\b`)
+
 // Reload reads the config and swaps it in, keeping the last good config when the new read
 // returns a warning. Concurrent reloads are serialized.
 func (h *ConfigHolder) Reload() ConfigState {
@@ -665,17 +670,15 @@ func (h *ConfigHolder) Reload() ConfigState {
 	}
 	h.state = after
 
-	msg := fmt.Sprintf("Checkout config read: actions %d -> %d, bootstrap steps %d -> %d, frameworks %d -> %d",
-		len(before.Config.Actions), len(after.Config.Actions),
-		len(before.Config.Bootstrap), len(after.Config.Bootstrap),
-		len(before.Config.Frameworks), len(after.Config.Frameworks))
+	h.logger.Info("checkout config read",
+		"actionsBefore", len(before.Config.Actions), "actions", len(after.Config.Actions),
+		"bootstrapStepsBefore", len(before.Config.Bootstrap), "bootstrapSteps", len(after.Config.Bootstrap),
+		"frameworksBefore", len(before.Config.Frameworks), "frameworks", len(after.Config.Frameworks))
 	if after.Warning != nil {
-		if kept {
-			msg += " (kept the last good config)"
-		}
-		msg += ", warning: " + *after.Warning
+		// The warning can quote the repository's file. The host gets it in full.
+		h.logger.Warn("checkout config not usable", "reason", daemonlog.ConfigInvalid,
+			"keptLastGood", kept, "line", yamlErrorLine.FindString(*after.Warning))
 	}
-	h.logger.Info(msg)
 	return after
 }
 

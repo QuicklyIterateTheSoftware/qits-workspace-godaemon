@@ -1,9 +1,11 @@
 package projectmode
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,7 +75,8 @@ func TestClaudeTokenPreflightEnsureFreshOutcomes(t *testing.T) {
 
 	// Stale -> refreshed after running claude.
 	reads := 0
-	var logs []string
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	pf = NewClaudeTokenPreflight(
 		func() (string, bool) {
 			reads++
@@ -91,13 +94,13 @@ func TestClaudeTokenPreflightEnsureFreshOutcomes(t *testing.T) {
 		"/workspace",
 		map[string]string{"HOME": "/claude-home"},
 		func() time.Time { return now },
-		func(level, msg string) { logs = append(logs, level+":"+msg) },
+		logger,
 	)
 	if got := pf.EnsureFresh(context.Background()); got != TokenRefreshed {
 		t.Fatalf("expected REFRESHED, got %s", got)
 	}
-	if len(logs) != 1 || !strings.HasPrefix(logs[0], "INFO:") || strings.Contains(logs[0], secretToken) {
-		t.Fatalf("unexpected logs (must not leak token): %v", logs)
+	if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "level=INFO") || strings.Contains(logs.String(), secretToken) {
+		t.Fatalf("unexpected logs (must not leak token): %s", &logs)
 	}
 
 	// Stale -> runner error / timeout / non-zero all yield FAILED without leaking token.
@@ -107,7 +110,7 @@ func TestClaudeTokenPreflightEnsureFreshOutcomes(t *testing.T) {
 		"err":     {Err: errors.New("boom")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			logs = nil
+			logs.Reset()
 			pf := NewClaudeTokenPreflight(
 				func() (string, bool) { return credsJSON(nowMs-1000, secretToken), true },
 				func(context.Context, []string, string, map[string]string, time.Duration) TokenExecResult {
@@ -116,13 +119,13 @@ func TestClaudeTokenPreflightEnsureFreshOutcomes(t *testing.T) {
 				"/workspace",
 				nil,
 				func() time.Time { return now },
-				func(level, msg string) { logs = append(logs, level+":"+msg) },
+				logger,
 			)
 			if got := pf.EnsureFresh(context.Background()); got != TokenFailed {
 				t.Fatalf("expected FAILED, got %s", got)
 			}
-			if len(logs) != 1 || !strings.HasPrefix(logs[0], "WARN:") || strings.Contains(logs[0], secretToken) {
-				t.Fatalf("unexpected logs: %v", logs)
+			if strings.Count(logs.String(), "\n") != 1 || !strings.Contains(logs.String(), "level=WARN") || strings.Contains(logs.String(), secretToken) {
+				t.Fatalf("unexpected logs: %s", &logs)
 			}
 		})
 	}
@@ -149,17 +152,17 @@ func TestClaudeTokenPreflightDefaultAndRunner(t *testing.T) {
 		t.Fatalf("unexpected float expiresAt: %d (%v)", got, ok)
 	}
 	// Panic inside readCredentials is recovered and returns TokenFailed.
-	var logged string
+	var logged bytes.Buffer
 	panicPF := NewClaudeTokenPreflight(
 		func() (string, bool) { panic("boom") },
 		nil,
 		dir,
 		nil,
 		nil,
-		func(level, msg string) { logged = level + ":" + msg },
+		slog.New(slog.NewTextHandler(&logged, nil)),
 	)
-	if got := panicPF.EnsureFresh(context.Background()); got != TokenFailed || !strings.HasPrefix(logged, "WARN:") {
-		t.Fatalf("expected recovered TokenFailed, got %s (%q)", got, logged)
+	if got := panicPF.EnsureFresh(context.Background()); got != TokenFailed || !strings.Contains(logged.String(), "level=WARN") {
+		t.Fatalf("expected recovered TokenFailed, got %s (%s)", got, &logged)
 	}
 	// defaultTokenRunner covers success, exit code, timeout, and exec error.
 	if res := defaultTokenRunner(context.Background(), []string{"true"}, dir, map[string]string{"A": "1"}, time.Second); res.ExitCode != 0 || res.Err != nil || res.TimedOut {

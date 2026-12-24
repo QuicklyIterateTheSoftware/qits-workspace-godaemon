@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"slices"
 	"sort"
 	"strconv"
@@ -315,7 +316,7 @@ func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) err
 			"fetch", "--quiet", "origin",
 			"+refs/heads/"+wrapperBranch+":refs/remotes/origin/"+wrapperBranch)
 	} else {
-		w.logger.Warn("not fetching branch: base clone config tampered", "branch", wrapperBranch, "violations", tampered)
+		w.logger.Warn("not fetching branch: base clone config tampered", "branch", wrapperBranch, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
 	}
 	var added GitOut
 	switch {
@@ -342,7 +343,7 @@ func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
 		return
 	}
 	if !isDirEmpty(target) {
-		w.logger.Debug("no worktree for submodule: not an empty gitlink directory", "path", repo.Path, "target", target)
+		w.logger.Debug("no worktree for submodule: not an empty gitlink directory", "repository", repo.Name, "path", repo.Path, "target", target)
 		return
 	}
 	repository := w.DirOf(repo)
@@ -351,7 +352,7 @@ func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
 	w.fetchMissing(repo, start)
 	added := Git(repository, "worktree", "add", "--detach", target, start)
 	if !added.OK() {
-		w.logger.Warn("no worktree for submodule", "path", repo.Path, "target", target, "err", added.Message())
+		w.logger.Warn("no worktree for submodule", "reason", gitReason(added), "repository", repo.Name, "path", repo.Path, "target", target, "err", added.Message())
 	}
 }
 
@@ -376,7 +377,7 @@ func (w *AgentWorktrees) fetchMissing(repo Repo, commit string) {
 		return
 	}
 	if tampered := GitConfigViolations(repository, repo.OriginURL); len(tampered) > 0 {
-		w.logger.Warn("not fetching missing file contents: clone config tampered", "path", repo.Path, "violations", tampered)
+		w.logger.Warn("not fetching missing file contents: clone config tampered", "repository", repo.Name, "path", repo.Path, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
 		return
 	}
 	for ids := range slices.Chunk(missing, missingPerFetch) {
@@ -385,7 +386,7 @@ func (w *AgentWorktrees) fetchMissing(repo Repo, commit string) {
 		args := append([]string{"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
 			PartialCloneFilter, "origin"}, ids...)
 		if fetched := GitNetwork(repository, WorkspaceCredential(), args...); !fetched.OK() {
-			w.logger.Warn("could not fetch missing file contents", "path", repo.Path, "err", fetched.Message())
+			w.logger.Warn("could not fetch missing file contents", "reason", gitReason(fetched), "repository", repo.Name, "path", repo.Path, "err", fetched.Message())
 			return
 		}
 	}
@@ -546,7 +547,7 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 func (w *AgentWorktrees) refreshOrigin(repo Repo, branch string) bool {
 	repository := w.DirOf(repo)
 	if tampered := GitConfigViolations(repository, repo.OriginURL); len(tampered) > 0 {
-		w.logger.Warn("not fetching repo: config tampered", "repo", repo.Name, "violations", tampered)
+		w.logger.Warn("not fetching repo: config tampered", "repository", repo.Name, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
 		return false
 	}
 	fetched := GitNetwork(repository, WorkspaceCredential(),

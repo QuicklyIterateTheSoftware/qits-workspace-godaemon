@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/dial"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/tunnel"
 )
@@ -130,7 +131,7 @@ func (cs *ControlSocket) Start(ctx context.Context) {
 func (cs *ControlSocket) Send(msg Message) {
 	raw, err := Encode(msg)
 	if err != nil {
-		cs.logger.Warn("workspace-daemon failed to encode outbound frame", "type", msg.Type(), "err", err)
+		cs.logger.Warn("workspace-daemon failed to encode outbound frame", "reason", daemonlog.BadFrame, "type", msg.Type(), "err", err)
 		return
 	}
 	cs.client.Send(raw)
@@ -141,7 +142,7 @@ func (cs *ControlSocket) Send(msg Message) {
 func (cs *ControlSocket) SendIfConnected(msg Message) bool {
 	raw, err := Encode(msg)
 	if err != nil {
-		cs.logger.Warn("workspace-daemon failed to encode frame", "type", msg.Type(), "err", err)
+		cs.logger.Warn("workspace-daemon failed to encode frame", "reason", daemonlog.BadFrame, "type", msg.Type(), "err", err)
 		return false
 	}
 	return cs.client.SendIfConnected(raw)
@@ -190,7 +191,7 @@ func (cs *ControlSocket) onConnect(_ context.Context, send dial.SendFunc) {
 	}
 	if raw, err := Encode(hello); err == nil {
 		if err := send(raw); err != nil {
-			cs.logger.Warn("failed to send hello frame", "err", err)
+			cs.logger.Warn("failed to send hello frame", "reason", daemonlog.Because(err, daemonlog.ConnectionFailed), "err", err)
 			return
 		}
 	}
@@ -254,7 +255,7 @@ func (cs *ControlSocket) onMessage(raw []byte) {
 		}
 	case OpenStream:
 		if m.Target != "" && m.Target != TargetAPI {
-			cs.logger.Warn("refusing openStream with unknown target", "target", m.Target)
+			cs.logger.Warn("refusing openStream with unknown target", "reason", daemonlog.StreamRefused, "target", m.Target)
 			return
 		}
 		localAddr := ""
@@ -272,7 +273,7 @@ func (cs *ControlSocket) onMessage(raw []byte) {
 			ctx = context.Background()
 		}
 		if err := cs.tunnels.Open(ctx, V(m.Nonce), V(m.Path), localAddr); err != nil {
-			cs.logger.Warn("openStream failed", "nonce", V(m.Nonce), "path", V(m.Path), "err", err)
+			cs.logger.Warn("openStream failed", "reason", daemonlog.StreamRefused, "nonce", V(m.Nonce), "path", V(m.Path), "err", err)
 		}
 	case TranscriptResync:
 		if cs.handlers.OnResync != nil {

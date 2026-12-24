@@ -9,6 +9,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // SIGKILLExit is 128 + SIGKILL(9): what a shell and the registry report for signal 9.
@@ -121,10 +122,7 @@ func (w *AgentKillWatch) scanLocked() {
 		delete(w.baselines, cmd.ID)
 		owner := w.owners(cmd.ID)
 		remote := w.remoteOutcome(cmd, owner)
-		w.logger.Info("workspace-daemon: " + killWatchExitLine(cmd, owner, remote))
-		if line := killWatchNotArchivedLine(owner, remote); line != "" {
-			w.logger.Warn("workspace-daemon: " + line)
-		}
+		w.logExit(cmd, owner, remote)
 		at := w.now().UTC()
 		w.onExit(killWatchExitFrame(cmd, owner, at, remote))
 		if isAgentKilled(cmd) {
@@ -246,43 +244,25 @@ func killWatchExitFrame(
 	return frame
 }
 
-func killWatchNotArchivedLine(owner *KillWatchOwner, remote *codingagents.RemoteControlOutcome) string {
-	if remote == nil || remote.Archived() {
-		return ""
+func (w *AgentKillWatch) logExit(cmd commands.Command, owner *KillWatchOwner, remote *codingagents.RemoteControlOutcome) {
+	if owner == nil {
+		owner = &KillWatchOwner{}
 	}
-	agent := "(none)"
-	if owner != nil && owner.AgentID != "" {
-		agent = owner.AgentID
-	}
-	return fmt.Sprintf("agent %s's claude.ai remote session %s was not archived (archive=%s)",
-		agent, remote.Session, remote.Archive)
-}
-
-func killWatchExitLine(
-	cmd commands.Command,
-	owner *KillWatchOwner,
-	remote *codingagents.RemoteControlOutcome,
-) string {
-	agent := "(none)"
-	stopped := ""
-	if owner != nil {
-		if owner.AgentID != "" {
-			agent = owner.AgentID
-		}
-		if owner.StoppedBy != "" {
-			stopped = ", stopped by the daemon's own " + owner.StoppedBy
-		}
-	}
-	exitCode := "null"
+	exitCode := -1
 	if cmd.ExitCode != nil {
-		exitCode = fmt.Sprintf("%d", *cmd.ExitCode)
+		exitCode = *cmd.ExitCode
 	}
-	remoteSuffix := ""
+	archive := ""
 	if remote != nil {
-		remoteSuffix = fmt.Sprintf(", claude.ai remote session %s archive=%s", remote.Session, remote.Archive)
+		archive = remote.Archive
 	}
-	return fmt.Sprintf("agent %s's %s harness exited: %s command %s, status %s, exit code %s%s%s",
-		agent, cmd.AgentType, cmd.Kind, cmd.ID, cmd.Status, exitCode, stopped, remoteSuffix)
+	w.logger.Info("agent harness exited", "agentId", owner.AgentID, "harness", cmd.AgentType,
+		"kind", string(cmd.Kind), "commandId", cmd.ID, "status", string(cmd.Status), "exitCode", exitCode,
+		"stoppedBy", owner.StoppedBy, "remoteArchive", archive)
+	if remote != nil && !remote.Archived() {
+		w.logger.Warn("claude.ai remote session was not archived", "reason", daemonlog.RemoteSessionOpen,
+			"agentId", owner.AgentID, "commandId", cmd.ID, "remoteSession", remote.Session, "remoteArchive", archive)
+	}
 }
 
 func (w *AgentKillWatch) reportKillLocked(cmd commands.Command, baseline int64, hadBaseline bool) {
@@ -297,19 +277,24 @@ func (w *AgentKillWatch) reportKillLocked(cmd commands.Command, baseline int64, 
 	}
 	oom := hasNow && before >= 0 && oomNow > before
 	limit := ""
+	capBytes := int64(0)
 	if w.cgroup != nil {
-		if capBytes, ok := w.cgroup.LimitBytes(); ok {
+		if known, ok := w.cgroup.LimitBytes(); ok {
+			capBytes = known
 			limit = ", memory cap " + DescribeMemoryBytes(capBytes)
 		}
 	}
 	how := "SIGKILL"
 	event := EventKilled
+	reason := daemonlog.Killed
 	if oom {
 		how = "the out-of-memory killer"
 		event = EventOomKilled
+		reason = daemonlog.OOMKilled
 	}
 	message := fmt.Sprintf("the %s agent (%s command %s) was killed by %s (exit code %d%s)",
 		cmd.AgentType, cmd.Kind, cmd.ID, how, SIGKILLExit, limit)
-	w.logger.Warn("workspace-daemon: " + message)
+	w.logger.Warn("agent harness was killed", "reason", reason, "harness", cmd.AgentType,
+		"kind", string(cmd.Kind), "commandId", cmd.ID, "exitCode", SIGKILLExit, "memoryCapBytes", capBytes)
 	w.onKilled(cmd.ID, event, SIGKILLExit, message)
 }

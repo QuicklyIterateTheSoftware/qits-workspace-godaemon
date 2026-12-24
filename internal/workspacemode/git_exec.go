@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // Git credential, identity, and safety constants mirroring Java's GitExec.
@@ -70,6 +72,14 @@ func (o GitOut) OK() bool { return o.Exit == 0 }
 
 // TimedOut reports whether the command was killed at its deadline.
 func (o GitOut) TimedOut() bool { return o.Exit == GitTimedOutExit }
+
+// gitReason is the log's code for a git command that failed.
+func gitReason(o GitOut) daemonlog.Reason {
+	if o.TimedOut() {
+		return daemonlog.Timeout
+	}
+	return daemonlog.GitFailed
+}
 
 // Line returns Stdout trimmed of surrounding whitespace.
 func (o GitOut) Line() string { return strings.TrimSpace(o.Stdout) }

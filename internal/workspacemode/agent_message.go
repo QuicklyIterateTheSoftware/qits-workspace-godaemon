@@ -11,6 +11,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
@@ -375,7 +376,7 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 			r.registry.Input(commandID, codingagents.TurnEnter())
 			end()
 			m.entered = time.Now()
-			r.logger.Warn("a typed message was not taken; pressed a lone Enter",
+			r.logger.Warn("a typed message was not taken; pressed a lone Enter", "reason", daemonlog.InputNotTaken,
 				"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
 		}
 		return false
@@ -383,7 +384,7 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 	if m.typings >= maxMessageTypings {
 		return false
 	}
-	r.logger.Warn("a typed message was not taken; typing it again",
+	r.logger.Warn("a typed message was not taken; typing it again", "reason", daemonlog.InputNotTaken,
 		"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
 	m.state = MessageHeld
 	return true

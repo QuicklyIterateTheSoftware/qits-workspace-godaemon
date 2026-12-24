@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
 // CommitGuardMarker identifies a pre-commit hook installed by this daemon.
@@ -15,7 +17,7 @@ const CommitGuardMarker = "# qits-workspace-daemon commit guard (qits-1152)"
 func InstallCommitGuard(repository, defaultBranch, agentsRoot, wrapperName string) {
 	common := Git(repository, "rev-parse", "--git-common-dir")
 	if !common.OK() || common.Line() == "" {
-		slog.Warn("no commit guard installed", "repository", repository, "err", common.Message())
+		slog.Warn("no commit guard installed", "directory", repository, "reason", gitReason(common), "err", common.Message())
 		return
 	}
 	commonDir := common.Line()
@@ -25,16 +27,16 @@ func InstallCommitGuard(repository, defaultBranch, agentsRoot, wrapperName strin
 	hooksDir := filepath.Join(filepath.Clean(commonDir), "hooks")
 	hookPath := filepath.Join(hooksDir, "pre-commit")
 	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
-		slog.Warn("no commit guard installed", "repository", repository, "err", err)
+		slog.Warn("no commit guard installed", "directory", repository, "reason", daemonlog.IOFailed, "err", err)
 		return
 	}
 	content := CommitGuardScript(defaultBranch, agentsRoot, wrapperName)
 	if err := os.WriteFile(hookPath, []byte(content), 0o755); err != nil {
-		slog.Warn("no commit guard installed", "repository", repository, "err", err)
+		slog.Warn("no commit guard installed", "directory", repository, "reason", daemonlog.IOFailed, "err", err)
 		return
 	}
 	if err := os.Chmod(hookPath, 0o755); err != nil {
-		slog.Warn("could not chmod commit guard", "repository", repository, "err", err)
+		slog.Warn("could not chmod commit guard", "directory", repository, "reason", daemonlog.IOFailed, "err", err)
 	}
 }
 

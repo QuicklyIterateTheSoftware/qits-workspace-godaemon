@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
 
@@ -251,14 +253,12 @@ func (s *SessionCredentialStore) Awaiting() bool {
 // Replace replaces the entire credential map and switches to per-session mode permanently.
 func (s *SessionCredentialStore) Replace(frame SessionCredentials) {
 	next := make(map[string]Credential, len(frame.Credentials))
-	summary := make([]string, 0, len(frame.Credentials))
 	for _, c := range frame.Credentials {
 		if strings.TrimSpace(c.Token) == "" {
-			s.logger.Warn("sessionCredentials named key with empty token; ignored", "key", c.Key)
+			s.logger.Warn("sessionCredentials named key with empty token; ignored", "reason", daemonlog.NoCredential, "key", c.Key)
 			continue
 		}
 		next[c.Key] = c
-		summary = append(summary, fmt.Sprintf("%s (%s)", c.Key, c.Subject))
 	}
 
 	s.mu.Lock()
@@ -267,15 +267,8 @@ func (s *SessionCredentialStore) Replace(frame SessionCredentials) {
 	s.byKey = next
 	s.mu.Unlock()
 
-	prefix := "Replaced"
-	if first {
-		prefix = "Per-session mode on;"
-	}
-	detail := "none"
-	if len(summary) > 0 {
-		detail = strings.Join(summary, ", ")
-	}
-	s.logger.Info(prefix+" session credentials", "credentials", detail)
+	s.logger.Info("session credentials replaced", "first", first,
+		"count", len(next), "keys", slices.Sorted(maps.Keys(next)))
 }
 
 // PerSessionMode reports whether at least one sessionCredentials frame has arrived.
@@ -603,7 +596,7 @@ func (l *SessionLadder) attempt() {
 	if err != nil {
 		var awaitErr *AwaitingSessionCredentialsError
 		if errors.As(err, &awaitErr) {
-			l.logger.Debug(l.spec.Label()+" waits for session credentials", "key", awaitErr.Key)
+			l.logger.Debug("session waits for session credentials", "label", l.spec.Label(), "key", awaitErr.Key)
 			l.emitReport(ReportedStarting, "", "", "waiting for session credentials")
 			l.later(l.attempt, l.timing.Poll)
 			return
@@ -611,14 +604,15 @@ func (l *SessionLadder) attempt() {
 		var missErr *MissingSessionCredentialError
 		if errors.As(err, &missErr) {
 			msg := fmt.Sprintf("%s not launched: no session credential for '%s'", l.spec.Label(), missErr.Key)
-			l.logger.Warn(msg)
+			l.logger.Warn("session not launched: no session credential",
+				"label", l.spec.Label(), "reason", daemonlog.NoCredential, "key", missErr.Key)
 			l.send(DaemonLog{Level: "WARN", Message: msg})
 			l.emitReport(ReportedFailed, "", "", msg)
 			l.later(l.attempt, l.nextBackoff())
 			return
 		}
 		msg := fmt.Sprintf("%s not launched: %v", l.spec.Label(), err)
-		l.logger.Warn(msg)
+		l.logger.Warn("session not launched: its credentials failed", "label", l.spec.Label(), "reason", daemonlog.LaunchFailed, "err", err)
 		l.emitReport(ReportedFailed, "", "", msg)
 		l.later(l.attempt, l.nextBackoff())
 		return
@@ -628,7 +622,8 @@ func (l *SessionLadder) attempt() {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					l.logger.Warn(l.spec.Label()+": token preflight panicked; launching anyway", "panic", r)
+					l.logger.Warn("token preflight panicked; launching anyway",
+						"label", l.spec.Label(), "reason", daemonlog.Panicked, "panic", daemonlog.Panic(r))
 				}
 			}()
 			l.desk.RefreshCredentials()
@@ -643,13 +638,14 @@ func (l *SessionLadder) attempt() {
 		var notSignedIn *codingagents.AgentNotSignedInError
 		if errors.As(err, &notSignedIn) {
 			msg := l.spec.Label() + " not signed in: run the login command on the runners page"
-			l.logger.Warn(msg)
+			l.logger.Warn("session not launched: harness not signed in", "label", l.spec.Label(), "reason", daemonlog.NotSignedIn)
 			l.send(DaemonLog{Level: "WARN", Message: msg})
 			l.emitReport(ReportedFailed, "", "", msg)
 			l.later(l.attempt, l.timing.NotSignedInRetry)
 			return
 		}
-		l.logger.Warn("did not launch session", "label", l.spec.Label(), "err", err)
+		l.logger.Warn("did not launch session", "label", l.spec.Label(),
+			"reason", daemonlog.Because(err, daemonlog.LaunchFailed), "err", err)
 		if resume != "" && resume == l.spec.PreferredResume() {
 			l.refusedResume = resume
 		}
@@ -676,23 +672,23 @@ func (l *SessionLadder) attempt() {
 		l.restarting = false
 		l.hasPendingExit = false
 		msg := l.spec.Label() + " restarted on its new session credential"
-		l.logger.Info(msg)
+		l.logger.Info("session restarted on its new session credential", "label", l.spec.Label(), "commandId", cmd.ID)
 		l.send(DaemonLog{Level: "INFO", Message: msg})
 	case l.hasPendingExit:
 		msg := fmt.Sprintf("%s relaunched (exit %d)", l.spec.Label(), l.pendingExitCode)
-		l.logger.Info(msg)
+		l.logger.Info("session relaunched", "label", l.spec.Label(), "commandId", cmd.ID, "exitCode", l.pendingExitCode)
 		l.send(DaemonLog{Level: "INFO", Message: msg})
 		l.hasPendingExit = false
 	default:
-		l.logger.Info(l.spec.Label()+" launched", "commandId", cmd.ID)
+		l.logger.Info("session launched", "label", l.spec.Label(), "commandId", cmd.ID)
 	}
 	if resume == "" && (first || whyFresh != "") {
-		why := whyFresh
+		why, code := whyFresh, daemonlog.SessionNotResumed
 		if why == "" {
-			why = "no previous session"
+			why, code = "no previous session", daemonlog.NoPreviousSession
 		}
 		msg := l.spec.Label() + " launched fresh: " + why
-		l.logger.Info(msg)
+		l.logger.Info("session launched fresh", "label", l.spec.Label(), "commandId", cmd.ID, "reason", code, "detail", why)
 		l.send(DaemonLog{Level: "INFO", Message: msg})
 	}
 	l.reportRunning(sessionIDOf(&cmd, resume), "")
@@ -716,7 +712,7 @@ func (l *SessionLadder) poll() {
 			l.terminate()
 		} else if !l.restarting && !l.stopping && l.credentialChanged() {
 			l.restarting = true
-			l.logger.Info(l.spec.Label()+": session credential changed; restarting", "commandId", cmdID)
+			l.logger.Info("session credential changed; restarting", "label", l.spec.Label(), "commandId", cmdID)
 			l.desk.Terminate(cmdID)
 		}
 		detail := ""
@@ -744,7 +740,7 @@ func (l *SessionLadder) poll() {
 	}
 	l.setCommandID("")
 	if !l.spec.Wanted() {
-		l.logger.Info(l.spec.Label()+" stopped", "exitCode", exitCode)
+		l.logger.Info("session stopped", "label", l.spec.Label(), "exitCode", exitCode)
 		l.retire()
 		return
 	}
@@ -767,7 +763,7 @@ func (l *SessionLadder) terminate() {
 	}
 	l.stopping = true
 	cmdID := l.currentCommandID()
-	l.logger.Info(l.spec.Label()+" is no longer wanted; stopping", "commandId", cmdID)
+	l.logger.Info("session is no longer wanted; stopping", "label", l.spec.Label(), "commandId", cmdID)
 	l.desk.Terminate(cmdID)
 	lastSID := ""
 	if l.lastReport != nil && l.lastReport.SessionID != nil {
@@ -1112,7 +1108,7 @@ func (k *SessionKeeper) applyNow(frame Sessions) {
 	order := make([]Session, 0, len(frame.Sessions))
 	for _, s := range frame.Sessions {
 		if _, dup := next[s.Key]; dup {
-			k.logger.Warn("sessions named key twice; keeping first entry", "key", s.Key)
+			k.logger.Warn("sessions named key twice; keeping first entry", "reason", daemonlog.DuplicateKey, "key", s.Key)
 			continue
 		}
 		next[s.Key] = s
