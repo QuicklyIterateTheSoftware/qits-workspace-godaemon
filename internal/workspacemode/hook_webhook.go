@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -39,6 +40,7 @@ type HookWebhook struct {
 	stoppedByDaemon      func(commandID string) bool
 	now                  func() time.Time
 	logger               *slog.Logger
+	launches             http.HandlerFunc
 
 	mu                  sync.Mutex
 	lastByCommand       map[string]AgentActivity
@@ -60,6 +62,8 @@ type HookWebhookOptions struct {
 	StoppedByDaemon      func(commandID string) bool
 	Now                  func() time.Time
 	Logger               *slog.Logger
+	// Launches serves the registration of programs for telemetry; none when nil.
+	Launches http.HandlerFunc
 }
 
 // NewHookWebhook constructs a HookWebhook using opts.
@@ -101,6 +105,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		stoppedByDaemon:      stopped,
 		now:                  now,
 		logger:               logger,
+		launches:             opts.Launches,
 		lastByCommand:        make(map[string]AgentActivity),
 		graceTimers:          make(map[string]*graceEntry),
 		backgroundByCommand:  make(map[string]struct{}),
@@ -109,7 +114,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 
 // Start binds and starts the loopback hook HTTP server.
 func (h *HookWebhook) Start() error {
-	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port}, func(commandID string, body []byte) {
+	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port, Launches: h.launches}, func(commandID string, body []byte) {
 		h.HandleRaw(commandID, body)
 	})
 	if err != nil {

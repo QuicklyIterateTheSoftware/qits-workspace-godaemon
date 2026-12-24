@@ -36,6 +36,7 @@ type WorkLinkProjects struct {
 	inFlight   atomic.Bool
 	mu         sync.RWMutex
 	cached     []string
+	byID       map[string]string
 	refreshDue time.Time
 }
 
@@ -88,6 +89,14 @@ func (p *WorkLinkProjects) Slugs() []string {
 	return cached
 }
 
+// Slug is the slug of the project with this id, or empty while it is not known. It does not block.
+func (p *WorkLinkProjects) Slug(projectID string) string {
+	_ = p.Slugs()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.byID[projectID]
+}
+
 func (p *WorkLinkProjects) refresh() {
 	defer p.inFlight.Store(false)
 	token := ""
@@ -108,7 +117,7 @@ func (p *WorkLinkProjects) refresh() {
 		p.mu.Unlock()
 		return
 	}
-	slugs, err := ParseWorkLinkProjects(body)
+	slugs, byID, err := parseProjects(body)
 	if err != nil {
 		p.mu.Lock()
 		p.refreshDue = p.now().Add(workLinkRetryAfterFailure)
@@ -117,23 +126,31 @@ func (p *WorkLinkProjects) refresh() {
 	}
 	p.mu.Lock()
 	p.cached = slugs
+	p.byID = byID
 	p.refreshDue = p.now().Add(WorkLinkProjectsTTL)
 	p.mu.Unlock()
 }
 
 // ParseWorkLinkProjects extracts sorted, distinct non-blank entries[].project.slug values.
 func ParseWorkLinkProjects(body string) ([]string, error) {
+	slugs, _, err := parseProjects(body)
+	return slugs, err
+}
+
+// parseProjects also answers the slugs by project id.
+func parseProjects(body string) ([]string, map[string]string, error) {
 	var parsed struct {
 		Entries []struct {
 			Project *struct {
+				ID   string `json:"id"`
 				Slug string `json:"slug"`
 			} `json:"project"`
 		} `json:"entries"`
 	}
 	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	seen := make(map[string]struct{}, len(parsed.Entries))
+	seen, byID := make(map[string]struct{}, len(parsed.Entries)), map[string]string{}
 	var out []string
 	for _, entry := range parsed.Entries {
 		if entry.Project == nil {
@@ -143,6 +160,9 @@ func ParseWorkLinkProjects(body string) ([]string, error) {
 		if slug == "" {
 			continue
 		}
+		if entry.Project.ID != "" {
+			byID[entry.Project.ID] = slug
+		}
 		if _, dup := seen[slug]; dup {
 			continue
 		}
@@ -150,7 +170,7 @@ func ParseWorkLinkProjects(body string) ([]string, error) {
 		out = append(out, slug)
 	}
 	sort.Strings(out)
-	return out, nil
+	return out, byID, nil
 }
 
 func defaultWorkLinkFetch(rawURL, bearerToken string) (string, error) {

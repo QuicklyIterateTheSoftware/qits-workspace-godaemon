@@ -18,6 +18,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
@@ -30,7 +31,9 @@ const (
 type RuntimeOptions struct {
 	Logger *slog.Logger
 	// Spans makes the spans of the coarse operations; none when nil.
-	Spans        *telemetry.Spans
+	Spans *telemetry.Spans
+	// Programs takes the telemetry of programs in the workspace; nobody does when nil.
+	Programs     *programs.Relay
 	WorkspaceDir string
 	BaseDir      string
 	AgentsDir    string
@@ -239,7 +242,13 @@ func (r *Runtime) Start(ctx context.Context) error {
 		go r.transcriptPollLoop(ctx, interval)
 	}
 
+	var launches http.HandlerFunc
+	if r.opts.Programs != nil {
+		r.opts.Programs.SetSource(r.programsSource)
+		launches = r.opts.Programs.Register
+	}
 	r.hooks = NewHookWebhook(HookWebhookOptions{
+		Launches:             launches,
 		Port:                 r.cfg.HooksPort,
 		Send:                 r.sendTagged,
 		OnActivity:           r.forwardActivity,
@@ -346,6 +355,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	if r.hooks != nil {
 		r.hooks.Close()
 	}
+	if r.opts.Programs != nil {
+		r.opts.Programs.Close()
+	}
 	if agents != nil {
 		agents.Close()
 	}
@@ -372,6 +384,21 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	r.bgWG.Wait()
 	return nil
+}
+
+// programsSource names where qits-observability keeps the records of this workspace's programs: the
+// source's key, and ws-<id>. The daemon knows its project by the technical id only, so the key is empty
+// until the list of projects came.
+func (r *Runtime) programsSource() (source, workspace string) {
+	id := r.cfg.URL[strings.LastIndex(r.cfg.URL, "/")+1:]
+	if id == "" || strings.Trim(id, "0123456789") != "" {
+		return "", ""
+	}
+	workspace = "ws-" + id
+	if project := r.workLinkProjects.Slug(r.cfg.ProjectID); project != "" && r.cfg.RepoName != "" {
+		source = "_workspace/" + project + "/" + r.cfg.RepoName + "/" + workspace + "/programs"
+	}
+	return source, workspace
 }
 
 func (r *Runtime) startProvisioning() {

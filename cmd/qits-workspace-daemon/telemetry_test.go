@@ -133,9 +133,9 @@ func TestTheSwitchOfTheSpans(t *testing.T) {
 	}
 	for _, mode := range []string{modeProject, ""} {
 		t.Setenv(telemetry.Switch, "true")
-		_, spans, stop := newLogger(mode, os.Getenv)
-		stop()
-		if spans != nil {
+		_, out := newLogger(mode, os.Getenv)
+		out.stop()
+		if out.spans != nil || out.programs != nil {
 			t.Errorf("mode %q makes spans", mode)
 		}
 	}

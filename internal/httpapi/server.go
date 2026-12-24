@@ -26,6 +26,8 @@ const (
 	DefaultHooksPort = 13337
 	// HooksPath is the path served by the coding-agent lifecycle hook webhook.
 	HooksPath = "/hooks/claude-code"
+	// LaunchesPath is where a program registers for telemetry (qits-5126), on the hook port too.
+	LaunchesPath = "/telemetry/launches"
 	// DefaultMaxBodyBytes is the default cap on inbound JSON and hook request bodies (4 MiB).
 	DefaultMaxBodyBytes int64 = 4 << 20
 
@@ -55,6 +57,8 @@ type HooksConfig struct {
 	Port int
 	// MaxBodyBytes caps hook request body size (defaults to 4 MiB).
 	MaxBodyBytes int64
+	// Launches serves POST LaunchesPath. Without it that path is unknown, like any other.
+	Launches http.HandlerFunc
 }
 
 // Server wraps an http.Server bound to a local TCP listener with clean lifecycle methods.
@@ -145,6 +149,10 @@ func NewHooksServer(cfg HooksConfig, handler func(commandID string, body []byte)
 	}
 
 	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Launches != nil && r.Method == http.MethodPost && r.URL.Path == LaunchesPath {
+			cfg.Launches(w, r)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != HooksPath {
 			w.WriteHeader(http.StatusNotFound)
 			return

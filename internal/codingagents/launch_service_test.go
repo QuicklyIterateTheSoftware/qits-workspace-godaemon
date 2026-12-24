@@ -1162,3 +1162,21 @@ func TestAPersonsNameIsNeverAnOption(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestTheSlugOfAProject(t *testing.T) {
+	now := time.Now()
+	wlp := NewWorkLinkProjectsWithFetch("example.eu", func() string { return "tok" }, func(string, string) (string, error) {
+		return `{"entries":[{"project":{"id":"p-1","slug":"alpha"}},{"project":{"slug":"beta"}}]}`, nil
+	}, func() time.Time { return now })
+	if got := wlp.Slug("p-1"); got != "" && got != "alpha" {
+		t.Errorf("got %q", got)
+	}
+	for end := time.Now().Add(2 * time.Second); wlp.Slug("p-1") != "alpha"; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no slug")
+		}
+	}
+	if got := wlp.Slug("p-2") + wlp.Slug(""); got != "" {
+		t.Errorf("a slug of no project: %q", got)
+	}
+}
