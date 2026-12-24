@@ -23,6 +23,12 @@ import (
 // runOnce runs the daemon with its own logger until while returns, and answers its stdout.
 func runOnce(t *testing.T, mode, value string, while func()) string {
 	t.Helper()
+	return runWith(t, mode, value, nil, "daemon idle", while)
+}
+
+// runWith is runOnce with more variables; while begins when the log has ready.
+func runWith(t *testing.T, mode, value string, environment map[string]string, ready string, while func()) string {
+	t.Helper()
 	for _, name := range []string{"QITS_WORKSPACE_DAEMON_URL", "QITS_PROJECTS_DAEMON_URL",
 		"QITS_WORKSPACE_DAEMON_API_TOKEN", "QITS_PROJECTS_DAEMON_API_TOKEN",
 		"QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION", "QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION_PATH",
@@ -31,6 +37,9 @@ func runOnce(t *testing.T, mode, value string, while func()) string {
 	}
 	t.Setenv(envMode, mode)
 	t.Setenv("QITS_WORKSPACE_DAEMON_WORKSPACE_ID", "ws-7")
+	for name, value := range environment {
+		t.Setenv(name, value)
+	}
 	t.Setenv(telemetry.Switch, value)
 	if value == "" {
 		os.Unsetenv(telemetry.Switch)
@@ -54,7 +63,7 @@ func runOnce(t *testing.T, mode, value string, while func()) string {
 	go func() { done <- run(ctx, os.Getenv, nil) }()
 	if while != nil {
 		for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			if text, _ := os.ReadFile(out.Name()); strings.Contains(string(text), "daemon idle") {
+			if text, _ := os.ReadFile(out.Name()); strings.Contains(string(text), ready) {
 				break
 			}
 			if time.Now().After(end) {
@@ -109,11 +118,58 @@ func TestTheSwitch(t *testing.T) {
 	}
 }
 
+func TestTheSwitchOfTheSpans(t *testing.T) {
+	r := receiver.New(t, nil)
+	// No git host is configured, so no checkout is touched, and no one answers at the control socket.
+	environment := map[string]string{"QITS_WORKSPACE_DAEMON_URL": "ws://user:planted-secret@127.0.0.1:1/x",
+		"QITS_WORKSPACE_DAEMON_GIT_BASE_URL": "", "QITS_WORKSPACE_DAEMON_REPO_NAME": "repo-a",
+		"QITS_WORKSPACE_DAEMON_HOOKS_PORT": "0", "QITS_WORKSPACE_CLAUDE_MOUNT": t.TempDir()}
+	once := func(value string) string {
+		return runWith(t, modeWorkspace, value, environment, "initial dial failed", func() {})
+	}
+	off := once("")
+	if n := r.Requests(); n != 0 {
+		t.Fatalf("%d requests while it is off", n)
+	}
+	for _, mode := range []string{modeProject, ""} {
+		t.Setenv(telemetry.Switch, "true")
+		_, spans, stop := newLogger(mode, os.Getenv)
+		stop()
+		if spans != nil {
+			t.Errorf("mode %q makes spans", mode)
+		}
+	}
+	if n := r.Requests(); n != 0 {
+		t.Fatalf("%d requests without the workspace mode", n)
+	}
+	on := once("true")
+	first := func(log string) string {
+		line, _, _ := strings.Cut(log, "\n")
+		return regexp.MustCompile(`"time":"[^"]*"`).ReplaceAllString(line, "")
+	}
+	if strings.Contains(on, "telemetry") || first(on) != first(off) {
+		t.Errorf("the log is\n%s, not\n%s", on, off)
+	}
+	r.Without("planted-secret", receiver.Token, "127.0.0.1")
+	reasons := map[string]string{}
+	for _, span := range r.Spans() {
+		reasons[span.Name] = span.Reason
+		if span.Resource["qits.workspace.id"] != "ws-7" || span.Resource["service.name"] != "qits-workspace-godaemon" {
+			t.Errorf("sent by %v", span.Resource)
+		}
+	}
+	if len(reasons) != 2 || reasons["provision"] != "not_configured" || reasons["control.connect"] != "connection_failed" {
+		t.Errorf("spans %v", reasons)
+	}
+}
+
 // Whatever the daemon starts sees what it saw before: neither the switch nor a setting of OpenTelemetry.
 func TestProgramsSeeNothingOfIt(t *testing.T) {
 	receiver.New(t, nil)
-	const script = `for v in $(compgen -e); do case $v in OTEL_*|` + telemetry.Switch + `) echo "sees $v";; esac; done; echo done`
-	outside := slices.DeleteFunc(os.Environ(), func(entry string) bool { return !strings.HasPrefix(entry, "OTEL_") })
+	const script = `for v in $(compgen -e); do case $v in OTEL_*|TRACE*|BAGGAGE|` + telemetry.Switch + `) echo "sees $v";; esac; done; echo done`
+	outside := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return !strings.HasPrefix(entry, "OTEL_") && !strings.HasPrefix(entry, "TRACE") && !strings.HasPrefix(entry, "BAGGAGE=")
+	})
 	if len(outside) != 0 {
 		t.Skip("this environment has such settings already")
 	}

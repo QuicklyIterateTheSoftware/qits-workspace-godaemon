@@ -29,7 +29,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 	redacted := daemonlog.New(&logs, nil)
 	// This mode exports nothing. Its lines are held to the same list all the same, without the redaction.
 	observability := receiver.New(t, nil)
-	export, stop := telemetry.Start(telemetry.Config{Domain: receiver.Domain, Stdout: redacted,
+	export, _, stop := telemetry.Start(telemetry.Config{Domain: receiver.Domain, Stdout: redacted,
 		Token: func() string { return receiver.Token }})
 	logger := slog.New(slog.NewMultiHandler(redacted.Handler(), export))
 	badURL := "http://user:" + plantedSecret + "@127.0.0.1:1/x"

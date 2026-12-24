@@ -19,6 +19,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/follower"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
 const (
@@ -27,7 +28,9 @@ const (
 
 // RuntimeOptions allows tests and contract fixtures to inject seams into Runtime.
 type RuntimeOptions struct {
-	Logger       *slog.Logger
+	Logger *slog.Logger
+	// Spans makes the spans of the coarse operations; none when nil.
+	Spans        *telemetry.Spans
 	WorkspaceDir string
 	BaseDir      string
 	AgentsDir    string
@@ -289,6 +292,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 				r.shipTranscripts()
 			}
 		},
+		Spans: r.opts.Spans,
 	}, r.logger)
 	r.mu.Lock()
 	r.controlSocket = cs
@@ -377,7 +381,7 @@ func (r *Runtime) startProvisioning() {
 	r.bgWG.Add(1)
 	go func() {
 		defer r.bgWG.Done()
-		ok := ProvisionDir(r.baseDir, r.cfg.ProvisionEnv(), r.sendControl)
+		ok := provisionDir(context.Background(), r.opts.Spans, r.baseDir, r.cfg.ProvisionEnv(), r.sendControl)
 		r.configState.Reload()
 		if ok && !r.closed.Load() {
 			r.startWorkspace()
@@ -481,6 +485,7 @@ func (r *Runtime) syncOrigin(worktrees *AgentWorktrees) *OriginSync {
 		BackoffInitial: time.Duration(r.cfg.AutoPushBackoffInitialMS) * time.Millisecond,
 		BackoffMax:     time.Duration(r.cfg.AutoPushBackoffMaxMS) * time.Millisecond,
 		Logger:         r.logger,
+		Spans:          r.opts.Spans,
 		ProvisionEnv:   r.cfg.ProvisionEnv(),
 	})
 	sync.SetStandingAgent(func() string {
@@ -585,6 +590,7 @@ func (r *Runtime) wireAgents(
 		Configs:      agentConfigs,
 		Plugins:      pluginServiceCache{svc: plugins},
 		Logger:       r.logger,
+		Spans:        r.opts.Spans,
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(
 				seat.Commands,

@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
 // Provisioner constants mirroring Java's Provisioner.
@@ -65,6 +67,13 @@ func Provision(env ProvisionEnv, emit func(Message)) bool {
 // ProvisionDir clones and submodule-materializes workspaceDir using env.
 // It never panics; failures emit ProvisionFailed and return false.
 func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok bool) {
+	return provisionDir(context.Background(), nil, workspaceDir, env, emit)
+}
+
+// provisionDir is ProvisionDir with a span for the whole and for each large step.
+func provisionDir(ctx context.Context, spans *telemetry.Spans, workspaceDir string, env ProvisionEnv, emit func(Message)) (ok bool) {
+	ctx, span := spans.Start(ctx, telemetry.Provision, "repository", env.RepoName)
+	defer span.End()
 	defer func() {
 		if r := recover(); r != nil {
 			emit(ProvisionFailed{
@@ -76,6 +85,7 @@ func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok
 	}()
 	gitBase := GitBase(env, emit)
 	if gitBase == "" {
+		span.Fail(daemonlog.NotConfigured)
 		emit(ProvisionFailed{
 			WorkspaceID: S(env.WorkspaceID),
 			Message: S("no git host: qits.workspace-daemon.git-base-url" +
@@ -83,7 +93,8 @@ func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok
 		})
 		return false
 	}
-	if failure := provisionRoot(workspaceDir, gitBase, env, emit); failure != "" {
+	if failure := provisionRoot(ctx, spans, workspaceDir, gitBase, env, emit); failure != "" {
+		span.Fail(daemonlog.GitFailed)
 		emit(ProvisionFailed{
 			WorkspaceID: S(env.WorkspaceID),
 			Message:     S(failure),
@@ -94,10 +105,11 @@ func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok
 		WorkspaceID: S(env.WorkspaceID),
 		Head:        S(repoHead(workspaceDir)),
 	})
+	span.Succeed()
 	return true
 }
 
-func provisionRoot(workspaceDir, gitBase string, env ProvisionEnv, emit func(Message)) string {
+func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gitBase string, env ProvisionEnv, emit func(Message)) string {
 	gitPath := filepath.Join(workspaceDir, ".git")
 	if _, err := os.Stat(gitPath); err == nil {
 		emit(DaemonLog{
@@ -121,7 +133,7 @@ func provisionRoot(workspaceDir, gitBase string, env ProvisionEnv, emit func(Mes
 			return "could not align the existing checkout with its project-scoped origin"
 		}
 		captureGit(CompleteFetchesArgv(workspaceDir))
-		materializeSubmodules(gitBase, env, workspaceDir, 0, emit)
+		provisionSubmodules(ctx, spans, gitBase, env, workspaceDir, emit)
 		return ""
 	}
 
@@ -130,13 +142,49 @@ func provisionRoot(workspaceDir, gitBase string, env ProvisionEnv, emit func(Mes
 		Level:   S("INFO"),
 		Message: S("self-cloning " + rootURL + " into " + workspaceDir),
 	})
-	cloneExit := RunStreaming(CloneArgv(rootURL, workspaceDir), emit)
+	cloneExit := cloneRoot(ctx, spans, rootURL, workspaceDir, emit)
 	if cloneExit != 0 {
 		return fmt.Sprintf("git clone exited %d (%s)", cloneExit, rootURL)
 	}
 	captureGit(CompleteFetchesArgv(workspaceDir))
-	materializeSubmodules(gitBase, env, workspaceDir, 0, emit)
+	provisionSubmodules(ctx, spans, gitBase, env, workspaceDir, emit)
 	return ""
+}
+
+func cloneRoot(ctx context.Context, spans *telemetry.Spans, rootURL, workspaceDir string, emit func(Message)) int {
+	_, span := spans.Start(ctx, telemetry.ProvisionClone)
+	defer span.End()
+	exit := RunStreaming(CloneArgv(rootURL, workspaceDir), emit)
+	span.Set("exitCode", exit)
+	if exit == 0 {
+		span.Succeed()
+	} else {
+		span.Fail(daemonlog.GitFailed)
+	}
+	return exit
+}
+
+// provisionSubmodules is materializeSubmodules with one span for all of them. One that fails is left
+// out of the checkout, and the provisioning goes on.
+func provisionSubmodules(ctx context.Context, spans *telemetry.Spans, gitBase string, env ProvisionEnv, dir string, emit func(Message)) {
+	_, span := spans.Start(ctx, telemetry.ProvisionSubmodules)
+	defer span.End()
+	count, failed := 0, 0
+	materializeSubmodulesWhere(gitBase, env, dir, 0, func(Submodule) bool {
+		count++
+		return true
+	}, func(m Message) {
+		if l, ok := m.(DaemonLog); ok && V(l.Level) == "WARN" {
+			failed++
+		}
+		emit(m)
+	})
+	span.Set("count", count, "failed", failed)
+	if failed == 0 {
+		span.Succeed()
+	} else {
+		span.Fail(daemonlog.GitFailed)
+	}
 }
 
 // CloneArgv builds the partial clone command line with --progress.

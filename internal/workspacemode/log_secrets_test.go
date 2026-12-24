@@ -137,7 +137,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			var logs bytes.Buffer
 			redacted := daemonlog.New(&logs, nil)
 			observability := receiver.New(t, nil)
-			export, stop := telemetry.Start(telemetry.Config{Domain: receiver.Domain, Stdout: redacted,
+			export, _, stop := telemetry.Start(telemetry.Config{Domain: receiver.Domain, Stdout: redacted,
 				Token: func() string { return receiver.Token }})
 			c.run(t, slog.New(slog.NewMultiHandler(redacted.Handler(), export)))
 			stop()

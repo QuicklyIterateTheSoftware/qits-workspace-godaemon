@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
 // Constants matching Java's AgentRuntime.
@@ -192,6 +194,9 @@ type runtimeAgent struct {
 	launch        *codingagents.AgentLaunchService
 	configDir     string
 	restoreAsked  string
+	restoreSince  time.Time // when the host was first asked, and what it restored since
+	restoredFiles int
+	restoredBytes int64
 	adhoc         bool
 	person        personTurns
 	hooks         map[string]*harnessHooks // by command
@@ -238,6 +243,7 @@ type AgentRuntime struct {
 	plugins       PluginCache
 	inFlight      func(commandID string) bool
 	logger        *slog.Logger
+	spans         *telemetry.Spans
 	heldTurnRetry time.Duration
 
 	messagePatience time.Duration
@@ -267,6 +273,7 @@ type AgentRuntimeConfig struct {
 	Configs      *AgentConfigCheckout
 	Plugins      PluginCache
 	Logger       *slog.Logger
+	Spans        *telemetry.Spans
 	// HeldTurnRetry is how often a turn held for a person is tried again.
 	HeldTurnRetry time.Duration
 }
@@ -304,6 +311,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		plugins:       cfg.Plugins,
 		inFlight:      inFlight,
 		logger:        logger,
+		spans:         cfg.Spans,
 		heldTurnRetry: heldTurnRetry,
 
 		messagePatience: DefaultMessagePatience,
@@ -342,7 +350,44 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	if !isJavaBlank(req.SessionID) && !runtimeSessionIDPattern.MatchString(req.SessionID) {
 		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "Invalid sessionId")
 	}
+	if known := r.agents[req.AgentID]; !ValidAgentID(req.AgentID) || (known != nil && r.runningLocked(known) != nil) {
+		return r.startLocked(context.Background(), req) // nothing to start
+	}
 
+	ctx, span := r.spans.Start(context.Background(), telemetry.AgentStart, "agentId", req.AgentID)
+	defer span.End()
+	started, err := r.startLocked(ctx, req)
+	var missing *SessionMissingError
+	switch {
+	case errors.As(err, &missing):
+		span.Set("result", "restore_wanted")
+		span.Succeed()
+	case err != nil:
+		span.Fail(startReason(err))
+	default:
+		span.Succeed()
+	}
+	return started, err
+}
+
+// startReason is why a start failed.
+func startReason(err error) daemonlog.Reason {
+	var signedOut *codingagents.AgentNotSignedInError
+	var refused *AgentWorktreeError
+	switch {
+	case errors.As(err, &signedOut):
+		return daemonlog.NotSignedIn
+	case !errors.As(err, &refused):
+		return daemonlog.LaunchFailed
+	case refused.Status == http.StatusBadRequest:
+		return daemonlog.InvalidInput
+	case refused.Status == http.StatusServiceUnavailable:
+		return daemonlog.InputNotTaken
+	}
+	return daemonlog.GitFailed
+}
+
+func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (AgentStarted, error) {
 	var directory string
 	if req.Standing {
 		directory = r.worktrees.Base()
@@ -457,19 +502,22 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 		}, nil
 	}
 	if req.Restorable && r.restoreWanted(agent) {
-		agent.restoreAsked = agent.sessionID
-		r.logger.Info("no files for session; asking host to restore copy",
+		if agent.restoreAsked != agent.sessionID {
+			agent.restoreAsked, agent.restoreSince = agent.sessionID, time.Now()
+			agent.restoredFiles, agent.restoredBytes = 0, 0
+		}
+		r.logger.InfoContext(ctx, "no files for session; asking host to restore copy",
 			"agentId", agent.agentID, "sessionId", agent.sessionID, "claudeMount", r.claudeMount)
 		return AgentStarted{}, &SessionMissingError{SessionID: agent.sessionID}
 	}
 	if said == nil {
-		return r.launchLocked(agent, req.Instruction, nil)
+		return r.launchLocked(ctx, agent, req.Instruction, nil)
 	}
 	opening, carried := said.text, said
 	if said.state == MessageTaken {
 		opening, carried = "", nil
 	}
-	started, err := r.launchLocked(agent, opening, carried)
+	started, err := r.launchLocked(ctx, agent, opening, carried)
 	if err != nil {
 		return AgentStarted{}, err
 	}
@@ -513,6 +561,10 @@ func (r *AgentRuntime) RestoreSessionFile(
 	}
 	dir := agent.directory
 	written, werr := r.sessionFiles.Write(dir, sessionID, file, offset, data, last)
+	if werr == nil && written.Restored {
+		agent.restoredFiles++
+		agent.restoredBytes += written.Size
+	}
 	r.mu.Unlock()
 	if werr != nil {
 		var mismatch *OffsetMismatchError
@@ -639,7 +691,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		first = agent.person.held[0]
 		opening = first.text
 	}
-	started, err := r.launchLocked(agent, opening, agent.messageOfTurn(first))
+	started, err := r.launchLocked(context.Background(), agent, opening, agent.messageOfTurn(first))
 	if err != nil {
 		return AgentTurnResult{}, err
 	}
@@ -1046,7 +1098,7 @@ func (r *AgentRuntime) SessionFilesExist(harness codingagents.AgentType, directo
 
 // launchLocked starts the agent's harness. said is the message with an id that opening is, or nil. It
 // releases r.mu meanwhile.
-func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
+func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
 	session := agent.sessionID
 	resume := session != "" && r.SessionFilesExist(agent.harness, agent.directory, session)
 	if session != "" && !resume {
@@ -1054,11 +1106,14 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 		if session == agent.restoreAsked {
 			reason = daemonlog.RestoreIncomplete
 		}
-		r.logger.Info("starting new session (files missing)",
+		r.logger.InfoContext(ctx, "starting new session (files missing)",
 			"agentId", agent.agentID, "sessionId", session, "claudeMount", r.claudeMount, "reason", reason)
 	} else if resume && session == agent.restoreAsked {
-		r.logger.Info("resuming session from host copy",
+		r.logger.InfoContext(ctx, "resuming session from host copy",
 			"agentId", agent.agentID, "sessionId", session)
+	}
+	if session != "" && session == agent.restoreAsked {
+		r.restored(agent, resume)
 	}
 	agent.restoreAsked = ""
 
@@ -1083,6 +1138,12 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 	}
 	agent.person.atPrompt = ""
 	agent.person.opening = !isJavaBlank(opening)
+	result := "new"
+	if resume {
+		result = "resumed"
+	}
+	_, span := r.spans.Start(ctx, telemetry.AgentLaunch, "agentId", agent.agentID, "mode", string(agent.mode), "result", result)
+	defer span.End()
 	// Release r.mu while calling into AgentLaunchService: the seatFor closures
 	// (environment, ownedSession, harness, launched) re-acquire r.mu.
 	launch := agent.launch
@@ -1100,6 +1161,7 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 		said.giving = false
 	}
 	if err != nil {
+		span.Fail(startReason(err))
 		return AgentStarted{}, err
 	}
 	agent.commandID = cmd.ID
@@ -1116,6 +1178,8 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 		r.givenLocked(agent, said, cmd.ID)
 	}
 	r.retryHeldLocked(agent)
+	span.Set("harness", string(agent.harness), "commandId", cmd.ID, "sessionId", agent.sessionID)
+	span.Succeed()
 	return AgentStarted{
 		AgentID:   agentID,
 		Path:      dir,
@@ -1124,6 +1188,19 @@ func (r *AgentRuntime) launchLocked(agent *runtimeAgent, opening string, said *a
 		Resumed:   resume,
 		SessionID: optStrPtr(agent.sessionID),
 	}, nil
+}
+
+// restored makes the span of a session's restore, from the first question to the host until the start
+// that no longer waits for it.
+func (r *AgentRuntime) restored(agent *runtimeAgent, complete bool) {
+	_, span := r.spans.StartAt(context.Background(), agent.restoreSince, telemetry.SessionRestore,
+		"agentId", agent.agentID, "sessionId", agent.sessionID, "count", agent.restoredFiles, "bytes", agent.restoredBytes)
+	defer span.End()
+	if complete {
+		span.Succeed()
+	} else {
+		span.Fail(daemonlog.RestoreIncomplete)
+	}
 }
 
 func (r *AgentRuntime) seatFor(agent *runtimeAgent, entity *codingagents.EntityFacts) AgentSeat {

@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -464,7 +465,7 @@ func (r *AgentRuntime) openWithLocked(agent *runtimeAgent, m *agentMessage) (Age
 			first = nil
 		}
 	}
-	if _, err := r.launchLocked(agent, opening, first); err != nil {
+	if _, err := r.launchLocked(context.Background(), agent, opening, first); err != nil {
 		return AgentTurnResult{}, err
 	}
 	if left != nil {

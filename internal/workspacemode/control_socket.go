@@ -9,6 +9,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/dial"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/tunnel"
 )
 
@@ -27,6 +28,7 @@ type ControlSocketHandlers struct {
 	OnReportHooks func()
 	OnShipConnect func()
 	OnRunCommand  func(cmd RunCommand, emit func(Message))
+	Spans         *telemetry.Spans
 }
 
 // ControlSocket manages the persistent outbound WebSocket control connection
@@ -83,6 +85,7 @@ func NewControlSocket(cfg Config, handlers ControlSocketHandlers, logger *slog.L
 		MaxBackoff:        maxBackoff,
 		BootDialCap:       dial.DefaultBootDialCap,
 		Logger:            logger,
+		Spans:             handlers.Spans,
 		IsSticky:          isStickyFrame,
 		OnConnect:         cs.onConnect,
 		OnMessage:         cs.onMessage,

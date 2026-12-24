@@ -1,5 +1,6 @@
-// Package telemetry sends the daemon's own log to the platform's qits-observability (qits-5124). The
-// container's log stays complete; what leaves is a choice of it, made by export.go.
+// Package telemetry sends the daemon's own log and a few spans to the platform's qits-observability
+// (qits-5124). The container's log stays complete; what leaves is a choice, made by export.go for the log
+// and by spans.go for the spans.
 package telemetry
 
 import (
@@ -7,15 +8,16 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/trace/noop"
 	"qits.wohlben.eu/qits-integrations-golib/telemetry"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 // Switch turns the export on, with the value "true" only. qits-workspaces sets it, and never on a
@@ -40,12 +42,12 @@ type Config struct {
 	Stdout *slog.Logger
 }
 
-// Start answers the handler that exports, and what stops it within stopTimeout. The handler is nil
-// when there is no export. Nothing here waits for the network but stop.
-func Start(cfg Config) (handler slog.Handler, stop func()) {
+// Start answers the handler that exports the log, what makes the spans, and what stops both within
+// stopTimeout. The first two are nil when there is no export. Nothing here waits for the network but stop.
+func Start(cfg Config) (handler slog.Handler, spans *Spans, stop func()) {
 	if cfg.Domain == "" {
 		cfg.Stdout.Warn("no telemetry: no platform domain", "reason", daemonlog.NotConfigured)
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
 	failures := &failureLog{stdout: cfg.Stdout, now: time.Now}
 	otel.SetErrorHandler(failures)
@@ -56,6 +58,7 @@ func Start(cfg Config) (handler slog.Handler, stop func()) {
 			attributes[key] = value
 		}
 	}
+	seal()
 	shutdown, err := telemetry.Setup(context.Background(), telemetry.Options{
 		Endpoint:           "https://observability.qits." + cfg.Domain + "/observability/api/otel",
 		Tokens:             tokenFunc(cfg.Token),
@@ -69,12 +72,12 @@ func Start(cfg Config) (handler slog.Handler, stop func()) {
 	})
 	if err != nil {
 		cfg.Stdout.Warn("no telemetry", "reason", daemonlog.NotConfigured, "err", err)
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
-	// No spans yet, not even from a library that would make some.
-	otel.SetTracerProvider(noop.NewTracerProvider())
+	spans = &Spans{tracer: otel.Tracer(serviceName), redact: redact.ForLog(os.Environ()).Text}
+	seal()
 
-	return exportOnly{telemetry.Logger(serviceName).Handler()}, func() {
+	return exportOnly{telemetry.Logger(serviceName).Handler()}, spans, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 		defer cancel()
 		collector.stopping(cancel)

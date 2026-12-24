@@ -5,6 +5,7 @@ package receiver
 import (
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"maps"
@@ -15,9 +16,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	collog "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	coltrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	common "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -27,8 +31,9 @@ const (
 	// Token is what the receiver's tests send with.
 	Token = "fake-token-of-the-daemon-0123456789"
 
-	host = "observability.qits." + Domain + ":443"
-	path = "/observability/api/otel/v1/logs"
+	host   = "observability.qits." + Domain + ":443"
+	logs   = "/observability/api/otel/v1/logs"
+	traces = "/observability/api/otel/v1/traces"
 )
 
 // Receiver keeps what reaches it.
@@ -46,6 +51,23 @@ type Record struct {
 	Message    string
 	Attributes map[string]string
 	Resource   map[string]string
+	TraceID    string
+	SpanID     string
+}
+
+// Span is one exported span. Reason is its status description, Failed says that the status is Error.
+type Span struct {
+	Name       string
+	Failed     bool
+	Reason     string
+	Attributes map[string]string
+	Resource   map[string]string
+	TraceID    string
+	SpanID     string
+	ParentID   string
+	Took       time.Duration
+	// Extras is how many events and links it has.
+	Extras int
 }
 
 // New starts a receiver that answers with answer, or with 200, and makes it the only host the process
@@ -136,7 +158,7 @@ func (r *Receiver) Raw() string {
 	return all.String()
 }
 
-// Without fails the test unless something came, all of it log records, and none of unwanted is in the bytes.
+// Without fails the test unless log records came, and none of unwanted is in the bytes of anything.
 func (r *Receiver) Without(unwanted ...string) {
 	r.t.Helper()
 	if len(r.Records()) == 0 {
@@ -149,13 +171,16 @@ func (r *Receiver) Without(unwanted ...string) {
 	}
 }
 
-// Records decodes what came. Anything but logs fails the test.
+// Records decodes the log records that came. Anything but logs and spans fails the test.
 func (r *Receiver) Records() []Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []Record
 	for i, body := range r.bodies {
-		if r.calls[i] != path {
+		if r.calls[i] == traces {
+			continue
+		}
+		if r.calls[i] != logs {
 			r.t.Errorf("a request to %s", r.calls[i])
 			continue
 		}
@@ -168,7 +193,45 @@ func (r *Receiver) Records() []Record {
 			of := texts(resource.Resource.Attributes)
 			for _, scope := range resource.ScopeLogs {
 				for _, record := range scope.LogRecords {
-					out = append(out, Record{record.SeverityText, record.Body.GetStringValue(), texts(record.Attributes), maps.Clone(of)})
+					out = append(out, Record{record.SeverityText, record.Body.GetStringValue(), texts(record.Attributes), maps.Clone(of),
+						hex.EncodeToString(record.TraceId), hex.EncodeToString(record.SpanId)})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Spans decodes the spans that came, in the order in which they ended.
+func (r *Receiver) Spans() []Span {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Span
+	for i, body := range r.bodies {
+		if r.calls[i] != traces {
+			continue
+		}
+		var request coltrace.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &request); err != nil {
+			r.t.Errorf("%v", err)
+			continue
+		}
+		for _, resource := range request.ResourceSpans {
+			of := texts(resource.Resource.Attributes)
+			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					out = append(out, Span{
+						Name:       span.Name,
+						Failed:     span.Status.GetCode() == tracepb.Status_STATUS_CODE_ERROR,
+						Reason:     span.Status.GetMessage(),
+						Attributes: texts(span.Attributes),
+						Resource:   maps.Clone(of),
+						TraceID:    hex.EncodeToString(span.TraceId),
+						SpanID:     hex.EncodeToString(span.SpanId),
+						ParentID:   hex.EncodeToString(span.ParentSpanId),
+						Took:       time.Duration(span.EndTimeUnixNano - span.StartTimeUnixNano),
+						Extras:     len(span.Events) + len(span.Links),
+					})
 				}
 			}
 		}

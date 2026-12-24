@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
@@ -43,7 +44,7 @@ func start(t *testing.T, token func() string) (logger *slog.Logger, stop func(),
 	t.Helper()
 	out = &syncBuffer{}
 	stdout := daemonlog.New(out, nil)
-	export, stop := Start(Config{Domain: receiver.Domain, Token: token, Stdout: stdout,
+	export, _, stop := Start(Config{Domain: receiver.Domain, Token: token, Stdout: stdout,
 		Attributes: map[string]string{"service.version": "1.2.3", "qits.workspace.id": "ws-1", "qits.project.id": ""}})
 	if export == nil {
 		t.Fatal(out)
@@ -123,7 +124,7 @@ func TestStdoutIsTheSameWithAndWithoutTheExport(t *testing.T) {
 	receiver.New(t, nil)
 	_, stop, _ := start(t, fixed)
 	defer stop()
-	export, stopSecond := Start(Config{Domain: receiver.Domain, Token: fixed, Stdout: slog.New(slog.DiscardHandler)})
+	export, _, stopSecond := Start(Config{Domain: receiver.Domain, Token: fixed, Stdout: slog.New(slog.DiscardHandler)})
 	defer stopSecond()
 	write := func(also ...slog.Handler) string {
 		var out bytes.Buffer
@@ -186,14 +187,16 @@ func TestARefusalIsSaidOnceAndPauses(t *testing.T) {
 	}
 }
 
-func TestNoSpanIsMade(t *testing.T) {
+func TestALibrarysSpanDoesNotLeave(t *testing.T) {
 	r := receiver.New(t, nil)
 	_, stop, _ := start(t, fixed)
-	_, span := otel.Tracer("a library").Start(context.Background(), "a request")
-	if span.IsRecording() {
-		t.Error("a span records")
+	for _, tracer := range []trace.Tracer{early, otel.Tracer("a library")} {
+		_, span := tracer.Start(context.Background(), "a request")
+		if span.IsRecording() {
+			t.Error("a span records")
+		}
+		span.End()
 	}
-	span.End()
 	stop()
 	if r.Requests() != 0 {
 		t.Errorf("%d requests", r.Requests())
@@ -278,7 +281,7 @@ func TestFailuresAreSaidOnceAMinute(t *testing.T) {
 
 func TestWithoutADomainThereIsNoExport(t *testing.T) {
 	var out bytes.Buffer
-	export, stop := Start(Config{Stdout: daemonlog.New(&out, nil)})
+	export, _, stop := Start(Config{Stdout: daemonlog.New(&out, nil)})
 	stop()
 	if export != nil || !strings.Contains(out.String(), "no platform domain") {
 		t.Error(&out)

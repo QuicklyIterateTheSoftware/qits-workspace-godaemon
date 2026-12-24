@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
 const (
@@ -57,6 +58,8 @@ type Config struct {
 	QueueCap    int
 
 	Logger *slog.Logger
+	// Spans, when set, gets one span for each attempt to connect.
+	Spans *telemetry.Spans
 
 	// IsSticky optionally classifies messages passed to Send as sticky (never dropped,
 	// retained across reconnects until written).
@@ -411,10 +414,28 @@ func (c *Client) dialOptions() *websocket.DialOptions {
 	return opts
 }
 
-func (c *Client) dialAndServe(runCtx context.Context, _ int) (bool, error) {
+func (c *Client) connect(runCtx context.Context, attempt int) (*websocket.Conn, error) {
+	_, span := c.cfg.Spans.Start(runCtx, telemetry.ControlConnect, "attempt", attempt)
+	defer span.End()
 	dialCtx, dialCancel := context.WithTimeout(runCtx, c.cfg.ConnectTimeout)
-	conn, _, err := websocket.Dial(dialCtx, c.cfg.URL, c.dialOptions())
-	dialCancel()
+	defer dialCancel()
+	conn, answer, err := websocket.Dial(dialCtx, c.cfg.URL, c.dialOptions())
+	if answer != nil {
+		span.Set("status", answer.StatusCode)
+	}
+	switch {
+	case err == nil:
+		span.Succeed()
+	case runCtx.Err() != nil:
+		span.Cancel()
+	default:
+		span.Fail(daemonlog.Because(err, daemonlog.ConnectionFailed))
+	}
+	return conn, err
+}
+
+func (c *Client) dialAndServe(runCtx context.Context, attempt int) (bool, error) {
+	conn, err := c.connect(runCtx, attempt)
 	if err != nil {
 		return false, err
 	}

@@ -36,6 +36,13 @@ func (h exportOnly) WithAttrs(attrs []slog.Attr) slog.Handler {
 // WithGroup leaves the group's name out; its attributes meet the same list.
 func (h exportOnly) WithGroup(string) slog.Handler { return h }
 
+func cut(text string) string {
+	if runes := []rune(text); len(runes) > maxValue {
+		return string(runes[:maxValue])
+	}
+	return text
+}
+
 func listed(attrs []slog.Attr) (out []slog.Attr) {
 	for _, a := range attrs {
 		value := a.Value.Resolve()
@@ -46,9 +53,7 @@ func listed(attrs []slog.Attr) (out []slog.Attr) {
 			value = slog.StringValue(fmt.Sprint(value.Any()))
 		}
 		if value.Kind() == slog.KindString {
-			if text := []rune(value.String()); len(text) > maxValue {
-				value = slog.StringValue(string(text[:maxValue]))
-			}
+			value = slog.StringValue(cut(value.String()))
 		}
 		out = append(out, slog.Attr{Key: a.Key, Value: value})
 	}

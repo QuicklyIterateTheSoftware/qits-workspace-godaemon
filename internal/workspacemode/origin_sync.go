@@ -2,6 +2,7 @@ package workspacemode
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
 // AgentCredentialEnv is the sole env var read from an agent's environment for git pushes.
@@ -108,6 +110,7 @@ type OriginSync struct {
 	now              func() time.Time
 	gitTimeout       time.Duration
 	logger           *slog.Logger
+	spans            *telemetry.Spans
 	provisionEnv     ProvisionEnv
 
 	standingMu    sync.RWMutex
@@ -145,6 +148,7 @@ type OriginSyncConfig struct {
 	GitTimeout       time.Duration
 	Now              func() time.Time
 	Logger           *slog.Logger
+	Spans            *telemetry.Spans
 	// ProvisionEnv lets a sync initialise submodules that origin adds after provisioning.
 	ProvisionEnv ProvisionEnv
 }
@@ -189,6 +193,7 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 		gitTimeout:       gitTimeout,
 		now:              now,
 		logger:           logger,
+		spans:            cfg.Spans,
 		provisionEnv:     cfg.ProvisionEnv,
 		fetchWake:        make(chan struct{}, 1),
 		pushWake:         make(chan struct{}, 1),
@@ -486,13 +491,23 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 	}
 	s.cleared("push:" + target.where)
 
+	ctx, span := s.spans.Start(context.Background(), telemetry.Push,
+		"agentId", agentID, "repository", target.name, "branch", branch)
+	defer span.End()
 	res := s.Push(target.dir, map[string]string{AgentCredentialEnv: token}, branch)
 	if s.closed.Load() {
+		span.Cancel()
 		return nil
 	}
+	span.Set("result", res.Outcome.String())
 	subject := fmt.Sprintf("push-failed:%s:%s:%s", agentID, target.where, branch)
 	switch res.Outcome {
 	case PushOutcomePushed, PushOutcomeDiverged:
+		if res.Outcome == PushOutcomePushed {
+			span.Succeed()
+		} else {
+			span.Fail(daemonlog.PushRefused)
+		}
 		s.stateMu.Lock()
 		s.handled[key] = head
 		delete(s.failing, key)
@@ -515,8 +530,10 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		case PushOutcomeFailed:
 			reason = daemonlog.PushNoAnswer
 		}
+		span.Set("failures", failures)
+		span.Fail(reason)
 		if s.warnDue(subject, res.Outcome.String()+" "+res.Message) {
-			s.logger.Warn("push failed", "reason", reason, "branch", branch,
+			s.logger.WarnContext(ctx, "push failed", "reason", reason, "branch", branch,
 				"repository", target.name, "target", target.where, "agentId", agentID,
 				"failures", failures, "retrySeconds", int(wait.Seconds()), "err", res.Message)
 		}

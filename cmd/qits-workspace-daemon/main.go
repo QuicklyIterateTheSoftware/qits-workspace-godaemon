@@ -58,19 +58,19 @@ func runRuntime(ctx context.Context, rt daemonRuntime, mode string, logger *slog
 	return 0
 }
 
-// newLogger answers the process's log, and what ends its export. Only a workspace's daemon exports: the
+// newLogger answers the process's log, what makes its spans, and what ends the export of both. Only a workspace's daemon exports: the
 // project mode runs in containers of qits-projects, which are not to send.
-func newLogger(mode string, getenv func(string) string) (*slog.Logger, func()) {
+func newLogger(mode string, getenv func(string) string) (*slog.Logger, *telemetry.Spans, func()) {
 	environ := os.Environ()
 	on := mode == modeWorkspace && getenv(telemetry.Switch) == "true"
 	// No program that the daemon starts inherits the switch, so a daemon among them does not export.
 	_ = os.Unsetenv(telemetry.Switch)
 	stdout := daemonlog.New(os.Stdout, environ)
 	if !on {
-		return stdout, func() {}
+		return stdout, nil, func() {}
 	}
 	cfg := workspacemode.LoadConfig(getenv)
-	export, stop := telemetry.Start(telemetry.Config{
+	export, spans, stop := telemetry.Start(telemetry.Config{
 		Domain: cfg.Domain,
 		Token:  func() string { return workspacemode.LoadConfig(getenv).Token },
 		Attributes: map[string]string{
@@ -82,16 +82,17 @@ func newLogger(mode string, getenv func(string) string) (*slog.Logger, func()) {
 		Stdout: stdout,
 	})
 	if export == nil {
-		return stdout, stop
+		return stdout, nil, stop
 	}
-	return daemonlog.New(os.Stdout, environ, export), stop
+	return daemonlog.New(os.Stdout, environ, export), spans, stop
 }
 
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
 	mode := selectMode(getenv)
+	var spans *telemetry.Spans
 	if logger == nil {
 		var stopExport func()
-		logger, stopExport = newLogger(mode, getenv)
+		logger, spans, stopExport = newLogger(mode, getenv)
 		defer stopExport()
 		slog.SetDefault(logger)
 		log.SetFlags(0)
@@ -123,7 +124,7 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 
 	case modeWorkspace:
 		cfg := workspacemode.LoadConfigFromEnv()
-		rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger})
+		rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger, Spans: spans})
 		if err != nil {
 			logger.Error("failed to initialize workspace mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
 			return 1
