@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
@@ -225,7 +226,7 @@ func TestTheSpansOfAnAgent(t *testing.T) {
 	launch := func(result string, started AgentStarted) map[string]string {
 		out := map[string]string{"agentId": "a1", "mode": "CHAT", "result": result}
 		if started.Launched {
-			out["harness"], out["commandId"], out["sessionId"] = string(codingagents.AgentTypeClaude), started.CommandID, V(started.SessionID)
+			out["harness"], out["commandId"], out["sessionId"] = apigen.AgentTypeClaude.String(), started.CommandID, V(started.SessionID)
 			if out["sessionId"] == "" {
 				delete(out, "sessionId")
 			}
@@ -234,7 +235,7 @@ func TestTheSpansOfAnAgent(t *testing.T) {
 	}
 	stop := func(id string) {
 		store.Update(id, func(c commands.Command) commands.Command {
-			c.Status = commands.CommandStatusExited
+			c.Status = apigen.CommandStatusExited
 			return c
 		})
 	}

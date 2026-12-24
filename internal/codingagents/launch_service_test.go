@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
@@ -28,7 +29,7 @@ func (c fakeCheckout) Branch() string     { return c.branch }
 func (c fakeCheckout) CommitHash() string { return c.commit }
 
 type fakeDefaults struct {
-	agentType        AgentType
+	agentType        apigen.AgentType
 	activityTracking bool
 	refinementModel  string
 	configs          *AgentSurfaceConfigurations
@@ -42,16 +43,16 @@ type fakeDefaults struct {
 	platformDomain   string
 }
 
-func (d fakeDefaults) DefaultAgentType() AgentType {
-	if d.agentType == "" {
-		return AgentTypeClaude
+func (d fakeDefaults) DefaultAgentType() apigen.AgentType {
+	if d.agentType.IsZero() {
+		return apigen.AgentTypeClaude
 	}
 	return d.agentType
 }
 func (d fakeDefaults) ActivityTrackingEnabled() bool { return d.activityTracking }
 func (d fakeDefaults) RefinementModel() string       { return d.refinementModel }
-func (d fakeDefaults) Resolve(req AgentType) AgentType {
-	if req != "" {
+func (d fakeDefaults) Resolve(req apigen.AgentType) apigen.AgentType {
+	if !req.IsZero() {
 		return req
 	}
 	return d.DefaultAgentType()
@@ -250,13 +251,13 @@ func (f *fakeAgentCommands) AgentTypeForSession(sessionID string) (string, bool)
 // --- Tests for errors.go ---
 
 func TestErrorsFormatting(t *testing.T) {
-	if got := NewAgentNotSignedInError(AgentTypeClaude).Error(); !strings.Contains(got, "Claude Code") {
+	if got := NewAgentNotSignedInError(apigen.AgentTypeClaude).Error(); !strings.Contains(got, "Claude Code") {
 		t.Fatalf("unexpected claude error: %s", got)
 	}
-	if got := NewAgentNotSignedInError(AgentTypeKimi).Error(); !strings.Contains(got, "Kimi Code") {
+	if got := NewAgentNotSignedInError(apigen.AgentTypeKimi).Error(); !strings.Contains(got, "Kimi Code") {
 		t.Fatalf("unexpected kimi error: %s", got)
 	}
-	if got := NewAgentNotSignedInError(AgentType("OTHER")).Error(); !strings.Contains(got, "the coding agent") {
+	if got := NewAgentNotSignedInError(apigen.AgentType{}).Error(); !strings.Contains(got, "the coding agent") {
 		t.Fatalf("unexpected default error: %s", got)
 	}
 	if got := NewClaudeLoginHeldByEgressError().Error(); !strings.Contains(got, "qits-egress") {
@@ -369,7 +370,7 @@ func TestHarnessCapabilityService(t *testing.T) {
 	if first[1].Authenticated || !first[1].ModelsEnumerated || !slices.Equal(first[1].Models, []string{"m1", "m2"}) {
 		t.Fatalf("unexpected kimi report: %+v", first[1])
 	}
-	if !first[2].Authenticated || first[2].Harness != AgentTypeAgy || first[2].HarnessVersion != "1.6.4" ||
+	if !first[2].Authenticated || first[2].Harness != apigen.AgentTypeAgy || first[2].HarnessVersion != "1.6.4" ||
 		!first[2].EffortSupported || !slices.Equal(first[2].EffortLevels, AgyEffortLevels) ||
 		!first[2].ModelsEnumerated || !slices.Equal(first[2].Models, []string{"gemini-4-neon-high", "claude-opus-5-5-high"}) {
 		t.Fatalf("unexpected agy report: %+v", first[2])
@@ -386,19 +387,19 @@ func TestHarnessCapabilityService(t *testing.T) {
 
 	// Unknown harness + nil auth + unavailable checkout + default probeEnvironment.
 	svcNil := NewHarnessCapabilityService(runner, nil, "", ws)
-	unk := svcNil.Report(AgentType("UNKNOWN"))
+	unk := svcNil.Report(apigen.AgentType{})
 	if !unk.ProbeFailed || unk.Authenticated {
 		t.Fatalf("unexpected unknown report: %+v", unk)
 	}
-	if env := svcNil.probeEnvironment(AgentType("UNKNOWN")); env != nil {
+	if env := svcNil.probeEnvironment(apigen.AgentType{}); env != nil {
 		t.Fatalf("expected nil env, got %v", env)
 	}
 	svcMount := NewHarnessCapabilityService(runner, NewAgentAuthStatus(runner, mount, filepath.Join(ws, "missing")), mount, ws)
-	unavail := svcMount.Report(AgentTypeClaude)
+	unavail := svcMount.Report(apigen.AgentTypeClaude)
 	if unavail.Authenticated || !strings.Contains(unavail.AuthDetail, "Could not be checked") {
 		t.Fatalf("unexpected unavailable checkout report: %+v", unavail)
 	}
-	if env := svcMount.probeEnvironment(AgentType("UNKNOWN")); env != nil {
+	if env := svcMount.probeEnvironment(apigen.AgentType{}); env != nil {
 		t.Fatalf("expected nil env for unknown harness, got %v", env)
 	}
 }
@@ -417,7 +418,7 @@ func TestPromptRefinementService(t *testing.T) {
 			return ProcessResult{ExitCode: 0, Stdout: "  Fix the bug.\n"}
 		},
 	}
-	svc := NewPromptRefinementService(runner, fakeCheckout{branch: "feat/x"}, fakeDefaults{agentType: AgentTypeClaude}, mount, ws)
+	svc := NewPromptRefinementService(runner, fakeCheckout{branch: "feat/x"}, fakeDefaults{agentType: apigen.AgentTypeClaude}, mount, ws)
 
 	if _, err := svc.Refine("   ", ""); err == nil {
 		t.Fatal("expected error for blank transcript")
@@ -431,7 +432,7 @@ func TestPromptRefinementService(t *testing.T) {
 	kimiRunner := &fakeRunner{fn: func(_ []string, _ string, _ map[string]string) ProcessResult {
 		return ProcessResult{ExitCode: 0, Stdout: "Refined"}
 	}}
-	kimiSvc := NewPromptRefinementService(kimiRunner, nil, fakeDefaults{agentType: AgentTypeKimi, refinementModel: "k2"}, mount, ws)
+	kimiSvc := NewPromptRefinementService(kimiRunner, nil, fakeDefaults{agentType: apigen.AgentTypeKimi, refinementModel: "k2"}, mount, ws)
 	if got, err := kimiSvc.Refine("do thing", "goal"); err != nil || got != "Refined" {
 		t.Fatalf("kimi refine got %q err=%v", got, err)
 	}
@@ -459,7 +460,7 @@ func TestPromptRefinementService(t *testing.T) {
 	if _, err := NewPromptRefinementService(emptyRunner, nil, nil, "", ws).Refine("hi", "pre"); err == nil || !strings.Contains(err.Error(), "no output") {
 		t.Fatalf("expected empty output error, got %v", err)
 	}
-	if _, err := NewPromptRefinementService(emptyRunner, nil, fakeDefaults{agentType: AgentType("BAD")}, "", ws).Refine("hi", ""); err == nil {
+	if _, err := NewPromptRefinementService(emptyRunner, nil, fakeDefaults{agentType: apigen.AgentType{}}, "", ws).Refine("hi", ""); err == nil {
 		t.Fatal("expected unknown agent error")
 	}
 }
@@ -621,7 +622,7 @@ func TestCommandsAgentCommandsAdapter(t *testing.T) {
 	// Launch a real fast interactive command to exercise LaunchAgent + typeTurn + ReportAgentSession.
 	cmd, err := adapter.LaunchAgent("echo-cat", "cat", true, nil, "cmd-adapt-1", &commands.AgentSessionRef{
 		SessionID:  "00000000-0000-4000-8000-000000000010",
-		Source:     commands.AgentSessionSourcePinned,
+		Source:     apigen.AgentSessionSourcePinned,
 		RecordedAt: time.Now().UTC(),
 	}, nil, commands.AgentLaunchMetadata{AgentType: "CLAUDE", AgentSurface: "epic.agent"})
 	if err != nil {
@@ -723,7 +724,7 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defaults := fakeDefaults{
-		agentType:        AgentTypeClaude,
+		agentType:        apigen.AgentTypeClaude,
 		activityTracking: true,
 		configs:          NewAgentSurfaceConfigurations(doc),
 		ambientFacts:     map[string]string{"project": "qits"},
@@ -760,17 +761,17 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	if _, err := svc.Launch(AgentLaunchRequest{}); err == nil {
 		t.Fatal("expected missing scope error")
 	}
-	if _, err := svc.Launch(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat, Environment: map[string]string{"1BAD": "v"}}); err == nil {
+	if _, err := svc.Launch(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat, Environment: map[string]string{"1BAD": "v"}}); err == nil {
 		t.Fatal("expected invalid env error")
 	}
-	if _, err := svc.Launch(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat, Fork: true}); err == nil {
+	if _, err := svc.Launch(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat, Fork: true}); err == nil {
 		t.Fatal("expected fork requires resumeSessionId error")
 	}
 
 	// Launch chat via Launch().
 	chatCmd, err := svc.Launch(AgentLaunchRequest{
 		Scope:          AgentMcpScopeProject,
-		Surface:        AgentSurfaceEpicChat,
+		Surface:        apigen.AgentSurfaceEpicChat,
 		InitialContext: "extra context",
 		AgentConfigDir: agentDir,
 		Environment:    map[string]string{secrets.Token: "launch-tok", "EMPTY_DROP": ""},
@@ -824,8 +825,8 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	// Launch interactive with RemoteControl + OnActivity + SetBlocked + SetBlockedWithSource.
 	intCmd, err := svc.Launch(AgentLaunchRequest{
 		Scope:             AgentMcpScopeProject,
-		Surface:           AgentSurfaceProjectWork,
-		Mode:              AgentLaunchModeInteractive,
+		Surface:           apigen.AgentSurfaceProjectWork,
+		Mode:              apigen.AgentLaunchModeInteractive,
 		DeliverTaskPrompt: true,
 		InitialContext:    "ctx",
 	})
@@ -858,7 +859,7 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	// OnActivity ENDED drops tracking.
 	intCmd2, err := svc.LaunchInteractive(AgentLaunchRequest{
 		Scope:   AgentMcpScopeProject,
-		Surface: AgentSurfaceProjectWork,
+		Surface: apigen.AgentSurfaceProjectWork,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -871,7 +872,7 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	open := func(text string) string {
 		t.Helper()
 		if _, err := svc.LaunchInteractive(AgentLaunchRequest{
-			Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat, InitialContext: text,
+			Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat, InitialContext: text,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -890,7 +891,7 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	// Nothing is typed into a person's terminal to rename it.
 	typed := len(fcmd.guardedCalls)
 	person, err := svc.LaunchInteractive(AgentLaunchRequest{
-		Scope: AgentMcpScopeProject, Surface: AgentSurfaceProjectWork, PersonLed: true,
+		Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceProjectWork, PersonLed: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -913,17 +914,17 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	_ = autoCmd
 
 	// LaunchLogin Claude & Kimi & egress-held error.
-	if _, err := svc.LaunchLogin(AgentTypeClaude); err != nil {
+	if _, err := svc.LaunchLogin(apigen.AgentTypeClaude); err != nil {
 		t.Fatalf("LaunchLogin claude failed: %v", err)
 	}
-	if _, err := svc.LaunchLogin(AgentTypeKimi); err != nil {
+	if _, err := svc.LaunchLogin(apigen.AgentTypeKimi); err != nil {
 		t.Fatalf("LaunchLogin kimi failed: %v", err)
 	}
 	credDir := filepath.Join(mount, ".claude")
 	_ = os.MkdirAll(credDir, 0o755)
 	_ = os.WriteFile(filepath.Join(credDir, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"qits-egress-placeholder"}}`), 0o644)
 	var heldErr *ClaudeLoginHeldByEgressError
-	if _, err := svc.LaunchLogin(AgentTypeClaude); !errors.As(err, &heldErr) {
+	if _, err := svc.LaunchLogin(apigen.AgentTypeClaude); !errors.As(err, &heldErr) {
 		t.Fatalf("expected ClaudeLoginHeldByEgressError, got %v", err)
 	}
 }
@@ -936,7 +937,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 		return ProcessResult{ExitCode: 0, Stdout: `{"loggedIn": true}`}
 	}}
 	auth := NewAgentAuthStatus(runner, mount, ws)
-	defaults := fakeDefaults{agentType: AgentTypeKimi, activityTracking: true}
+	defaults := fakeDefaults{agentType: apigen.AgentTypeKimi, activityTracking: true}
 	mcp := fakeMcpServers{
 		servers: []ScopedMcp{
 			{Key: QitsMCPKey, URL: "http://mcp/qits?x=1", Headers: map[string]string{"Authorization": "Bearer k"}},
@@ -949,7 +950,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	}
 
 	// Kimi chat + autonomous + interactive.
-	chatCmd, err := svc.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat})
+	chatCmd, err := svc.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat})
 	if err != nil {
 		t.Fatalf("kimi LaunchChat failed: %v", err)
 	}
@@ -959,40 +960,40 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	if _, err := svc.LaunchAutonomous("kimi-auto", ""); err != nil {
 		t.Fatalf("kimi LaunchAutonomous failed: %v", err)
 	}
-	if _, err := svc.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicAgent}); err != nil {
+	if _, err := svc.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicAgent}); err != nil {
 		t.Fatalf("kimi LaunchInteractive failed: %v", err)
 	}
 	// Kimi fork rejected.
-	if _, err := svc.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicAgent, Fork: true, ResumeSessionID: "session_abc"}); err == nil {
+	if _, err := svc.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicAgent, Fork: true, ResumeSessionID: "session_abc"}); err == nil {
 		t.Fatal("expected kimi fork error")
 	}
 
 	// PinSession cases: empty+fork, invalid id, unowned, owned resume, owned fork.
-	if _, err := svc.PinSession("", true, AgentTypeClaude); err == nil {
+	if _, err := svc.PinSession("", true, apigen.AgentTypeClaude); err == nil {
 		t.Fatal("expected fork requires resumeSessionId")
 	}
-	if _, err := svc.PinSession("bad-id", false, AgentTypeClaude); err == nil {
+	if _, err := svc.PinSession("bad-id", false, apigen.AgentTypeClaude); err == nil {
 		t.Fatal("expected invalid uuid error")
 	}
-	if _, err := svc.PinSession("bad-id", false, AgentTypeKimi); err == nil {
+	if _, err := svc.PinSession("bad-id", false, apigen.AgentTypeKimi); err == nil {
 		t.Fatal("expected invalid kimi session id error")
 	}
 	validUUID := "00000000-0000-4000-8000-000000000022"
-	if _, err := svc.PinSession(validUUID, false, AgentTypeClaude); err == nil {
+	if _, err := svc.PinSession(validUUID, false, apigen.AgentTypeClaude); err == nil {
 		t.Fatal("expected unowned session error")
 	}
 	fcmd.ownsSession[validUUID] = true
 	fcmd.sessionTypes[validUUID] = "CLAUDE"
-	resumed, err := svc.PinSession(validUUID, false, AgentTypeClaude)
-	if err != nil || resumed.Ref == nil || resumed.Ref.Source != commands.AgentSessionSourceResumed {
+	resumed, err := svc.PinSession(validUUID, false, apigen.AgentTypeClaude)
+	if err != nil || resumed.Ref == nil || resumed.Ref.Source != apigen.AgentSessionSourceResumed {
 		t.Fatalf("unexpected resumed pin: %+v err=%v", resumed, err)
 	}
-	forked, err := svc.PinSession(validUUID, true, AgentTypeClaude)
-	if err != nil || forked.Ref == nil || forked.Ref.Source != commands.AgentSessionSourceForked {
+	forked, err := svc.PinSession(validUUID, true, apigen.AgentTypeClaude)
+	if err != nil || forked.Ref == nil || forked.Ref.Source != apigen.AgentSessionSourceForked {
 		t.Fatalf("unexpected forked pin: %+v err=%v", forked, err)
 	}
 	fcmd.ownsSession["session_k1"] = true
-	if _, err := svc.PinSession("session_k1", true, AgentTypeKimi); err == nil {
+	if _, err := svc.PinSession("session_k1", true, apigen.AgentTypeKimi); err == nil {
 		t.Fatal("expected kimi fork error")
 	}
 
@@ -1004,10 +1005,10 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 			"externalMcpServers": [{"key": "ext", "url": "https://ext/mcp", "headerName": "Authorization", "headerValue": "Bearer ext"}]
 		}]
 	}`, "ext.json")
-	svcExt := NewAgentLaunchService(fcmd, nil, nil, nil, fakeDefaults{agentType: AgentTypeKimi, configs: NewAgentSurfaceConfigurations(extDoc)}, mcp, nil, mount, 19002, "")
-	acpCfg := svcExt.BuildAcpSessionConfig(AgentMcpScopeProject, AgentSurfaceEpicChat, PinnedSession{
+	svcExt := NewAgentLaunchService(fcmd, nil, nil, nil, fakeDefaults{agentType: apigen.AgentTypeKimi, configs: NewAgentSurfaceConfigurations(extDoc)}, mcp, nil, mount, 19002, "")
+	acpCfg := svcExt.BuildAcpSessionConfig(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{
 		CommandID: "cmd-acp",
-		Ref:       &commands.AgentSessionRef{SessionID: "session_k1", Source: commands.AgentSessionSourceResumed},
+		Ref:       &commands.AgentSessionRef{SessionID: "session_k1", Source: apigen.AgentSessionSourceResumed},
 	}, true, nil)
 	if acpCfg.ResumeSessionID != "session_k1" || len(acpCfg.McpServers) != 2 {
 		t.Fatalf("unexpected acp config: %+v", acpCfg)
@@ -1019,16 +1020,16 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 
 	// Render helpers (nil defaults, missing qits server note, unknown attached server error, displacing external server error).
 	svcNil := NewAgentLaunchService(fcmd, nil, nil, nil, nil, nil, nil, "", 19002, "")
-	if _, err := svcNil.RenderChat(AgentMcpScopeProject, AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, AgentTypeClaude); err != nil {
+	if _, err := svcNil.RenderChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svcNil.RenderAutonomousChat(AgentMcpScopeProject, AgentSurfaceEpicAutonomous, PinnedSession{CommandID: "c"}, AgentTypeClaude); err != nil {
+	if _, err := svcNil.RenderAutonomousChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicAutonomous, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svcNil.RenderInteractive(AgentMcpScopeProject, AgentSurfaceEpicAgent, "hello", PinnedSession{CommandID: "c"}, AgentTypeClaude); err != nil {
+	if _, err := svcNil.RenderInteractive(AgentMcpScopeProject, apigen.AgentSurfaceEpicAgent, "hello", PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svcNil.RenderChat(AgentMcpScopeProject, AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, AgentType("BAD")); err == nil {
+	if _, err := svcNil.RenderChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentType{}); err == nil {
 		t.Fatal("expected unknown agent error")
 	}
 
@@ -1041,11 +1042,11 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 		]
 	}`, "m.json")
 	svcMissing := NewAgentLaunchService(fcmd, nil, nil, nil, fakeDefaults{configs: NewAgentSurfaceConfigurations(missingDoc)}, fakeMcpServers{}, nil, "", 19002, "")
-	r, err := svcMissing.RenderedChat(AgentMcpScopeProject, AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, AgentTypeClaude, "", nil, "")
+	r, err := svcMissing.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, "", nil, "")
 	if err != nil || !strings.Contains(r.Record.ToJSON(), "QITS_PLATFORM_MCP_URL") {
 		t.Fatalf("expected missing qits note, got err=%v rec=%s", err, r.Record.ToJSON())
 	}
-	if _, err := svcMissing.RenderedChat(AgentMcpScopeProject, AgentSurfaceEpicAgent, PinnedSession{CommandID: "c"}, AgentTypeClaude, "", nil, ""); err == nil {
+	if _, err := svcMissing.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicAgent, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, "", nil, ""); err == nil {
 		t.Fatal("expected unknown server error")
 	}
 
@@ -1069,26 +1070,26 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	}}
 	svcOut := NewAgentLaunchService(fcmd, NewAgentAuthStatus(outRunner, mount, ws), nil, nil, defaults, mcp, nil, mount, 19002, "")
 	var notSigned *AgentNotSignedInError
-	if _, err := svcOut.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat}); !errors.As(err, &notSigned) {
+	if _, err := svcOut.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat}); !errors.As(err, &notSigned) {
 		t.Fatalf("expected AgentNotSignedInError, got %v", err)
 	}
 	if _, err := svcOut.LaunchAutonomous("a", ""); !errors.As(err, &notSigned) {
 		t.Fatalf("expected AgentNotSignedInError, got %v", err)
 	}
-	if _, err := svcOut.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicAgent}); !errors.As(err, &notSigned) {
+	if _, err := svcOut.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicAgent}); !errors.As(err, &notSigned) {
 		t.Fatalf("expected AgentNotSignedInError, got %v", err)
 	}
 
 	// Launch errors from AgentCommands.
 	fcmd.launchChatErr = errors.New("spawn failed")
-	if _, err := svcNil.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceEpicChat}); err == nil {
+	if _, err := svcNil.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat}); err == nil {
 		t.Fatal("expected launch chat error")
 	}
 	if _, err := svcNil.LaunchAutonomous("a", ""); err == nil {
 		t.Fatal("expected launch autonomous error")
 	}
 	fcmd.launchAgentErr = errors.New("pty failed")
-	if _, err := svcNil.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: AgentSurfaceProjectWork}); err == nil {
+	if _, err := svcNil.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceProjectWork}); err == nil {
 		t.Fatal("expected launch interactive error")
 	}
 	// Missing surface errors.
@@ -1108,23 +1109,23 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	if got := markReadOnly(ScopedMcp{URL: "http://h/mcp?a=1"}).URL; !strings.Contains(got, "&"+ReadOnlyMarker) {
 		t.Fatalf("expected & query marker, got %q", got)
 	}
-	if got := harnessDisplayName(AgentTypeKimi, false); got != "Kimi Code" {
+	if got := harnessDisplayName(apigen.AgentTypeKimi, false); got != "Kimi Code" {
 		t.Fatalf("unexpected display name: %q", got)
 	}
-	if got := harnessDisplayName(AgentTypeKimi, true); got != "Kimi Code terminal" {
+	if got := harnessDisplayName(apigen.AgentTypeKimi, true); got != "Kimi Code terminal" {
 		t.Fatalf("unexpected display name: %q", got)
 	}
-	if got := harnessDisplayName(AgentTypeClaude, false); got != "Claude Code" {
+	if got := harnessDisplayName(apigen.AgentTypeClaude, false); got != "Claude Code" {
 		t.Fatalf("unexpected display name: %q", got)
 	}
-	if got := harnessDisplayName(AgentTypeClaude, true); got != "Claude Code terminal" {
+	if got := harnessDisplayName(apigen.AgentTypeClaude, true); got != "Claude Code terminal" {
 		t.Fatalf("unexpected display name: %q", got)
 	}
 	// Resolve harness explicit fallback with nil defaults.
-	if got := svcNil.resolveHarness("", AgentTypeKimi); got != AgentTypeKimi {
+	if got := svcNil.resolveHarness("", apigen.AgentTypeKimi); got != apigen.AgentTypeKimi {
 		t.Fatalf("expected explicit Kimi, got %v", got)
 	}
-	if got := svcNil.resolveHarness("", ""); got != AgentTypeClaude {
+	if got := svcNil.resolveHarness("", apigen.AgentType{}); got != apigen.AgentTypeClaude {
 		t.Fatalf("expected default Claude, got %v", got)
 	}
 	// trackRenameable when renamed between spawn and registration.
@@ -1133,17 +1134,17 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	svcTR.mu.Lock()
 	svcTR.namedAtSpawn["cmd-tr"] = "old-name"
 	svcTR.mu.Unlock()
-	svcTR.trackRenameable("cmd-tr", AgentSurfaceProjectWork, containerEntityKey)
+	svcTR.trackRenameable("cmd-tr", apigen.AgentSurfaceProjectWork, containerEntityKey)
 	if len(fcRename.chatRenamed) != 1 {
 		t.Fatalf("expected rename when name changed after spawn")
 	}
 	// Empty headers qits server skipped in BuildAcpSessionConfig and render.
 	mcpEmpty := fakeMcpServers{servers: []ScopedMcp{{Key: QitsMCPKey, URL: "http://mcp/qits"}}}
 	svcEmpty := NewAgentLaunchService(fcRename, nil, nil, nil, nil, mcpEmpty, nil, "", 19002, "")
-	if cfg := svcEmpty.BuildAcpSessionConfig(AgentMcpScopeProject, AgentSurfaceEpicChat, PinnedSession{}, false, nil); len(cfg.McpServers) != 0 {
+	if cfg := svcEmpty.BuildAcpSessionConfig(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{}, false, nil); len(cfg.McpServers) != 0 {
 		t.Fatalf("expected empty-header qits skipped in ACP, got %v", cfg.McpServers)
 	}
-	if r, err := svcEmpty.RenderedChat(AgentMcpScopeProject, AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, AgentTypeClaude, "", nil, ""); err != nil || strings.Contains(r.Spec.Script, "--mcp-config") {
+	if r, err := svcEmpty.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, "", nil, ""); err != nil || strings.Contains(r.Spec.Script, "--mcp-config") {
 		t.Fatalf("expected empty-header qits skipped in claude render, err=%v script=%s", err, r.Spec.Script)
 	}
 	// withLaunchBearer replaces existing Authorization header case-insensitively.

@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
 // The session name of an ad-hoc agent (qits-5063). The host says it, and says it again on every
@@ -48,10 +48,10 @@ func (r *AgentRuntime) renameWaitsLocked(agent *runtimeAgent) bool {
 		return false
 	}
 	cmd := r.runningLocked(agent)
-	if cmd == nil || cmd.Kind != commands.CommandKindTerminal {
+	if cmd == nil || cmd.Kind != apigen.CommandKindTerminal {
 		return false
 	}
-	if parsed, ok := codingagents.ParseAgentType(cmd.AgentType); ok && !parsed.SupportsRenameSlash() {
+	if parsed, ok := codingagents.ParseAgentType(cmd.AgentType); ok && !codingagents.SupportsRenameSlash(parsed) {
 		return false
 	}
 	// A rename left in the input line without its Enter goes on, also when its name is the old one again.
@@ -95,5 +95,5 @@ func nameAfterLaunch(agent *runtimeAgent, resume bool) string {
 // unheardLocked: the agent's last message was typed, and nothing shows that the session took it. Its
 // text may still be in the input line, so no name is typed behind it.
 func (a *runtimeAgent) unheardLocked() bool {
-	return a.message != nil && a.message.state == MessageTyped
+	return a.message != nil && a.message.state == apigen.AgentMessageStateTyped.String()
 }

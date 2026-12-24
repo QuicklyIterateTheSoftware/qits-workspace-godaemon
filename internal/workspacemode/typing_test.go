@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -56,7 +57,7 @@ func workAgent(t *testing.T, send func(rt *AgentRuntime, activity AgentActivity)
 	})
 	t.Cleanup(hooks.Close)
 	started, err := rt.Start(AgentStartRequest{AgentID: "one", WorkID: "qits-1", EntityID: "qits-1", WrapperBranch: "ticket/qits-1",
-		Surface: codingagents.AgentSurfaceWorkspaceChat, Mode: codingagents.AgentLaunchModeInteractive})
+		Surface: apigen.AgentSurfaceWorkspaceChat, Mode: apigen.AgentLaunchModeInteractive})
 	if err != nil {
 		t.Fatal(err)
 	}

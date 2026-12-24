@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -36,18 +37,18 @@ func NewAgentAuthStatus(processes ProcessRunner, claudeMount, workspaceRoot stri
 }
 
 // IsLoggedIn reports whether agentType is signed in on the shared credential volume.
-func (s *AgentAuthStatus) IsLoggedIn(agentType AgentType) (bool, error) {
+func (s *AgentAuthStatus) IsLoggedIn(agentType apigen.AgentType) (bool, error) {
 	info, err := os.Stat(s.workspaceRoot)
 	if err != nil || !info.IsDir() {
 		return false, commands.NewCheckoutUnavailableError(
 			"No checkout at " + s.workspaceRoot + " — the self-provision did not complete.")
 	}
 	switch agentType {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		return s.probeClaude(), nil
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return s.probeKimi(), nil
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return s.probeAgy(), nil
 	default:
 		return false, nil
@@ -143,7 +144,7 @@ func ClaudeLoginHeldByEgress(claudeMount string) bool {
 	if strings.TrimSpace(claudeMount) == "" {
 		return false
 	}
-	path := filepath.Join(configDirFor(claudeMount, AgentTypeClaude), ".credentials.json")
+	path := filepath.Join(configDirFor(claudeMount, apigen.AgentTypeClaude), ".credentials.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false

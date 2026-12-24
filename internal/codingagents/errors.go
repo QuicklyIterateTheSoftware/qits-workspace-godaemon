@@ -7,16 +7,18 @@ package codingagents
 import (
 	"fmt"
 	"strings"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 // AgentNotSignedInError indicates that nobody has signed the harness in on the
 // shared credential volume, so the launch cannot proceed.
 type AgentNotSignedInError struct {
-	Harness AgentType
+	Harness apigen.AgentType
 }
 
 // NewAgentNotSignedInError creates an AgentNotSignedInError for harness.
-func NewAgentNotSignedInError(harness AgentType) *AgentNotSignedInError {
+func NewAgentNotSignedInError(harness apigen.AgentType) *AgentNotSignedInError {
 	return &AgentNotSignedInError{Harness: harness}
 }
 
@@ -27,13 +29,13 @@ func (e *AgentNotSignedInError) Error() string {
 		" Open the " + label + " sign-in terminal to complete it once for every container on the volume."
 }
 
-func agentLabel(harness AgentType) string {
+func agentLabel(harness apigen.AgentType) string {
 	switch harness {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		return "Claude Code"
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return "Kimi Code"
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return "Antigravity"
 	default:
 		return "the coding agent"

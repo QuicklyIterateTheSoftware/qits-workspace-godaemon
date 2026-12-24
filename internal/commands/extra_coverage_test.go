@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 type stubSink struct {
@@ -157,7 +158,7 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 		t.Error("expected error for bogus severity")
 	}
 
-	if AgentSessionSourcePinned.String() != "PINNED" || CommandKindChat.String() != "CHAT" {
+	if apigen.AgentSessionSourcePinned.String() != "PINNED" || apigen.CommandKindChat.String() != "CHAT" {
 		t.Error("unexpected enum String()")
 	}
 	for _, tc := range []struct {
@@ -183,11 +184,11 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	cmd := NewRunningCommand("c1", CommandKindTerminal, "main", "abc1234567", "a1", "Act", "echo hi", true, "claude", "tui", `{"k":"v"}`, now)
+	cmd := NewRunningCommand("c1", apigen.CommandKindTerminal, "main", "abc1234567", "a1", "Act", "echo hi", true, "claude", "tui", `{"k":"v"}`, now)
 	if cmd.CurrentSession() != nil {
 		t.Error("expected nil CurrentSession")
 	}
-	s1 := AgentSessionRef{SessionID: "s1", Source: AgentSessionSourcePinned, RecordedAt: now}
+	s1 := AgentSessionRef{SessionID: "s1", Source: apigen.AgentSessionSourcePinned, RecordedAt: now}
 	cmd = cmd.ReplaceCurrentSession(s1)
 	if cmd.CurrentSession().SessionID != "s1" {
 		t.Error("expected ReplaceCurrentSession on empty to append")
@@ -196,12 +197,12 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 	if len(cmd.AgentSessions) != 1 {
 		t.Errorf("expected dup session ignored, got %d", len(cmd.AgentSessions))
 	}
-	s2 := AgentSessionRef{SessionID: "s2", Source: AgentSessionSourceReported, RecordedAt: now}
+	s2 := AgentSessionRef{SessionID: "s2", Source: apigen.AgentSessionSourceReported, RecordedAt: now}
 	cmd = cmd.ReplaceCurrentSession(s2)
 	if cmd.CurrentSession().SessionID != "s2" {
 		t.Error("expected replacement")
 	}
-	cmd = cmd.Finished(CommandStatusExited, 0, now)
+	cmd = cmd.Finished(apigen.CommandStatusExited, 0, now)
 	j := cmd.ToJSON("w1")
 	if j.ShortCommitHash != "abc1234" || j.FinishedAt == nil || len(j.AgentLaunchRecord) == 0 {
 		t.Errorf("unexpected CommandJSON: %+v", j)
@@ -222,7 +223,7 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 	if len(list.Entries) != 1 {
 		t.Error("unexpected ToListCommandsResponse")
 	}
-	logResp := ToCommandLogResponse([]CommandLogLine{{Sequence: 1, Channel: LogChannelOutput, Content: "x", Severity: LogSeverityInfo, Timestamp: now}})
+	logResp := ToCommandLogResponse([]CommandLogLine{{Sequence: 1, Channel: apigen.LogChannelOutput, Content: "x", Severity: apigen.LogSeverityInfo, Timestamp: now}})
 	if len(logResp.Lines) != 1 {
 		t.Error("unexpected ToCommandLogResponse")
 	}
@@ -285,46 +286,46 @@ func TestLogBufferAndCommandLogServiceExtra(t *testing.T) {
 	}
 	clb2 := NewCommandLogBuffer(2)
 	base := time.Now().UTC()
-	clb2.Append(CommandLogLine{Sequence: 1, Channel: LogChannelOutput, Content: "a", Timestamp: base})
-	clb2.Append(CommandLogLine{Sequence: 2, Channel: LogChannelOutput, Content: "b", Timestamp: base.Add(time.Second)})
-	clb2.Append(CommandLogLine{Sequence: 3, Channel: LogChannelTranscript, Content: "c", Timestamp: base.Add(2 * time.Second)})
+	clb2.Append(CommandLogLine{Sequence: 1, Channel: apigen.LogChannelOutput, Content: "a", Timestamp: base})
+	clb2.Append(CommandLogLine{Sequence: 2, Channel: apigen.LogChannelOutput, Content: "b", Timestamp: base.Add(time.Second)})
+	clb2.Append(CommandLogLine{Sequence: 3, Channel: apigen.LogChannelTranscript, Content: "c", Timestamp: base.Add(2 * time.Second)})
 	if clb2.Dropped() != 1 || clb2.Size() != 2 {
 		t.Errorf("unexpected dropped=%d size=%d", clb2.Dropped(), clb2.Size())
 	}
-	if len(clb2.ChannelBefore(LogChannelOutput, 3)) != 1 {
+	if len(clb2.ChannelBefore(apigen.LogChannelOutput, 3)) != 1 {
 		t.Error("unexpected ChannelBefore")
 	}
-	if removed := clb2.ClearChannel(LogChannelOutput); removed != 1 {
+	if removed := clb2.ClearChannel(apigen.LogChannelOutput); removed != 1 {
 		t.Errorf("expected 1 removed, got %d", removed)
 	}
 
 	// CommandLogService tests.
 	store := NewCommandStoreWithLimits(0, 0)
-	svc := NewCommandLogService(store, func(line string) (LogSeverity, bool) {
+	svc := NewCommandLogService(store, func(line string) (apigen.LogSeverity, bool) {
 		if strings.Contains(line, "ERR") {
-			return LogSeverityError, true
+			return apigen.LogSeverityError, true
 		}
-		return "", false
+		return apigen.LogSeverity{}, false
 	})
 	svc.ImportLines([]PendingLogLine{
-		{CommandID: "c1", Sequence: svc.NextSequence("c1"), Channel: LogChannelOutput, Content: "ERR boom", Timestamp: base},
-		{CommandID: "c1", Sequence: svc.NextSequence("c1"), Channel: LogChannelOutput, Content: `{"type":"result","is_error":true}`, Timestamp: base.Add(time.Second)},
+		{CommandID: "c1", Sequence: svc.NextSequence("c1"), Channel: apigen.LogChannelOutput, Content: "ERR boom", Timestamp: base},
+		{CommandID: "c1", Sequence: svc.NextSequence("c1"), Channel: apigen.LogChannelOutput, Content: `{"type":"result","is_error":true}`, Timestamp: base.Add(time.Second)},
 	})
 	// No transcript yet -> falls back to OUTPUT.
-	if got := svc.ChatLog("c1", ""); len(got) != 2 {
+	if got := svc.ChatLog("c1", apigen.LogSeverity{}); len(got) != 2 {
 		t.Errorf("expected 2 fallback lines, got %d", len(got))
 	}
-	if got := svc.ChatLog("c1", LogSeverityError); len(got) != 1 {
+	if got := svc.ChatLog("c1", apigen.LogSeverityError); len(got) != 1 {
 		t.Errorf("expected 1 ERR line, got %d", len(got))
 	}
 	// Add transcript lines before & after error result.
-	svc.Append("c1", svc.NextSequence("c1"), LogChannelTranscript, `{"type":"user","message":{"content":"hi"}}`, base.Add(500*time.Millisecond))
-	svc.Append("c1", svc.NextSequence("c1"), LogChannelTranscript, `{"type":"assistant"}`, base.Add(2*time.Second))
-	svc.Append("c1", svc.NextSequence("c1"), LogChannelOutput, `{"type":"result","subtype":"error"}`, base.Add(3*time.Second))
-	if got := svc.ChatLog("c1", ""); len(got) != 4 {
+	svc.Append("c1", svc.NextSequence("c1"), apigen.LogChannelTranscript, `{"type":"user","message":{"content":"hi"}}`, base.Add(500*time.Millisecond))
+	svc.Append("c1", svc.NextSequence("c1"), apigen.LogChannelTranscript, `{"type":"assistant"}`, base.Add(2*time.Second))
+	svc.Append("c1", svc.NextSequence("c1"), apigen.LogChannelOutput, `{"type":"result","subtype":"error"}`, base.Add(3*time.Second))
+	if got := svc.ChatLog("c1", apigen.LogSeverity{}); len(got) != 4 {
 		t.Errorf("expected 4 merged chat lines, got %d", len(got))
 	}
-	if got := svc.ChatLog("c1", LogSeverityError); len(got) != 0 {
+	if got := svc.ChatLog("c1", apigen.LogSeverityError); len(got) != 0 {
 		t.Errorf("expected 0 ERR lines in merged (only result errors), got %d", len(got))
 	}
 	if len(svc.TranscriptLines("c1")) != 2 {
@@ -333,13 +334,13 @@ func TestLogBufferAndCommandLogServiceExtra(t *testing.T) {
 	if len(svc.OutputLinesBefore("c1", 100)) != 3 {
 		t.Error("expected 3 output lines")
 	}
-	if len(svc.Log("c1", "", "")) != 5 {
+	if len(svc.Log("c1", apigen.LogSeverity{}, apigen.LogChannel{})) != 5 {
 		t.Error("expected 5 total lines")
 	}
-	if len(svc.Log("c1", LogSeverityError, LogChannelOutput)) != 1 {
+	if len(svc.Log("c1", apigen.LogSeverityError, apigen.LogChannelOutput)) != 1 {
 		t.Error("expected 1 filtered output line")
 	}
-	if removed := svc.DeleteChannel("c1", LogChannelTranscript); removed != 2 {
+	if removed := svc.DeleteChannel("c1", apigen.LogChannelTranscript); removed != 2 {
 		t.Errorf("expected 2 removed, got %d", removed)
 	}
 }
@@ -352,25 +353,25 @@ func TestStoreAndCommandServiceExtra(t *testing.T) {
 
 	// Eviction keeps RUNNING commands, drops oldest finished.
 	t0 := time.Now().UTC()
-	cRun := lc.CreateRunning("main", "abc1234", "a", "run", "echo run", true, CommandKindTerminal, "", nil, AgentLaunchMetadata{})
-	cFin1 := lc.CreateRunning("main", "abc1234", "a", "f1", "echo 1", false, CommandKindChat, "fin1", &AgentSessionRef{SessionID: "11111111-1111-1111-1111-111111111111", Source: AgentSessionSourcePinned, RecordedAt: t0}, AgentLaunchMetadata{AgentType: "claude"})
+	cRun := lc.CreateRunning("main", "abc1234", "a", "run", "echo run", true, apigen.CommandKindTerminal, "", nil, AgentLaunchMetadata{})
+	cFin1 := lc.CreateRunning("main", "abc1234", "a", "f1", "echo 1", false, apigen.CommandKindChat, "fin1", &AgentSessionRef{SessionID: "11111111-1111-1111-1111-111111111111", Source: apigen.AgentSessionSourcePinned, RecordedAt: t0}, AgentLaunchMetadata{AgentType: "claude"})
 	lc.MarkExited(cFin1.ID, 0)
 	// Idempotent second exit.
 	lc.MarkTerminated(cFin1.ID, 143)
-	cFin2 := lc.CreateRunning("main", "abc1234", "a", "f2", "echo 2", false, CommandKindTerminal, "fin2", nil, AgentLaunchMetadata{})
+	cFin2 := lc.CreateRunning("main", "abc1234", "a", "f2", "echo 2", false, apigen.CommandKindTerminal, "fin2", nil, AgentLaunchMetadata{})
 	lc.MarkExited(cFin2.ID, 0)
 	// Trigger eviction by putting another.
-	lc.CreateRunning("main", "abc1234", "a", "f3", "echo 3", false, CommandKindTerminal, "fin3", nil, AgentLaunchMetadata{})
+	lc.CreateRunning("main", "abc1234", "a", "f3", "echo 3", false, apigen.CommandKindTerminal, "fin3", nil, AgentLaunchMetadata{})
 	if store.Evicted() == 0 {
 		t.Error("expected at least 1 eviction")
 	}
 	if _, ok := store.Update("missing", func(c Command) Command { return c }); ok {
 		t.Error("expected false updating missing command")
 	}
-	if len(store.FindRunningByKind(CommandKindTerminal)) == 0 {
+	if len(store.FindRunningByKind(apigen.CommandKindTerminal)) == 0 {
 		t.Error("expected running terminal")
 	}
-	if len(store.FindByStatus(CommandStatusRunning)) == 0 {
+	if len(store.FindByStatus(apigen.CommandStatusRunning)) == 0 {
 		t.Error("expected running status")
 	}
 	if store.OwnsSession("nonexistent") {
@@ -433,13 +434,13 @@ func TestStoreAndCommandServiceExtra(t *testing.T) {
 	if _, err := cs.ReportAgentSession(launched.ID, "kimi-session_1", "/tmp/k.jsonl"); err != nil {
 		t.Fatalf("ReportAgentSession valid: %v", err)
 	}
-	if _, err := cs.Log(launched.ID, "", LogChannelOutput); err != nil {
+	if _, err := cs.Log(launched.ID, apigen.LogSeverity{}, apigen.LogChannelOutput); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
-	if _, err := cs.Log("missing", "", LogChannelOutput); err == nil {
+	if _, err := cs.Log("missing", apigen.LogSeverity{}, apigen.LogChannelOutput); err == nil {
 		t.Error("expected Log not found error")
 	}
-	if len(cs.List("")) == 0 || len(cs.List(CommandStatusExited)) < 0 {
+	if len(cs.List(apigen.CommandStatus{})) == 0 || len(cs.List(apigen.CommandStatusExited)) < 0 {
 		t.Error("unexpected List")
 	}
 	if _, err := cs.Terminate("missing"); err == nil {
@@ -473,7 +474,7 @@ func TestStoreAndCommandServiceExtra(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchChat: %v", err)
 	}
-	if _, err := cs.Log(chatCmd.ID, "", LogChannelTranscript); err != nil {
+	if _, err := cs.Log(chatCmd.ID, apigen.LogSeverity{}, apigen.LogChannelTranscript); err != nil {
 		t.Fatalf("Chat transcript log: %v", err)
 	}
 	_, _ = cs.Terminate(chatCmd.ID)
@@ -662,17 +663,17 @@ func TestRegistryAndSessionAndChatExtra(t *testing.T) {
 
 	// Attach with transcript sharing uuid seam.
 	now := time.Now().UTC()
-	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), LogChannelTranscript, `{"type":"user","uuid":"t0","message":{"content":"hello-echo"}}`, now)
-	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), LogChannelTranscript, `{"type":"assistant","uuid":"u1"}`, now.Add(time.Second))
-	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), LogChannelOutput, `{"type":"result","is_error":true}`, now.Add(2*time.Second))
+	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), apigen.LogChannelTranscript, `{"type":"user","uuid":"t0","message":{"content":"hello-echo"}}`, now)
+	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), apigen.LogChannelTranscript, `{"type":"assistant","uuid":"u1"}`, now.Add(time.Second))
+	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), apigen.LogChannelOutput, `{"type":"result","is_error":true}`, now.Add(2*time.Second))
 	chatSink2 := newStubSink(true)
 	chat.Attach(chatSink2)
 	chat.Detach(chatSink2)
 
 	// Attach with transcript having NO shared uuid + queued_command attachment + content blocks.
-	logSvc.DeleteChannel("chat-1", LogChannelTranscript)
-	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), LogChannelTranscript, `{"type":"user","message":{"content":[{"type":"text","text":"hello-echo"}]}}`, now)
-	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), LogChannelTranscript, `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"queued"}]}}`, now.Add(time.Second))
+	logSvc.DeleteChannel("chat-1", apigen.LogChannelTranscript)
+	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), apigen.LogChannelTranscript, `{"type":"user","message":{"content":[{"type":"text","text":"hello-echo"}]}}`, now)
+	logSvc.Append("chat-1", logSvc.NextSequence("chat-1"), apigen.LogChannelTranscript, `{"type":"attachment","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"queued"}]}}`, now.Add(time.Second))
 	chatSink3 := newStubSink(true)
 	chat.Attach(chatSink3)
 	chat.Detach(chatSink3)

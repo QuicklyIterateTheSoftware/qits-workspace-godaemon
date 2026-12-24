@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents/acp"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -40,7 +41,7 @@ var claudeSidechainFileRegex = regexp.MustCompile(`^agent-.*\.jsonl$`)
 type TranscriptSessionInfo struct {
 	SessionID              string
 	ReportedTranscriptPath string
-	AgentType              AgentType
+	AgentType              apigen.AgentType
 }
 
 // AgentTranscriptService imports session transcripts (including subagent sidechains)
@@ -70,19 +71,19 @@ func NewAgentTranscriptService(
 	}
 }
 
-func (s *AgentTranscriptService) configDir(agentType AgentType) string {
+func (s *AgentTranscriptService) configDir(agentType apigen.AgentType) string {
 	return configDirFor(s.claudeMount, agentType)
 }
 
-func (s *AgentTranscriptService) harnessOf(commandID string) AgentType {
+func (s *AgentTranscriptService) harnessOf(commandID string) apigen.AgentType {
 	cmd, ok := s.store.Find(commandID)
 	if !ok {
-		return AgentTypeClaude
+		return apigen.AgentTypeClaude
 	}
 	if parsed, ok := ParseAgentType(cmd.AgentType); ok {
 		return parsed
 	}
-	return AgentTypeClaude
+	return apigen.AgentTypeClaude
 }
 
 // OnCommandExit runs a delete-and-reimport sweep for commandID.
@@ -135,7 +136,7 @@ func (s *AgentTranscriptService) MainSession(commandID string) *TranscriptSessio
 		return nil
 	}
 	ref := cmd.AgentSessions[0]
-	harness := AgentTypeClaude
+	harness := apigen.AgentTypeClaude
 	if parsed, ok := ParseAgentType(cmd.AgentType); ok {
 		harness = parsed
 	}
@@ -160,7 +161,7 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 	if info, err := os.Stat(configDir); err != nil || !info.IsDir() {
 		return
 	}
-	harness := AgentTypeClaude
+	harness := apigen.AgentTypeClaude
 	if parsed, ok := ParseAgentType(cmd.AgentType); ok {
 		harness = parsed
 	}
@@ -169,7 +170,7 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 		return
 	}
 
-	s.commandLogService.DeleteChannel(commandID, commands.LogChannelTranscript)
+	s.commandLogService.DeleteChannel(commandID, apigen.LogChannelTranscript)
 
 	buf := &importBuffer{
 		commandID:  commandID,
@@ -231,9 +232,9 @@ func (s *AgentTranscriptService) ResolveTranscript(configDir string, agent Codin
 		return conventional
 	}
 	switch session.AgentType {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		return findByFilename(filepath.Join(configDir, "projects"), session.SessionID+".jsonl")
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return findKimiTranscript(filepath.Join(configDir, "sessions"), session.SessionID)
 	default:
 		return ""
@@ -314,15 +315,15 @@ type transcriptNormalizer interface {
 	Reset()
 }
 
-func newTranscriptNormalizer(agentType AgentType, sessionID, sidechainAgentID string) transcriptNormalizer {
+func newTranscriptNormalizer(agentType apigen.AgentType, sessionID, sidechainAgentID string) transcriptNormalizer {
 	switch agentType {
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		n := acp.NewKimiEventNormalizer(sessionID)
 		if sidechainAgentID != "" {
 			n.AsSidechain(sidechainAgentID)
 		}
 		return n
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return NewAgyTranscriptNormalizer(sessionID)
 	default:
 		return nil
@@ -375,16 +376,16 @@ type sidechainMeta struct {
 func (s *AgentTranscriptService) importSidechains(
 	buf *importBuffer,
 	subagentsDir, commandID, sessionID string,
-	agentType AgentType,
+	agentType apigen.AgentType,
 ) []SessionStat {
 	info, err := os.Stat(subagentsDir)
 	if err != nil || !info.IsDir() {
 		return nil
 	}
 	switch agentType {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		return s.importClaudeSidechains(buf, subagentsDir, commandID, sessionID, agentType)
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return s.importKimiSidechains(buf, subagentsDir, commandID, sessionID, agentType)
 	default:
 		return nil
@@ -394,7 +395,7 @@ func (s *AgentTranscriptService) importSidechains(
 func (s *AgentTranscriptService) importClaudeSidechains(
 	buf *importBuffer,
 	subagentsDir, commandID, sessionID string,
-	agentType AgentType,
+	agentType apigen.AgentType,
 ) []SessionStat {
 	entries, err := os.ReadDir(subagentsDir)
 	if err != nil {
@@ -423,7 +424,7 @@ func (s *AgentTranscriptService) importClaudeSidechains(
 func (s *AgentTranscriptService) importKimiSidechains(
 	buf *importBuffer,
 	subagentsDir, commandID, sessionID string,
-	agentType AgentType,
+	agentType apigen.AgentType,
 ) []SessionStat {
 	entries, err := os.ReadDir(subagentsDir)
 	if err != nil {
@@ -519,17 +520,17 @@ func ownTimestampString(rawLine string) time.Time {
 	return t.UTC()
 }
 
-func isConversationTurn(rawLine string, agentType AgentType) bool {
+func isConversationTurn(rawLine string, agentType apigen.AgentType) bool {
 	var node map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(rawLine), &node); err != nil || node == nil {
 		return false
 	}
 	switch agentType {
-	case AgentTypeClaude:
+	case apigen.AgentTypeClaude:
 		return isEnvelopeConversationTurn(node)
-	case AgentTypeKimi:
+	case apigen.AgentTypeKimi:
 		return isKimiRawConversationTurn(node)
-	case AgentTypeAgy:
+	case apigen.AgentTypeAgy:
 		return isAgyConversationTurn(node)
 	default:
 		return false
@@ -608,7 +609,7 @@ func isKimiRawConversationTurn(node map[string]json.RawMessage) bool {
 }
 
 type statCollector struct {
-	agentType      AgentType
+	agentType      apigen.AgentType
 	messageCount   int
 	firstTimestamp time.Time
 }
@@ -645,7 +646,7 @@ func (b *importBuffer) add(content string, ts time.Time) {
 	b.pending = append(b.pending, commands.PendingLogLine{
 		CommandID: b.commandID,
 		Sequence:  b.seq,
-		Channel:   commands.LogChannelTranscript,
+		Channel:   apigen.LogChannelTranscript,
 		Content:   content,
 		Timestamp: ts,
 	})
@@ -750,7 +751,7 @@ func (s *AgentTranscriptTailService) Close() {
 }
 
 // StartTail begins polling commandID's main-session transcript for agentType. Idempotent.
-func (s *AgentTranscriptTailService) StartTail(commandID string, agentType AgentType) {
+func (s *AgentTranscriptTailService) StartTail(commandID string, agentType apigen.AgentType) {
 	s.StartTailInDir(commandID, s.transcriptService.configDir(agentType))
 }
 
@@ -879,7 +880,7 @@ func (t *transcriptTail) poll() {
 		t.identity = id
 	} else if t.fileGone || (t.identity.ok && id.ok && t.identity != id) || info.Size() < t.bytePosition {
 		// Truncated or replaced (including delete + recreate reusing the same inode): re-import from byte 0.
-		t.svc.commandLogService.DeleteChannel(t.commandID, commands.LogChannelTranscript)
+		t.svc.commandLogService.DeleteChannel(t.commandID, apigen.LogChannelTranscript)
 		t.fileGone = false
 		t.bytePosition = 0
 		t.nextSeq = TranscriptSeqBase
@@ -966,7 +967,7 @@ func (t *transcriptTail) completeLineLocked(batch *[]commands.PendingLogLine) {
 		*batch = append(*batch, commands.PendingLogLine{
 			CommandID: t.commandID,
 			Sequence:  t.nextSeq,
-			Channel:   commands.LogChannelTranscript,
+			Channel:   apigen.LogChannelTranscript,
 			Content:   line,
 			Timestamp: when,
 		})
@@ -977,7 +978,7 @@ func (t *transcriptTail) completeLineLocked(batch *[]commands.PendingLogLine) {
 		*batch = append(*batch, commands.PendingLogLine{
 			CommandID: t.commandID,
 			Sequence:  t.nextSeq,
-			Channel:   commands.LogChannelTranscript,
+			Channel:   apigen.LogChannelTranscript,
 			Content:   env,
 			Timestamp: when,
 		})

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
@@ -669,8 +670,8 @@ func (r *Runtime) wireAgents(
 
 func (r *Runtime) defaultsFor(wrapperBranch, entityID string, entity *codingagents.EntityFacts) *DaemonAgentDefaults {
 	defaultType, _ := codingagents.ParseAgentType(r.cfg.AgentDefaultType)
-	if defaultType == "" {
-		defaultType = codingagents.AgentTypeClaude
+	if defaultType.IsZero() {
+		defaultType = apigen.AgentTypeClaude
 	}
 	blocked := false
 	title := ""

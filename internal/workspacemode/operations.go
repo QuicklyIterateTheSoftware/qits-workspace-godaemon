@@ -75,7 +75,7 @@ func conflictOf(err error) any {
 }
 
 func notSignedInOf(err *codingagents.AgentNotSignedInError) apigen.NotSignedIn {
-	return apigen.NotSignedIn{Error: apigen.NotSignedInErrorNotSignedIn, AgentType: enum.Of(apigen.ParseAgentType, err.Harness), Message: err.Error()}
+	return apigen.NotSignedIn{Error: apigen.NotSignedInErrorNotSignedIn, AgentType: err.Harness, Message: err.Error()}
 }
 
 // said is an Error where a 409 has several bodies.
@@ -120,18 +120,18 @@ func (a *WorkspaceAPI) commandService() (*commands.CommandService, string) {
 
 // filter reads a query parameter in any case and in the daemon's own words;
 // a blank one filters nothing.
-func filter[T ~string](given error, value interface{ String() string }, parse func(string) (T, error)) (T, error) {
+func filter[T any](given error, value interface{ String() string }, parse func(string) (T, error)) (none T, _ error) {
 	raw := value.String()
 	var wrong *apicall.ParameterError
 	if errors.As(given, &wrong) {
 		raw = wrong.Value
 	}
 	if isJavaBlank(raw) {
-		return "", nil
+		return none, nil
 	}
 	v, err := parse(raw)
 	if err != nil {
-		return "", badRequest(err.Error())
+		return none, badRequest(err.Error())
 	}
 	return v, nil
 }
@@ -195,7 +195,7 @@ func (a *WorkspaceAPI) OpenSignInTerminal(_ context.Context, call apigen.OpenSig
 		if err != nil {
 			return commands.Command{}, unreadable(err)
 		}
-		var requested codingagents.AgentType
+		var requested apigen.AgentType
 		if raw, ok := objString(obj, "agentType"); ok && !isJavaBlank(raw) {
 			parsed, valid := codingagents.ParseAgentType(raw)
 			if !valid {

@@ -121,7 +121,7 @@ func (o *HarnessAuthOverlay) Invalidate() {
 
 func (o *HarnessAuthOverlay) recheck(entry codingagents.HarnessCapabilities) codingagents.HarnessCapabilities {
 	harness := entry.Harness
-	if harness == "" {
+	if harness.IsZero() {
 		return entry
 	}
 	if o.authStatus == nil {
@@ -137,7 +137,7 @@ func (o *HarnessAuthOverlay) recheck(entry codingagents.HarnessCapabilities) cod
 	return entry.WithAuth(
 		false,
 		"Nobody has signed in on the shared credential volume. Open the "+
-			string(harness)+
+			harness.String()+
 			" sign-in terminal to complete it once for every container on this volume.",
 	)
 }

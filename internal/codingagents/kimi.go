@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 const kimiJSONStringFunction = `qits_mcp_json() { local s="$1" b='\' q='"'; s="${s//"$b"/"$b$b"}"; s="${s//"$q"/"$b$q"}"; s="${s//$'\n'/"${b}n"}"; s="${s//$'\r'/"${b}r"}"; s="${s//$'\t'/"${b}t"}"; printf '"%s"' "$s"; }`
@@ -340,14 +342,14 @@ func StripServerPrefix(serverKey string, tools []string, keepUnprefixed bool) []
 func (a *KimiCodeAgent) Capabilities(processes ProcessRunner, cwd string, env map[string]string) HarnessCapabilities {
 	providers, err := processes.Exec([]string{"kimi", "provider", "list", "--json"}, cwd, env, ProbeTimeout)
 	if err != nil {
-		return ShippedHarnessCapabilities(AgentTypeKimi, "kimi provider list --json failed: "+err.Error())
+		return ShippedHarnessCapabilities(apigen.AgentTypeKimi, "kimi provider list --json failed: "+err.Error())
 	}
 	if providers.TimedOut || providers.ExitCode != 0 {
 		why := fmt.Sprintf("kimi provider list --json exited %d", providers.ExitCode)
 		if providers.TimedOut {
 			why = fmt.Sprintf("kimi provider list --json did not answer within %ds", int(ProbeTimeout.Seconds()))
 		}
-		return ShippedHarnessCapabilities(AgentTypeKimi, why)
+		return ShippedHarnessCapabilities(apigen.AgentTypeKimi, why)
 	}
 	models, ok := ParseKimiModelAliases(providers.Stdout)
 	ver, verErr := processes.Exec([]string{"kimi", "--version"}, cwd, env, ProbeTimeout)
@@ -363,7 +365,7 @@ func (a *KimiCodeAgent) Capabilities(processes ProcessRunner, cwd string, env ma
 		models = []string{}
 	}
 	return HarnessCapabilities{
-		Harness:          AgentTypeKimi,
+		Harness:          apigen.AgentTypeKimi,
 		HarnessVersion:   version,
 		Models:           models,
 		ModelsEnumerated: ok,

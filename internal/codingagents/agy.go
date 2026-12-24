@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 const agyJSONStringFunction = `qits_mcp_json() { local s="$1" b='\' q='"'; s="${s//"$b"/"$b$b"}"; s="${s//"$q"/"$b$q"}"; s="${s//$'\n'/"${b}n"}"; s="${s//$'\r'/"${b}r"}"; s="${s//$'\t'/"${b}t"}"; printf '"%s"' "$s"; }`
@@ -375,14 +377,14 @@ func (a *AgyCodeAgent) withEgressProxy() map[string]string {
 func (a *AgyCodeAgent) Capabilities(processes ProcessRunner, cwd string, env map[string]string) HarnessCapabilities {
 	ver, err := processes.Exec([]string{"agy", "--version"}, cwd, env, ProbeTimeout)
 	if err != nil {
-		return ShippedHarnessCapabilities(AgentTypeAgy, "agy --version failed: "+err.Error())
+		return ShippedHarnessCapabilities(apigen.AgentTypeAgy, "agy --version failed: "+err.Error())
 	}
 	if ver.TimedOut || ver.ExitCode != 0 {
 		why := fmt.Sprintf("agy --version exited %d", ver.ExitCode)
 		if ver.TimedOut {
 			why = fmt.Sprintf("agy --version did not answer within %ds", int(ProbeTimeout.Seconds()))
 		}
-		return ShippedHarnessCapabilities(AgentTypeAgy, why)
+		return ShippedHarnessCapabilities(apigen.AgentTypeAgy, why)
 	}
 	version := ParseClaudeVersion(ver)
 
@@ -403,7 +405,7 @@ func (a *AgyCodeAgent) Capabilities(processes ProcessRunner, cwd string, env map
 	}
 
 	return HarnessCapabilities{
-		Harness:          AgentTypeAgy,
+		Harness:          apigen.AgentTypeAgy,
 		HarnessVersion:   version,
 		Models:           models,
 		ModelsEnumerated: modelsEnumerated,

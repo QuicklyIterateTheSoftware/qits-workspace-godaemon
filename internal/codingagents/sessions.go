@@ -5,14 +5,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
 // DefaultMaxAgentSessions is the heap backstop for AgentSessionStore.
@@ -241,18 +241,18 @@ func (s *AgentSessionQueryService) SessionTree() []AgentSessionNodeDTO {
 // --- AgentTranscripts ---
 
 // TranscriptConfigDir returns the harness's config directory under claudeMount.
-func TranscriptConfigDir(claudeMount string, agentType AgentType) string {
+func TranscriptConfigDir(claudeMount string, agentType apigen.AgentType) string {
 	return configDirFor(claudeMount, agentType)
 }
 
 // TranscriptExists reports whether sessionID's transcript exists on the shared volume.
-func TranscriptExists(claudeMount string, agentType AgentType, sessionID string) bool {
-	if strings.TrimSpace(claudeMount) == "" || sessionID == "" || agentType == "" {
+func TranscriptExists(claudeMount string, agentType apigen.AgentType, sessionID string) bool {
+	if strings.TrimSpace(claudeMount) == "" || sessionID == "" || agentType.IsZero() {
 		return false
 	}
-	if agentType == AgentTypeAgy {
+	if agentType == apigen.AgentTypeAgy {
 		candidate := filepath.Join(
-			configDirFor(claudeMount, AgentTypeAgy),
+			configDirFor(claudeMount, apigen.AgentTypeAgy),
 			"brain",
 			sessionID,
 			".system_generated",
@@ -261,7 +261,7 @@ func TranscriptExists(claudeMount string, agentType AgentType, sessionID string)
 		)
 		return isRegularFile(candidate)
 	}
-	kimi := agentType == AgentTypeKimi
+	kimi := agentType == apigen.AgentTypeKimi
 	sub := "projects"
 	name := sessionID + ".jsonl"
 	if kimi {

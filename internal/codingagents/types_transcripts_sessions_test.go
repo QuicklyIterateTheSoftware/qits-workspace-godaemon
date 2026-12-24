@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -19,10 +20,10 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	if _, ok := ParseAgentType("unknown"); ok {
 		t.Fatal("expected unknown rejected")
 	}
-	if AgentLaunchModeChat.String() != "CHAT" || AgentMcpScopeProject.String() != "PROJECT" || AgentPermissionModePrompt.String() != "PROMPT" {
+	if apigen.AgentLaunchModeChat.String() != "CHAT" || AgentMcpScopeProject.String() != "PROJECT" || apigen.AgentLaunchRecordPermissionModePrompt.String() != "PROMPT" {
 		t.Fatal("unexpected enum String()")
 	}
-	if s, ok := ParseAgentSurface("  EPIC.CHAT "); !ok || s != AgentSurfaceEpicChat || s.String() != "epic.chat" {
+	if s, ok := ParseAgentSurface("  EPIC.CHAT "); !ok || s != apigen.AgentSurfaceEpicChat || s.String() != "epic.chat" {
 		t.Fatalf("unexpected surface parse: %q %v", s, ok)
 	}
 	if _, ok := ParseAgentSurface("   "); ok {
@@ -31,13 +32,13 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	if _, ok := ParseAgentSurface("no.such"); ok {
 		t.Fatal("expected unknown surface rejected")
 	}
-	if s, err := AgentSurfaceOf("epic.agent"); err != nil || s != AgentSurfaceEpicAgent {
+	if s, err := AgentSurfaceOf("epic.agent"); err != nil || s != apigen.AgentSurfaceEpicAgent {
 		t.Fatalf("unexpected AgentSurfaceOf: %q %v", s, err)
 	}
 	if _, err := AgentSurfaceOf("bad"); err == nil {
 		t.Fatal("expected error from AgentSurfaceOf(bad)")
 	}
-	if p, ok := ParseAgentPermissionMode("prompt"); !ok || p != AgentPermissionModePrompt {
+	if p, ok := ParseAgentPermissionMode("prompt"); !ok || p != apigen.AgentLaunchRecordPermissionModePrompt {
 		t.Fatalf("unexpected perm parse: %q %v", p, ok)
 	}
 	if _, ok := ParseAgentPermissionMode("nope"); ok {
@@ -56,10 +57,10 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	}
 
 	req := (AgentLaunchRequest{}).WithAgentConfigDir("/dir")
-	if req.AgentConfigDir != "/dir" || req.ModeOrDefault() != AgentLaunchModeChat {
+	if req.AgentConfigDir != "/dir" || req.ModeOrDefault() != apigen.AgentLaunchModeChat {
 		t.Fatalf("unexpected request: %+v", req)
 	}
-	if got := (AgentLaunchRequest{Mode: AgentLaunchModeInteractive}).ModeOrDefault(); got != AgentLaunchModeInteractive {
+	if got := (AgentLaunchRequest{Mode: apigen.AgentLaunchModeInteractive}).ModeOrDefault(); got != apigen.AgentLaunchModeInteractive {
 		t.Fatalf("unexpected mode: %v", got)
 	}
 
@@ -82,7 +83,7 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	if !strings.Contains(capJSON, `"models":[]`) || !strings.Contains(capJSON, `"effortLevels":[]`) {
 		t.Fatalf("unexpected cap JSON: %s", capJSON)
 	}
-	capJSON2 := ShippedHarnessCapabilities(AgentTypeClaude, "why").ToJSON()
+	capJSON2 := ShippedHarnessCapabilities(apigen.AgentTypeClaude, "why").ToJSON()
 	if !strings.Contains(capJSON2, `"harness":"CLAUDE"`) {
 		t.Fatalf("unexpected cap JSON2: %s", capJSON2)
 	}
@@ -100,10 +101,10 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	if n := FormatSessionName("qits-2", EntityFacts{Blocked: true}, "epic.chat", "main"); !strings.Contains(n, BlockedGlyph) {
 		t.Fatalf("unexpected blocked session name: %q", n)
 	}
-	if n := FormatSessionName("", EntityFacts{}, AgentSurfaceProjectDelivery.Key(), ""); n != DeliveryDeskName {
+	if n := FormatSessionName("", EntityFacts{}, apigen.AgentSurfaceProjectDelivery.String(), ""); n != DeliveryDeskName {
 		t.Fatalf("unexpected delivery desk name: %q", n)
 	}
-	if n := FormatSessionName("", EntityFacts{}, AgentSurfaceProjectUIBuilder.Key(), ""); n != UIBuilderName {
+	if n := FormatSessionName("", EntityFacts{}, apigen.AgentSurfaceProjectUiBuilder.String(), ""); n != UIBuilderName {
 		t.Fatalf("unexpected ui builder name: %q", n)
 	}
 	if n := FormatSessionName("", EntityFacts{}, "", ""); n != "qits session" {
@@ -223,7 +224,7 @@ func TestAgentConfigurationDocumentValidationAndRead(t *testing.T) {
 	if got := jsonBool(map[string]json.RawMessage{"k": []byte(`"yes"`)}, "k", true); !got {
 		t.Fatal("expected default true for non-bool json")
 	}
-	if got := ShippedForSurface(AgentSurfaceEpicAutonomous, "", false); got.Harness != AgentTypeClaude || got.SystemPrompt != ComposedRunPrompt {
+	if got := ShippedForSurface(apigen.AgentSurfaceEpicAutonomous, apigen.AgentType{}, false); got.Harness != apigen.AgentTypeClaude || got.SystemPrompt != ComposedRunPrompt {
 		t.Fatalf("unexpected shipped autonomous: %+v", got)
 	}
 }
@@ -243,14 +244,14 @@ func TestSessionsStoreQueryAndTranscriptExists(t *testing.T) {
 
 	// SessionTree with root, fork child, and multiple subagents (including empty timestamp sorting).
 	store := commands.NewCommandStore()
-	cRoot := commands.NewRunningCommand("cr", commands.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1)
-	cRoot = cRoot.WithSession(commands.AgentSessionRef{SessionID: "root-1", Source: commands.AgentSessionSourcePinned, RecordedAt: t1})
-	cFork1 := commands.NewRunningCommand("cf1", commands.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1.Add(time.Minute))
-	cFork1 = cFork1.WithSession(commands.AgentSessionRef{SessionID: "fork-1", ForkedFromSessionID: "root-1", Source: commands.AgentSessionSourceForked, RecordedAt: t1.Add(time.Minute)})
-	cFork2 := commands.NewRunningCommand("cf2", commands.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1.Add(2*time.Minute))
-	cFork2 = cFork2.WithSession(commands.AgentSessionRef{SessionID: "fork-2", ForkedFromSessionID: "root-1", Source: commands.AgentSessionSourceForked, RecordedAt: t1.Add(2 * time.Minute)})
-	cRoot2 := commands.NewRunningCommand("cr2", commands.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1.Add(3*time.Minute))
-	cRoot2 = cRoot2.WithSession(commands.AgentSessionRef{SessionID: "root-2", Source: commands.AgentSessionSourcePinned, RecordedAt: t1.Add(3 * time.Minute)})
+	cRoot := commands.NewRunningCommand("cr", apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1)
+	cRoot = cRoot.WithSession(commands.AgentSessionRef{SessionID: "root-1", Source: apigen.AgentSessionSourcePinned, RecordedAt: t1})
+	cFork1 := commands.NewRunningCommand("cf1", apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1.Add(time.Minute))
+	cFork1 = cFork1.WithSession(commands.AgentSessionRef{SessionID: "fork-1", ForkedFromSessionID: "root-1", Source: apigen.AgentSessionSourceForked, RecordedAt: t1.Add(time.Minute)})
+	cFork2 := commands.NewRunningCommand("cf2", apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1.Add(2*time.Minute))
+	cFork2 = cFork2.WithSession(commands.AgentSessionRef{SessionID: "fork-2", ForkedFromSessionID: "root-1", Source: apigen.AgentSessionSourceForked, RecordedAt: t1.Add(2 * time.Minute)})
+	cRoot2 := commands.NewRunningCommand("cr2", apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", t1.Add(3*time.Minute))
+	cRoot2 = cRoot2.WithSession(commands.AgentSessionRef{SessionID: "root-2", Source: apigen.AgentSessionSourcePinned, RecordedAt: t1.Add(3 * time.Minute)})
 	store.Put(cRoot)
 	store.Put(cFork1)
 	store.Put(cFork2)
@@ -275,28 +276,28 @@ func TestSessionsStoreQueryAndTranscriptExists(t *testing.T) {
 
 	// TranscriptConfigDir + TranscriptExists.
 	mount := t.TempDir()
-	if !strings.HasSuffix(TranscriptConfigDir(mount, AgentTypeKimi), ".kimi-code") {
+	if !strings.HasSuffix(TranscriptConfigDir(mount, apigen.AgentTypeKimi), ".kimi-code") {
 		t.Fatal("expected .kimi-code dir")
 	}
-	if TranscriptExists("", AgentTypeClaude, "s1") || TranscriptExists(mount, AgentTypeClaude, "s1") {
+	if TranscriptExists("", apigen.AgentTypeClaude, "s1") || TranscriptExists(mount, apigen.AgentTypeClaude, "s1") {
 		t.Fatal("expected false for missing transcripts")
 	}
 	claudeFile := filepath.Join(mount, ".claude", "projects", "p1", "sess-c.jsonl")
 	_ = os.MkdirAll(filepath.Dir(claudeFile), 0o755)
 	_ = os.WriteFile(claudeFile, []byte("{}\n"), 0o644)
-	if !TranscriptExists(mount, AgentTypeClaude, "sess-c") {
+	if !TranscriptExists(mount, apigen.AgentTypeClaude, "sess-c") {
 		t.Fatal("expected claude transcript found")
 	}
 	// Deeper than max depth skipped.
 	deepFile := filepath.Join(mount, ".claude", "projects", "a", "b", "c", "d", "deep.jsonl")
 	_ = os.MkdirAll(filepath.Dir(deepFile), 0o755)
 	_ = os.WriteFile(deepFile, []byte("{}\n"), 0o644)
-	if TranscriptExists(mount, AgentTypeClaude, "deep") {
+	if TranscriptExists(mount, apigen.AgentTypeClaude, "deep") {
 		t.Fatal("expected deep file ignored")
 	}
 	kimiDir := filepath.Join(mount, ".kimi-code", "sessions", "wd_ws", "session_k")
 	_ = os.MkdirAll(kimiDir, 0o755)
-	if !TranscriptExists(mount, AgentTypeKimi, "session_k") {
+	if !TranscriptExists(mount, apigen.AgentTypeKimi, "session_k") {
 		t.Fatal("expected kimi transcript dir found")
 	}
 }
@@ -328,8 +329,8 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	// Kimi transcript + sidechain import, fallback lookup, and tail truncation/replacement.
 	cmdID := "cmd-kimi-1"
 	sid := "session_kimi_1"
-	cmd := commands.NewRunningCommand(cmdID, commands.CommandKindChat, "main", "a", "", "Kimi", "", false, "KIMI", "epic.chat", "", time.Now().UTC())
-	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sid, Source: commands.AgentSessionSourcePinned, RecordedAt: time.Now().UTC()})
+	cmd := commands.NewRunningCommand(cmdID, apigen.CommandKindChat, "main", "a", "", "Kimi", "", false, "KIMI", "epic.chat", "", time.Now().UTC())
+	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sid, Source: apigen.AgentSessionSourcePinned, RecordedAt: time.Now().UTC()})
 	store.Put(cmd)
 
 	// Put transcript under a non-canonical workdir so findKimiTranscript runs.
@@ -339,8 +340,8 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	_ = os.WriteFile(wireFile, []byte(`{"role":"user","content":"hi kimi"}`+"\n"+`{"role":"assistant","content":[{"type":"text","text":"hello"}]}`+"\n"), 0o644)
 
 	// StartTail before Start loop / while running + idempotent StartTail.
-	tail.StartTail(cmdID, AgentTypeKimi)
-	tail.StartTail(cmdID, AgentTypeKimi)
+	tail.StartTail(cmdID, apigen.AgentTypeKimi)
+	tail.StartTail(cmdID, apigen.AgentTypeKimi)
 	if !tail.Tailing(cmdID) {
 		t.Fatal("expected tailing")
 	}
@@ -365,7 +366,7 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	}
 
 	// Canonical kimi path + sidechain import + ChatSweep/OnChatExit.
-	agent, _ := NewCodingAgent(AgentTypeKimi)
+	agent, _ := NewCodingAgent(apigen.AgentTypeKimi)
 	canonWire := filepath.Join(kimiCfg, agent.TranscriptPath(ContainerCwd, sid))
 	_ = os.MkdirAll(filepath.Dir(canonWire), 0o755)
 	_ = os.WriteFile(canonWire, []byte(`{"role":"user","content":"canon"}`+"\n"), 0o644)
@@ -385,7 +386,7 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	if ts := tsSvc.LineTimestamp(`{"timestamp":"bad"}`); !ts.IsZero() {
 		t.Fatal("expected zero timestamp")
 	}
-	if h := tsSvc.harnessOf("unknown"); h != AgentTypeClaude {
+	if h := tsSvc.harnessOf("unknown"); h != apigen.AgentTypeClaude {
 		t.Fatalf("expected default claude harness, got %v", h)
 	}
 	tsSvc.Sweep("unknown", kimiCfg)
@@ -396,11 +397,11 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	fb := filepath.Join(claudeCfg, "projects", "other-proj", "fb-id.jsonl")
 	_ = os.MkdirAll(filepath.Dir(fb), 0o755)
 	_ = os.WriteFile(fb, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o644)
-	ca, _ := NewCodingAgent(AgentTypeClaude)
-	if got := tsSvc.ResolveTranscript(claudeCfg, ca, TranscriptSessionInfo{SessionID: "fb-id", AgentType: AgentTypeClaude}); got != fb {
+	ca, _ := NewCodingAgent(apigen.AgentTypeClaude)
+	if got := tsSvc.ResolveTranscript(claudeCfg, ca, TranscriptSessionInfo{SessionID: "fb-id", AgentType: apigen.AgentTypeClaude}); got != fb {
 		t.Fatalf("expected fallback %q, got %q", fb, got)
 	}
-	if got := tsSvc.ResolveTranscript(claudeCfg, ca, TranscriptSessionInfo{SessionID: "x", AgentType: AgentType("UNKNOWN")}); got != "" {
+	if got := tsSvc.ResolveTranscript(claudeCfg, ca, TranscriptSessionInfo{SessionID: "x", AgentType: apigen.AgentType{}}); got != "" {
 		t.Fatalf("expected empty for unknown agent, got %q", got)
 	}
 	if got := truncateStr("abcdef", 3); got != "abc" {
@@ -417,21 +418,21 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	// isConversationTurn branches.
 	for _, tc := range []struct {
 		line string
-		at   AgentType
+		at   apigen.AgentType
 		want bool
 	}{
-		{`{bad`, AgentTypeClaude, false},
-		{`{"type":"user","message":{"content":"hi"}}`, AgentType("BAD"), false},
-		{`{"type":"user","isMeta":true,"message":{"content":"hi"}}`, AgentTypeClaude, false},
-		{`{"type":"user","message":{}}`, AgentTypeClaude, false},
-		{`{"type":"user","message":{"content":[{"type":"tool_result"}]}}`, AgentTypeClaude, false},
-		{`{"metadata":{},"role":"user","content":"hi"}`, AgentTypeKimi, false},
-		{`{"config":{},"role":"user","content":"hi"}`, AgentTypeKimi, false},
-		{`{"session":{},"role":"user","content":"hi"}`, AgentTypeKimi, false},
-		{`{"role":"tool","content":"hi"}`, AgentTypeKimi, false},
-		{`{"role":"user"}`, AgentTypeKimi, false},
-		{`{"role":"assistant","content":[{"type":"text","text":"ok"}]}`, AgentTypeKimi, true},
-		{`{"role":"assistant","content":[{"type":"text","text":"  "}]}`, AgentTypeKimi, false},
+		{`{bad`, apigen.AgentTypeClaude, false},
+		{`{"type":"user","message":{"content":"hi"}}`, apigen.AgentType{}, false},
+		{`{"type":"user","isMeta":true,"message":{"content":"hi"}}`, apigen.AgentTypeClaude, false},
+		{`{"type":"user","message":{}}`, apigen.AgentTypeClaude, false},
+		{`{"type":"user","message":{"content":[{"type":"tool_result"}]}}`, apigen.AgentTypeClaude, false},
+		{`{"metadata":{},"role":"user","content":"hi"}`, apigen.AgentTypeKimi, false},
+		{`{"config":{},"role":"user","content":"hi"}`, apigen.AgentTypeKimi, false},
+		{`{"session":{},"role":"user","content":"hi"}`, apigen.AgentTypeKimi, false},
+		{`{"role":"tool","content":"hi"}`, apigen.AgentTypeKimi, false},
+		{`{"role":"user"}`, apigen.AgentTypeKimi, false},
+		{`{"role":"assistant","content":[{"type":"text","text":"ok"}]}`, apigen.AgentTypeKimi, true},
+		{`{"role":"assistant","content":[{"type":"text","text":"  "}]}`, apigen.AgentTypeKimi, false},
 	} {
 		if got := isConversationTurn(tc.line, tc.at); got != tc.want {
 			t.Errorf("isConversationTurn(%s, %s) = %v, want %v", tc.line, tc.at, got, tc.want)

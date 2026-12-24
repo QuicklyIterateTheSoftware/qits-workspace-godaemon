@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
 func newPipeEchoProcess(announcements ...string) (ProcessPipes, *io.PipeWriter, func()) {
@@ -234,8 +236,8 @@ func TestChatSessionStitchingAndErrorResults(t *testing.T) {
 
 	// Imported transcript contains u1 and u2.
 	logs.ImportLines([]PendingLogLine{
-		{CommandID: "chat-1", Sequence: 10, Channel: LogChannelTranscript, Content: `{"uuid":"u1","type":"user","message":{"role":"user","content":"first"}}`, Timestamp: t0},
-		{CommandID: "chat-1", Sequence: 11, Channel: LogChannelTranscript, Content: `{"uuid":"u2","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}`, Timestamp: t0.Add(time.Second)},
+		{CommandID: "chat-1", Sequence: 10, Channel: apigen.LogChannelTranscript, Content: `{"uuid":"u1","type":"user","message":{"role":"user","content":"first"}}`, Timestamp: t0},
+		{CommandID: "chat-1", Sequence: 11, Channel: apigen.LogChannelTranscript, Content: `{"uuid":"u2","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}`, Timestamp: t0.Add(time.Second)},
 	})
 
 	sess := newChatSession("chat-1", nil, time.Second, nil, nil, nil, logs, logs, nil, nil)
@@ -257,7 +259,7 @@ func TestChatSessionStitchingAndErrorResults(t *testing.T) {
 		t.Fatalf("unexpected pre-seam synthetic echo in stitched replay:\n%s", got)
 	}
 	// Error result must be recorded on OUTPUT.
-	if out := logs.Log("chat-1", "", LogChannelOutput); len(out) != 1 || !IsErrorResultLine(out[0].Content) {
+	if out := logs.Log("chat-1", apigen.LogSeverity{}, apigen.LogChannelOutput); len(out) != 1 || !IsErrorResultLine(out[0].Content) {
 		t.Fatalf("expected error result logged to OUTPUT, got %+v", out)
 	}
 }

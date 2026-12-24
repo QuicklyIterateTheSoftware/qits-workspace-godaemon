@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -223,7 +224,7 @@ func agentSettingsPath(agentConfigDir string) string {
 }
 
 func (s *AgentPluginService) requireClaude() error {
-	if s.defaults == nil || s.defaults.DefaultAgentType() != AgentTypeClaude {
+	if s.defaults == nil || s.defaults.DefaultAgentType() != apigen.AgentTypeClaude {
 		return commands.NewInvalidCommandRequestError("LSP plugins are only supported by Claude Code")
 	}
 	return nil

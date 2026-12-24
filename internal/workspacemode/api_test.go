@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
@@ -31,7 +32,7 @@ func TestHarnessAuthOverlayTTLAndInvalidation(t *testing.T) {
 	signedIn := false
 	now := time.Unix(1000, 0)
 	boot := []codingagents.HarnessCapabilities{
-		codingagents.ShippedHarnessCapabilities(codingagents.AgentTypeClaude, "boot"),
+		codingagents.ShippedHarnessCapabilities(apigen.AgentTypeClaude, "boot"),
 	}
 	auth := codingagents.NewAgentAuthStatus(fakeProcessRunner{
 		exec: func(argv []string, _ string, _ map[string]string, _ time.Duration) (codingagents.ProcessResult, error) {
@@ -112,7 +113,7 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 	sessStore := codingagents.NewAgentSessionStore(100)
 	transcripts := codingagents.NewAgentTranscriptService(store, logs, sessStore, claudeMount, nil)
 	tail := codingagents.NewAgentTranscriptTailService(transcripts, logs, time.Second)
-	defaults := &DaemonAgentDefaults{daemonDefault: codingagents.AgentTypeClaude}
+	defaults := &DaemonAgentDefaults{daemonDefault: apigen.AgentTypeClaude}
 	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("", "")}
 	plugins := codingagents.NewAgentPluginService(procs, claudeMount, tmp, defaults)
 
@@ -147,7 +148,7 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 		defaults,
 		"contract",
 		func() []codingagents.HarnessCapabilities {
-			return []codingagents.HarnessCapabilities{codingagents.ShippedHarnessCapabilities(codingagents.AgentTypeClaude, "")}
+			return []codingagents.HarnessCapabilities{codingagents.ShippedHarnessCapabilities(apigen.AgentTypeClaude, "")}
 		},
 	)
 

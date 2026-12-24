@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"qits.wohlben.eu/qits-integrations-golib/apicall"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"strings"
 	"sync"
 
+	"qits.wohlben.eu/qits-integrations-golib/apicall"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/detection"
@@ -479,7 +479,7 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 			env[k] = s
 		}
 	}
-	var harness codingagents.AgentType
+	var harness apigen.AgentType
 	if raw, has := objString(obj, "harness"); has && !isJavaBlank(raw) {
 		parsed, valid := codingagents.ParseAgentType(raw)
 		if !valid {
@@ -487,7 +487,7 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		}
 		harness = parsed
 	}
-	var surface codingagents.AgentSurface
+	var surface apigen.AgentSurface
 	if raw, has := objString(obj, "surface"); has && !isJavaBlank(raw) {
 		parsed, err := codingagents.AgentSurfaceOf(raw)
 		if err != nil {
@@ -495,13 +495,13 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		}
 		surface = parsed
 	}
-	var mode codingagents.AgentLaunchMode
+	var mode apigen.AgentLaunchMode
 	if raw, has := objString(obj, "mode"); has && !isJavaBlank(raw) {
-		switch codingagents.AgentLaunchMode(strings.ToUpper(strings.TrimSpace(raw))) {
-		case codingagents.AgentLaunchModeChat:
-			mode = codingagents.AgentLaunchModeChat
-		case codingagents.AgentLaunchModeInteractive:
-			mode = codingagents.AgentLaunchModeInteractive
+		switch strings.ToUpper(strings.TrimSpace(raw)) {
+		case apigen.AgentLaunchModeChat.String():
+			mode = apigen.AgentLaunchModeChat
+		case apigen.AgentLaunchModeInteractive.String():
+			mode = apigen.AgentLaunchModeInteractive
 		default:
 			return AgentStartRequest{}, commands.NewInvalidCommandRequestError("Invalid mode: " + raw)
 		}

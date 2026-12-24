@@ -4,122 +4,66 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 	"strings"
 	"time"
-)
 
-// CommandKind indicates how a command's process is driven and rendered.
-// Exact wire values match Java's CommandKind enum.
-type CommandKind string
-
-const (
-	CommandKindTerminal CommandKind = "TERMINAL"
-	CommandKindChat     CommandKind = "CHAT"
-)
-
-// CommandStatus is the lifecycle state of a launched command.
-// Exact wire values match Java's CommandStatus enum.
-type CommandStatus string
-
-const (
-	// CommandStatusRunning indicates the process is alive in the registry.
-	CommandStatusRunning CommandStatus = "RUNNING"
-	// CommandStatusExited indicates the process exited on its own.
-	CommandStatusExited CommandStatus = "EXITED"
-	// CommandStatusTerminated indicates the process was explicitly terminated via the registry.
-	CommandStatusTerminated CommandStatus = "TERMINATED"
-	// CommandStatusInterrupted is reserved for a command lost to a restart (wire compatibility).
-	CommandStatusInterrupted CommandStatus = "INTERRUPTED"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/enum"
 )
 
 // ParseCommandStatus parses a status string case-insensitively.
-func ParseCommandStatus(raw string) (CommandStatus, error) {
-	switch CommandStatus(strings.ToUpper(strings.TrimSpace(raw))) {
-	case CommandStatusRunning:
-		return CommandStatusRunning, nil
-	case CommandStatusExited:
-		return CommandStatusExited, nil
-	case CommandStatusTerminated:
-		return CommandStatusTerminated, nil
-	case CommandStatusInterrupted:
-		return CommandStatusInterrupted, nil
+func ParseCommandStatus(raw string) (apigen.CommandStatus, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case apigen.CommandStatusRunning.String():
+		return apigen.CommandStatusRunning, nil
+	case apigen.CommandStatusExited.String():
+		return apigen.CommandStatusExited, nil
+	case apigen.CommandStatusTerminated.String():
+		return apigen.CommandStatusTerminated, nil
+	case apigen.CommandStatusInterrupted.String():
+		return apigen.CommandStatusInterrupted, nil
 	default:
-		return "", NewInvalidCommandRequestError("Invalid status: " + raw)
+		return apigen.CommandStatus{}, NewInvalidCommandRequestError("Invalid status: " + raw)
 	}
 }
-
-// LogChannel identifies which stream a captured log line came from.
-// Exact wire values match Java's LogChannel enum.
-type LogChannel string
-
-const (
-	LogChannelStdin      LogChannel = "STDIN"
-	LogChannelOutput     LogChannel = "OUTPUT"
-	LogChannelStderr     LogChannel = "STDERR"
-	LogChannelTranscript LogChannel = "TRANSCRIPT"
-)
 
 // ParseLogChannel parses a channel string case-insensitively.
-func ParseLogChannel(raw string) (LogChannel, error) {
-	switch LogChannel(strings.ToUpper(strings.TrimSpace(raw))) {
-	case LogChannelStdin:
-		return LogChannelStdin, nil
-	case LogChannelOutput:
-		return LogChannelOutput, nil
-	case LogChannelStderr:
-		return LogChannelStderr, nil
-	case LogChannelTranscript:
-		return LogChannelTranscript, nil
+func ParseLogChannel(raw string) (apigen.LogChannel, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case apigen.LogChannelStdin.String():
+		return apigen.LogChannelStdin, nil
+	case apigen.LogChannelOutput.String():
+		return apigen.LogChannelOutput, nil
+	case apigen.LogChannelStderr.String():
+		return apigen.LogChannelStderr, nil
+	case apigen.LogChannelTranscript.String():
+		return apigen.LogChannelTranscript, nil
 	default:
-		return "", NewInvalidCommandRequestError("Invalid channel: " + raw)
+		return apigen.LogChannel{}, NewInvalidCommandRequestError("Invalid channel: " + raw)
 	}
 }
-
-// LogSeverity is the per-line severity stamped on captured OUTPUT log lines.
-// Exact wire values match Java's LogSeverity enum.
-type LogSeverity string
-
-const (
-	LogSeverityInfo    LogSeverity = "INFO"
-	LogSeverityWarning LogSeverity = "WARNING"
-	LogSeverityError   LogSeverity = "ERROR"
-)
 
 // ParseLogSeverity parses a severity string case-insensitively.
-func ParseLogSeverity(raw string) (LogSeverity, error) {
-	switch LogSeverity(strings.ToUpper(strings.TrimSpace(raw))) {
-	case LogSeverityInfo:
-		return LogSeverityInfo, nil
-	case LogSeverityWarning:
-		return LogSeverityWarning, nil
-	case LogSeverityError:
-		return LogSeverityError, nil
+func ParseLogSeverity(raw string) (apigen.LogSeverity, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case apigen.LogSeverityInfo.String():
+		return apigen.LogSeverityInfo, nil
+	case apigen.LogSeverityWarning.String():
+		return apigen.LogSeverityWarning, nil
+	case apigen.LogSeverityError.String():
+		return apigen.LogSeverityError, nil
 	default:
-		return "", NewInvalidCommandRequestError("Invalid severity: " + raw)
+		return apigen.LogSeverity{}, NewInvalidCommandRequestError("Invalid severity: " + raw)
 	}
 }
-
-// AgentSessionSource records how a session entered a command's agent session list.
-// Exact wire values match Java's AgentSessionSource enum.
-type AgentSessionSource string
-
-const (
-	AgentSessionSourcePinned   AgentSessionSource = "PINNED"
-	AgentSessionSourceResumed  AgentSessionSource = "RESUMED"
-	AgentSessionSourceForked   AgentSessionSource = "FORKED"
-	AgentSessionSourceSwitched AgentSessionSource = "SWITCHED"
-	AgentSessionSourceReported AgentSessionSource = "REPORTED"
-)
 
 // AgentSessionRef is one coding-agent session a command drove, in order.
 type AgentSessionRef struct {
-	SessionID           string             `json:"sessionId"`
-	Source              AgentSessionSource `json:"source"`
-	ForkedFromSessionID string             `json:"forkedFromSessionId,omitempty"`
-	TranscriptPath      string             `json:"transcriptPath,omitempty"`
-	RecordedAt          time.Time          `json:"recordedAt"`
+	SessionID           string                    `json:"sessionId"`
+	Source              apigen.AgentSessionSource `json:"source"`
+	ForkedFromSessionID string                    `json:"forkedFromSessionId,omitempty"`
+	TranscriptPath      string                    `json:"transcriptPath,omitempty"`
+	RecordedAt          time.Time                 `json:"recordedAt"`
 }
 
 // RedactedPlaceholder replaces secret substrings in stored command scripts.
@@ -153,13 +97,13 @@ func (m AgentLaunchMetadata) Redact(script string) string {
 // ReplaceCurrentSession to derive updated copies.
 type Command struct {
 	ID                string
-	Kind              CommandKind
+	Kind              apigen.CommandKind
 	Branch            string
 	CommitHash        string
 	ActionID          string
 	ActionName        string
 	ExecuteScript     string
-	Status            CommandStatus
+	Status            apigen.CommandStatus
 	ExitCode          *int
 	Interactive       bool
 	AgentType         string
@@ -173,7 +117,7 @@ type Command struct {
 // NewRunningCommand creates a freshly spawned Command in the RUNNING state.
 func NewRunningCommand(
 	id string,
-	kind CommandKind,
+	kind apigen.CommandKind,
 	branch, commitHash, actionID, actionName, executeScript string,
 	interactive bool,
 	agentType, agentSurface, agentLaunchRecord string,
@@ -187,7 +131,7 @@ func NewRunningCommand(
 		ActionID:          actionID,
 		ActionName:        actionName,
 		ExecuteScript:     executeScript,
-		Status:            CommandStatusRunning,
+		Status:            apigen.CommandStatusRunning,
 		Interactive:       interactive,
 		AgentType:         agentType,
 		AgentSurface:      agentSurface,
@@ -208,7 +152,7 @@ func cloneSessions(s []AgentSessionRef) []AgentSessionRef {
 }
 
 // Finished returns a copy of c transitioned to endState with code and timestamp at.
-func (c Command) Finished(endState CommandStatus, code int, at time.Time) Command {
+func (c Command) Finished(endState apigen.CommandStatus, code int, at time.Time) Command {
 	out := c
 	out.Status = endState
 	exitCode := code
@@ -259,15 +203,15 @@ func (c Command) CurrentSession() *AgentSessionRef {
 
 // IsRunning reports whether c is currently in the RUNNING state.
 func (c Command) IsRunning() bool {
-	return c.Status == CommandStatusRunning
+	return c.Status == apigen.CommandStatusRunning
 }
 
 // CommandLogLine is one captured line of a command's log.
 type CommandLogLine struct {
 	Sequence  int64
-	Channel   LogChannel
+	Channel   apigen.LogChannel
 	Content   string
-	Severity  LogSeverity
+	Severity  apigen.LogSeverity
 	Timestamp time.Time
 }
 
@@ -308,7 +252,7 @@ type CommandChangeListener func()
 
 // CommandLogWriter is the write sink for captured command log lines.
 type CommandLogWriter interface {
-	Append(commandID string, sequence int64, channel LogChannel, content string, timestamp time.Time)
+	Append(commandID string, sequence int64, channel apigen.LogChannel, content string, timestamp time.Time)
 }
 
 // TimedLine is one recorded log line returned by CommandLogReader.
@@ -326,7 +270,7 @@ type CommandLogReader interface {
 
 // LogLineClassifier classifies a raw captured OUTPUT line into a LogSeverity.
 // Return ("", false) for routine unclassified output.
-type LogLineClassifier func(rawLine string) (LogSeverity, bool)
+type LogLineClassifier func(rawLine string) (apigen.LogSeverity, bool)
 
 // Sentinel errors returned by CommandRegistry and CommandService.
 var (
@@ -386,7 +330,7 @@ func (c Command) ToJSON(workspaceID string) CommandJSON {
 	for i, s := range c.AgentSessions {
 		sessions[i] = AgentSessionRefJSON{
 			SessionID:           s.SessionID,
-			Source:              enum.Of(apigen.ParseAgentSessionSource, s.Source),
+			Source:              s.Source,
 			RecordedAt:          s.RecordedAt.UTC(),
 			ForkedFromSessionID: s.ForkedFromSessionID,
 			TranscriptPath:      s.TranscriptPath,
@@ -397,9 +341,9 @@ func (c Command) ToJSON(workspaceID string) CommandJSON {
 		WorkspaceID:     workspaceID,
 		Branch:          c.Branch,
 		ActionName:      c.ActionName,
-		Status:          enum.Of(apigen.ParseCommandStatus, c.Status),
+		Status:          c.Status,
 		Interactive:     c.Interactive,
-		Kind:            enum.Of(apigen.ParseCommandKind, c.Kind),
+		Kind:            c.Kind,
 		LaunchedAt:      c.LaunchedAt.UTC(),
 		AgentSessions:   sessions,
 		CommitHash:      c.CommitHash,
@@ -442,10 +386,10 @@ func ToCommandLogResponse(lines []CommandLogLine) CommandLogResponse {
 	for i, l := range lines {
 		out[i] = CommandLogLineJSON{
 			Sequence:  l.Sequence,
-			Channel:   enum.Of(apigen.ParseLogChannel, l.Channel),
+			Channel:   l.Channel,
 			Content:   l.Content,
 			Timestamp: l.Timestamp.UTC(),
-			Severity:  enum.Of(apigen.ParseLogSeverity, l.Severity),
+			Severity:  l.Severity,
 		}
 	}
 	return CommandLogResponse{Lines: out}
@@ -467,21 +411,6 @@ func IsErrorResultLine(line string) bool {
 	}
 	return node.Type == "result" && (node.IsError || node.Subtype == "error")
 }
-
-// String implements fmt.Stringer for CommandStatus.
-func (s CommandStatus) String() string { return string(s) }
-
-// String implements fmt.Stringer for CommandKind.
-func (k CommandKind) String() string { return string(k) }
-
-// String implements fmt.Stringer for LogChannel.
-func (c LogChannel) String() string { return string(c) }
-
-// String implements fmt.Stringer for LogSeverity.
-func (s LogSeverity) String() string { return string(s) }
-
-// String implements fmt.Stringer for AgentSessionSource.
-func (s AgentSessionSource) String() string { return string(s) }
 
 var _ = fmt.Sprintf
 
