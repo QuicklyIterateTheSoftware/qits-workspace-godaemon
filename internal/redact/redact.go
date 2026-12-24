@@ -1,7 +1,7 @@
 // Package redact masks credentials in text that leaves the container, such as
 // stored agent transcripts and command logs (qits-4720).
 //
-// Every replacement is length-preserving in bytes: a masked secret becomes the
+// Every replacement but those of Text and URLUserInfo is length-preserving in bytes: a masked secret becomes the
 // same number of '*' bytes, so byte offsets computed over the raw text stay
 // valid over the redacted text.
 package redact
@@ -135,7 +135,9 @@ var proxyKeys = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
 // FromEnviron builds a Redactor from an environment in os.Environ form: the
 // values of secrets.DefaultKeys (except the *_SUBJECT names), of every
 // secrets.MCPHeaderEnvPrefix variable, and the password of any proxy URL.
-func FromEnviron(environ []string) *Redactor {
+func FromEnviron(environ []string) *Redactor { return New(environSecrets(environ)...) }
+
+func environSecrets(environ []string) []string {
 	secretKeys := make(map[string]struct{})
 	for _, k := range secrets.DefaultKeys() {
 		if !strings.HasSuffix(k, "_SUBJECT") {
@@ -156,7 +158,7 @@ func FromEnviron(environ []string) *Redactor {
 			values = append(values, proxyPassword(value)...)
 		}
 	}
-	return New(values...)
+	return values
 }
 
 func proxyPassword(raw string) []string {
