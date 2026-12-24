@@ -32,6 +32,10 @@ const (
 	HeldDialog   = "DIALOG"
 	HeldDraft    = "DRAFT"
 	HeldLineBusy = "LINE_BUSY"
+	// For an ad-hoc agent only.
+	HeldWorking    = "WORKING"
+	HeldMenu       = "MENU"
+	HeldBackground = "BACKGROUND_WORK"
 )
 
 const (
@@ -495,18 +499,9 @@ func (r *AgentRuntime) sayToPersonLocked(agent *runtimeAgent, m *agentMessage) A
 	r.mu.Unlock()
 	r.typeHeld(agent)
 	r.mu.Lock()
-	reason := "" // the harness works, or another turn is first
+	reason := HeldStarting
 	if cmd := r.runningLocked(agent); cmd != nil {
-		switch {
-		case agent.person.hooked != cmd.ID:
-			reason = HeldStarting
-		case agent.hooksOf(cmd.ID).dialog:
-			reason = HeldDialog
-		case r.registry.HasDraft(cmd.ID):
-			reason = HeldDraft
-		case r.atPromptLocked(agent, cmd.ID):
-			reason = HeldLineBusy
-		}
+		reason = r.personHoldsLocked(agent, cmd.ID)
 	}
 	return r.toldLocked(agent, m, reason)
 }

@@ -1,8 +1,10 @@
 package workspacemode
 
 import (
+	"cmp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
@@ -14,23 +16,41 @@ import (
 const DefaultHeldTurnRetry = 2 * time.Second
 
 // personTurns are the platform's turns for a terminal that a person works in (qits-4756). Text typed
-// into a half-written prompt would send both as one, and text typed into a dialog could answer it. A
-// working harness can open a dialog at any moment, so a turn waits until the hooks say that the
-// harness is idle at its prompt.
+// into a half-written prompt would send both as one, and text typed into a dialog could answer it. So
+// a turn waits until the hooks say that the harness is idle at its prompt and that no dialog is open.
+// Background work does not hold it: Claude Code opens a subagent's dialog only after the hook that
+// announces it was answered (qits-5172).
 type personTurns struct {
 	held     []*heldTurn
 	rename   heldTurn // the /rename that is typed when no turn waits (session_name.go)
 	retrying bool
 
-	// atPrompt is the command whose harness is idle at its prompt, or "": it works, asks, or is not
-	// known. keys is commands.OtherKeys at that time: such a key pressed since then may have opened
-	// a menu, which no hook tells. Text that is typed and erased again changes nothing (qits-4979).
+	// atPrompt is the command whose harness is idle at its prompt, or "": then away says why not. keys
+	// is commands.OtherKeys at that time: such a key pressed since then may have opened a menu, which
+	// no hook tells. Text that is typed and erased again changes nothing (qits-4979).
 	atPrompt string
+	away     string
 	keys     uint64
 	opening  bool   // the launch gave a first turn that has not begun
-	lastSeq  uint64 // of the last hook, to skip replayed ones
 	hooked   string // the last command that sent a hook
 	warned   string // the last command that was warned about
+
+	// asking has the conversations, by HarnessHook.AgentID, with a tool call that may open a dialog.
+	// True: it did. A turn that starts or ends beside it says nothing about it.
+	asking map[string]bool
+	before inputLine // when the first of those dialogs opened
+	dialog bool      // one that only a Notification told of, seconds after it opened
+
+	// line is held while a piece of text is written, and while a hook is taken in: no dialog opens in
+	// between. It is taken before AgentRuntime.mu.
+	line sync.Mutex
+}
+
+// inputLine is what the person did at the terminal so far: commands.PersonKeys, commands.OtherKeys and
+// whether text of theirs is unsent.
+type inputLine struct {
+	keys, other uint64
+	draft       bool
 }
 
 type heldTurn struct {
@@ -44,56 +64,165 @@ type heldTurn struct {
 
 func newHeldTurn(text string) *heldTurn { return &heldTurn{text: text, since: time.Now()} }
 
-// observePersonLocked learns from one hook whether the harness is idle at its prompt.
-func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string, activity AgentActivity) {
-	p := &agent.person
-	if activity.Seq != 0 {
-		if activity.Seq <= p.lastSeq {
-			return // the control socket is back and replays
-		}
-		p.lastSeq = activity.Seq
+// ObserveHook takes in a hook of an ad-hoc agent's harness.
+func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) {
+	r.mu.Lock()
+	agent := r.agents[r.commandAgents[commandID]]
+	adhoc := agent != nil && agent.adhoc
+	r.mu.Unlock()
+	if !adhoc {
+		return
 	}
-	p.hooked = commandID
-	idle := false
-	switch V(activity.HookEvent) {
+	agent.person.line.Lock()
+	defer agent.person.line.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.observePersonLocked(agent, commandID, hook)
+}
+
+// observePersonLocked learns from one hook whether the harness is idle at its prompt.
+func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string, hook HarnessHook) {
+	p := &agent.person
+	if p.hooked != commandID {
+		p.hooked, p.asking, p.dialog = commandID, nil, false
+	}
+	away := HeldWorking
+	switch hook.Event {
+	case "PreToolUse", "PermissionRequest":
+		r.asksLocked(p, commandID, hook.AgentID, hook.Event == "PermissionRequest")
+		return
+	case "PostToolBatch", "SubagentStop":
+		r.askedLocked(p, commandID, hook.AgentID)
+		return
+	case "Notification":
+		// It comes 6 s after a dialog opened, and does not say whose that is.
+		if p.dialogOpen() || (hook.Notification != "permission_prompt" && hook.Notification != "elicitation_dialog") {
+			return
+		}
+		p.dialog = len(p.asking) == 0
+		for id := range p.asking {
+			r.asksLocked(p, commandID, id, true)
+		}
+		return
 	case "SessionStart":
-		if V(activity.Source) == "compact" {
+		if hook.Source == "compact" {
 			return // also happens in the middle of a turn
 		}
-		idle = !p.opening
+		p.dialog = false
+		if !p.opening {
+			away = ""
+		}
 	case "UserPromptSubmit":
 		p.opening = false
 		// The person pressed Enter on a turn that was left in the input line.
 		if len(p.held) > 0 {
 			turn := p.held[0]
-			if line := codingagents.TurnOneLine(turn.text); turn.typedIn == commandID && turn.typed == line && strings.Contains(activity.Prompt, line) {
+			if line := codingagents.TurnOneLine(turn.text); turn.typedIn == commandID && turn.typed == line && strings.Contains(hook.Prompt, line) {
 				p.held = p.held[1:]
 				if m := agent.messageOfTurn(turn); m != nil {
-					r.takenLocked(agent, m, time.UnixMilli(activity.At))
+					r.takenLocked(agent, m, hook.At)
 				}
 			}
 		}
-	case "Stop":
-		// Background work can open a dialog, or start the next turn, by itself. The hook must say that
-		// there is none: a list that is missing or unreadable leaves AwaitingInput nil.
-		idle = activity.AwaitingInput != nil && *activity.AwaitingInput &&
-			(activity.BackgroundWork == nil || !*activity.BackgroundWork)
-	case "Notification":
-		if activity.AwaitingInput == nil {
-			return // says nothing about the prompt, such as idle_prompt
+	case "Stop", "StopFailure":
+		r.askedLocked(p, commandID, "")
+		if !hook.Subagents {
+			for id := range p.asking { // a subagent that is stopped sends no hook
+				r.askedLocked(p, commandID, id)
+			}
+			p.dialog = false
 		}
+		if away = ""; hook.Unwatched {
+			away = HeldBackground
+		}
+	case "SessionEnd":
+	default:
+		return
 	}
-	if idle {
+	p.away = away
+	if away == "" {
 		p.atPrompt, p.keys = commandID, r.registry.OtherKeys(commandID)
 	} else if p.atPrompt == commandID {
 		p.atPrompt = ""
 	}
 }
 
+// asksLocked notes that the conversation id may open a dialog, or that it does.
+func (r *AgentRuntime) asksLocked(p *personTurns, commandID, id string, opens bool) {
+	if opens && !p.dialogOpen() {
+		p.before = r.inputLineLocked(p, commandID)
+	}
+	if p.asking == nil {
+		p.asking = make(map[string]bool)
+	}
+	p.asking[id] = p.asking[id] || opens
+}
+
+// askedLocked notes that the conversation id has no dialog any more. The person's keys went into the
+// dialog, but the count of them took an Enter there for one that sent the text at the prompt.
+func (r *AgentRuntime) askedLocked(p *personTurns, commandID, id string) {
+	opened := p.asking[id]
+	delete(p.asking, id)
+	if !opened || p.dialogOpen() {
+		return
+	}
+	switch now := r.inputLineLocked(p, commandID); {
+	case now.keys == p.before.keys:
+	case now.keys == p.before.keys+1: // the answer
+		if p.keys == p.before.other {
+			p.keys = now.other
+		}
+		r.registry.MarkDraft(commandID, p.before.draft)
+	case p.before.draft: // the others may have been pressed at the prompt again
+		r.registry.MarkDraft(commandID, true)
+	}
+}
+
+func (p *personTurns) dialogOpen() bool {
+	for _, open := range p.asking {
+		if open {
+			return true
+		}
+	}
+	return p.dialog
+}
+
+func (r *AgentRuntime) inputLineLocked(p *personTurns, commandID string) inputLine {
+	line := inputLine{keys: r.registry.PersonKeys(commandID), other: r.registry.OtherKeys(commandID), draft: r.registry.HasDraft(commandID)}
+	left := &p.rename
+	if len(p.held) > 0 {
+		left = p.held[0]
+	}
+	if left.typed != "" && left.typedIn == commandID && left.keys == line.keys {
+		line.draft = false // it is what an attempt left
+	}
+	return line
+}
+
 func (r *AgentRuntime) atPromptLocked(agent *runtimeAgent, commandID string) bool {
-	cmd := r.runningLocked(agent)
+	cmd, p := r.runningLocked(agent), &agent.person
 	return !r.closed && r.agents[agent.agentID] == agent && cmd != nil && cmd.ID == commandID &&
-		agent.person.atPrompt == commandID && agent.person.keys == r.registry.OtherKeys(commandID)
+		p.atPrompt == commandID && p.keys == r.registry.OtherKeys(commandID) && !p.dialog && len(p.asking) == 0
+}
+
+// personHoldsLocked is why a turn is not typed into the running commandID.
+func (r *AgentRuntime) personHoldsLocked(agent *runtimeAgent, commandID string) string {
+	p := &agent.person
+	switch {
+	case p.hooked != commandID:
+		return HeldStarting
+	case p.dialogOpen():
+		return HeldDialog
+	case r.inputLineLocked(p, commandID).draft:
+		return HeldDraft
+	case p.atPrompt != commandID:
+		return cmp.Or(p.away, HeldStarting)
+	case len(p.asking) > 0:
+		return HeldBackground
+	case p.keys != r.registry.OtherKeys(commandID):
+		return HeldMenu
+	}
+	return HeldLineBusy
 }
 
 // personTurn types text into the person's terminal, now or once the harness is idle. The caller
@@ -182,10 +311,13 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		Text:      turn.text,
 		Typed:     turn.typed,
 		Untouched: turn.keys == r.registry.PersonKeys(cmd.ID),
-		Idle: func() bool {
+		IfIdle: func(write func() bool) bool {
+			p.line.Lock()
+			defer p.line.Unlock()
 			r.mu.Lock()
-			defer r.mu.Unlock()
-			return ready()
+			idle := ready()
+			r.mu.Unlock() // a terminal that is not read blocks the write
+			return idle && write()
 		},
 		Submit: func(enter func() bool) bool {
 			r.mu.Lock() // no hook may come between the check and the Enter
@@ -206,7 +338,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 				r.writeMetadata(agent)
 				return true
 			}
-			p.atPrompt = "" // until a hook says otherwise
+			p.atPrompt, p.away = "", HeldWorking // until a hook says otherwise
 			p.held = p.held[1:]
 			if m != nil {
 				r.givenLocked(agent, m, cmd.ID)

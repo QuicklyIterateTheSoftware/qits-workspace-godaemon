@@ -33,6 +33,7 @@ type stopVerdict struct {
 type HookWebhook struct {
 	port                 int
 	send                 func(Message)
+	onHook               func(commandID string, hook HarnessHook)
 	onActivity           func(commandID, state string)
 	backgroundShellGrace time.Duration
 	backgroundWorkGrace  time.Duration
@@ -52,14 +53,40 @@ type HookWebhook struct {
 
 // HookWebhookOptions configures optional overrides for HookWebhook.
 type HookWebhookOptions struct {
-	Port                 int
-	Send                 func(Message)
+	Port int
+	Send func(Message)
+	// OnHook hears each hook once, before the harness gets its answer.
+	OnHook               func(commandID string, hook HarnessHook)
 	OnActivity           func(commandID, state string)
 	BackgroundShellGrace time.Duration
 	BackgroundWorkGrace  time.Duration
 	StoppedByDaemon      func(commandID string) bool
 	Now                  func() time.Time
 	Logger               *slog.Logger
+}
+
+// HarnessHook is one hook as the harness sent it. AgentID is the subagent that it is about, "" for the
+// main conversation.
+type HarnessHook struct {
+	Event, AgentID, Source, Notification, Prompt string
+	At                                           time.Time
+
+	// What a Stop tells of the background work. Subagents: one may still run. Unwatched: something
+	// runs whose dialogs no hook announces, or the hook does not say what runs.
+	Subagents, Unwatched bool
+}
+
+func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage) HarnessHook {
+	return HarnessHook{
+		Event:        event,
+		AgentID:      rawJSONString(body, "agent_id"),
+		Source:       rawJSONString(body, "source"),
+		Notification: rawJSONString(body, "notification_type"),
+		Prompt:       rawJSONString(body, "prompt"),
+		At:           h.now(),
+		Subagents:    mayHaveBackgroundAgent(body),
+		Unwatched:    unwatchedBackground(body),
+	}
 }
 
 // NewHookWebhook constructs a HookWebhook using opts.
@@ -95,6 +122,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 	return &HookWebhook{
 		port:                 port,
 		send:                 send,
+		onHook:               opts.OnHook,
 		onActivity:           opts.OnActivity,
 		backgroundShellGrace: shellGrace,
 		backgroundWorkGrace:  workGrace,
@@ -153,8 +181,14 @@ func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
 
 // Handle maps one hook event payload to an AgentActivity frame and relays it.
 func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) {
+	if isJavaBlank(commandID) {
+		return
+	}
+	if h.onHook != nil {
+		h.onHook(commandID, h.harnessHook(hookEvent, body))
+	}
 	state := mapHookState(hookEvent)
-	if state == "" || isJavaBlank(commandID) {
+	if state == "" {
 		return
 	}
 
@@ -494,6 +528,28 @@ func mayHaveBackgroundAgent(body map[string]json.RawMessage) bool {
 			return true
 		}
 		if t := rawJSONString(task, "type"); t != "shell" && t != "monitor" {
+			return true
+		}
+	}
+	return false
+}
+
+// unwatchedBackground reports whether something may run in the background whose dialogs no hook
+// announces. A subagent's are announced (codingagents, withDialogHooks); a shell, a monitor and a
+// schedule have none. It is not known for any other type, nor without both lists.
+func unwatchedBackground(body map[string]json.RawMessage) bool {
+	tasks, ok := rawJSONArray(body, "background_tasks")
+	if _, crons := rawJSONArray(body, "session_crons"); !ok || !crons {
+		return true
+	}
+	for _, item := range tasks {
+		var task map[string]json.RawMessage
+		if err := json.Unmarshal(item, &task); err != nil {
+			return true
+		}
+		switch rawJSONString(task, "type") {
+		case "subagent", "shell", "monitor":
+		default:
 			return true
 		}
 	}
