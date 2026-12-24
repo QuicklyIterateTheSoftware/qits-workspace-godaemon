@@ -738,9 +738,11 @@ type AgentTurnRequest = json.RawMessage
 
 // AgentTurnResultReason: Why the message is `HELD`: the harness is still starting; it shows a
 // dialog that only a person can answer; a person has unsent text in the terminal; other text
-// is being typed. For an ad-hoc agent also: it works, on the turns before this one too; the
-// person pressed a key at the prompt that may have opened a menu; something in the background
-// may open a dialog unannounced, or the harness did not say what runs there.
+// is being typed. `WORKING`: a tool call runs that may open a dialog unannounced, such as one
+// of an MCP tool; an ad-hoc agent also while it works at all, on the turns before this one
+// too. For an ad-hoc agent only: the person pressed a key at the prompt that may have opened
+// a menu; something in the background may open a dialog unannounced, or the harness did not
+// say what runs there.
 type AgentTurnResultReason struct{ isAgentTurnResultReason string }
 
 // The values of AgentTurnResultReason. There are no others: the zero AgentTurnResultReason is no value, and is not written.
@@ -816,10 +818,12 @@ type AgentTurnResult struct {
 	// When the session took the message. With `TAKEN` only.
 	TakenAt json.RawMessage `json:"takenAt,omitempty"`
 	// Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
-	// person can answer; a person has unsent text in the terminal; other text is being typed. For
-	// an ad-hoc agent also: it works, on the turns before this one too; the person pressed a key
-	// at the prompt that may have opened a menu; something in the background may open a dialog
-	// unannounced, or the harness did not say what runs there.
+	// person can answer; a person has unsent text in the terminal; other text is being typed.
+	// `WORKING`: a tool call runs that may open a dialog unannounced, such as one of an MCP tool;
+	// an ad-hoc agent also while it works at all, on the turns before this one too. For an ad-hoc
+	// agent only: the person pressed a key at the prompt that may have opened a menu; something
+	// in the background may open a dialog unannounced, or the harness did not say what runs
+	// there.
 	Reason AgentTurnResultReason `json:"reason,omitzero"`
 }
 

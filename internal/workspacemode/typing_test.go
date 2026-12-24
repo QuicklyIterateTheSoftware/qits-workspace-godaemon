@@ -37,7 +37,9 @@ func (p *ptyHarness) LaunchAgent(
 
 func (p *ptyHarness) lines() []string {
 	raw, _ := os.ReadFile(p.entered)
-	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	// A harness takes these keys for itself.
+	text := strings.NewReplacer("\x1b[B", "", "\x1b[27u", "", "\x1b", "").Replace(string(raw))
+	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 }
 
 // workAgent is a started work agent in a PTY. send hears its frames, as the control socket does.
@@ -53,6 +55,7 @@ func workAgent(t *testing.T, send func(rt *AgentRuntime, activity AgentActivity)
 	t.Cleanup(reg.TerminateAll)
 	hooks := NewHookWebhook(HookWebhookOptions{
 		Send:       func(m Message) { send(rt, rt.Tag(m).(AgentActivity)) },
+		OnHook:     rt.ObserveHook,
 		OnActivity: rt.OnActivity,
 	})
 	t.Cleanup(hooks.Close)

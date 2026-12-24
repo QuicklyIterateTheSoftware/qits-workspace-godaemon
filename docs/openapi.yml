@@ -673,7 +673,8 @@ paths:
         has the input line. After 20 s nothing is typed and the answer is a `503`; send it again.
         While the harness is still starting, the text is held in memory until its `SessionStart`.
         Without a `messageId`, `delivered` means that the text was accepted for a live session,
-        never that a prompt consumed it.
+        never that a prompt consumed it. Beside an open dialog nothing is typed, and the answer is
+        a `503` at once.
 
         **With a `messageId` the call can be repeated** (qits-4749): the same id never types again
         a message that the session took, it answers what became of it. Repeat the call until `state`
@@ -682,7 +683,7 @@ paths:
 
         | `state` | meaning |
         |---|---|
-        | `HELD` | not typed yet, see `reason`; the next call tries again. A busy harness does not hold it. |
+        | `HELD` | not typed yet, see `reason`; the next call tries again. A busy harness does not hold it, an open dialog does. |
         | `TYPED` | given to the harness, as keystrokes or as its opening turn; nothing shows yet that the session took it |
         | `TAKEN` | a `UserPromptSubmit` hook or the session file has the whole text; a text that arrived cut does not count |
 
@@ -1721,9 +1722,11 @@ components:
           description: |
             Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
             person can answer; a person has unsent text in the terminal; other text is being typed.
-            For an ad-hoc agent also: it works, on the turns before this one too; the person pressed a
-            key at the prompt that may have opened a menu; something in the background may open a
-            dialog unannounced, or the harness did not say what runs there.
+            `WORKING`: a tool call runs that may open a dialog unannounced, such as one of an MCP tool;
+            an ad-hoc agent also while it works at all, on the turns before this one too.
+            For an ad-hoc agent only: the person pressed a key at the prompt that may have opened a
+            menu; something in the background may open a dialog unannounced, or the harness did not
+            say what runs there.
     AgentBlockedRequest:
       # Checked in its own words.
       x-qits-raw: true

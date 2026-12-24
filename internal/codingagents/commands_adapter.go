@@ -35,6 +35,8 @@ type AgentCommands interface {
 	// but GuardedInputWritten means that text was not submitted.
 	SendKeystrokes(commandID, text string) commands.GuardedInput
 	HasDraft(commandID string) bool
+	// SendKeystrokesUnlessDraft does not wait, and types nothing behind a person's text. Without a text it
+	// presses the Enter alone.
 	SendKeystrokesUnlessDraft(commandID, text string) commands.GuardedInput
 	ReportAgentSession(commandID, sessionID, transcriptPath string) error
 	OwnsSession(sessionID string) bool
@@ -113,7 +115,8 @@ func (c *CommandsAgentCommands) SendKeystrokesUnlessDraft(commandID, text string
 }
 
 // typeTurn has the input line for itself from the first character to the Enter: a harness takes two
-// texts typed at the same time as one (qits-4749).
+// texts typed at the same time as one (qits-4749). Each piece and the Enter are written only while no
+// dialog is open (qits-5186). What such a dialog leaves in the line is erased before the next text.
 func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) commands.GuardedInput {
 	if guarded {
 		end, ok := c.registry.BeginTyping(commandID)
@@ -128,32 +131,54 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 		}
 		defer end()
 	}
-	chunks := TurnChunks(text)
-	for i, chunk := range chunks {
+	for left := c.registry.Left(commandID); left != ""; {
+		keys, rest := eraseEnd(left)
+		if erased := c.write(commandID, keys, true); erased != commands.GuardedInputWritten {
+			return erased
+		}
+		left = rest
+		c.registry.SetLeft(commandID, left)
+		time.Sleep(TerminalChunkPause)
+	}
+	typed := ""
+	for i, chunk := range TurnChunks(text) {
 		if i > 0 {
 			time.Sleep(TerminalChunkPause)
 		}
 		mark := c.registry.OutputMark(commandID)
-		if i == 0 && guarded {
-			typed := c.registry.InputUnlessDraft(commandID, chunk)
-			if typed != commands.GuardedInputWritten {
-				return typed
-			}
-		} else if !c.registry.Input(commandID, chunk) {
-			return commands.GuardedInputNotRunning
+		if written := c.write(commandID, chunk, i == 0 && guarded); written != commands.GuardedInputWritten {
+			return written
 		}
+		typed += string(chunk)
+		c.registry.SetLeft(commandID, typed)
 		if len(chunk) > 0 && !c.consumed(commandID, mark) {
 			return commands.GuardedInputNotRunning
 		}
 	}
 	time.Sleep(SubmitPause)
-	if !c.registry.Input(commandID, TurnEnter()) {
-		return commands.GuardedInputNotRunning
+	if entered := c.write(commandID, TurnEnter(), false); entered != commands.GuardedInputWritten {
+		return entered
 	}
+	c.registry.SetLeft(commandID, "")
 	if strings.HasPrefix(text, RenameCommand) {
 		time.Sleep(SubmitPause) // the harness takes the command before the next text comes
 	}
 	return commands.GuardedInputWritten
+}
+
+// write writes data if no dialog is open and, with unlessDraft, the person has no unsent text.
+func (c *CommandsAgentCommands) write(commandID string, data []byte, unlessDraft bool) commands.GuardedInput {
+	written := commands.GuardedInputNotRunning
+	if !c.registry.UnlessDialog(commandID, func() {
+		if unlessDraft {
+			written = c.registry.InputUnlessDraft(commandID, data)
+		} else if c.registry.Input(commandID, data) {
+			written = commands.GuardedInputWritten
+		}
+	}) {
+		return commands.GuardedInputHeldForDialog
+	}
+	return written
 }
 
 func (c *CommandsAgentCommands) consumed(commandID string, mark int64) bool {

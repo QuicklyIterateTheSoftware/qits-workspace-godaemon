@@ -21,6 +21,9 @@ const (
 	// GuardedInputLineBusy indicates nothing was written because other typed text had the
 	// input line all the time that the caller could wait. The terminal runs.
 	GuardedInputLineBusy
+	// GuardedInputHeldForDialog indicates the text was not submitted because a dialog is open in the
+	// terminal, or may open any moment. A part of it may be left in the input line (DraftTracker.Left).
+	GuardedInputHeldForDialog
 )
 
 // String returns the exact Java enum name.
@@ -34,6 +37,8 @@ func (g GuardedInput) String() string {
 		return "NOT_RUNNING"
 	case GuardedInputLineBusy:
 		return "LINE_BUSY"
+	case GuardedInputHeldForDialog:
+		return "HELD_FOR_DIALOG"
 	default:
 		return "UNKNOWN"
 	}
@@ -96,6 +101,13 @@ type DraftTracker struct {
 	before  byte   // the person's last byte, for an Enter that only breaks the line
 	keys    uint64 // inputs
 	other   uint64 // keys that do more than edit the line
+
+	// What keys was at the last visible text, and at the last Enter, Esc or Ctrl-C: a dialog takes the
+	// keys before those.
+	text, closer uint64
+	interrupts   uint64 // each Esc and Ctrl-C, also those of the daemon
+	emptyAt      uint64 // what keys was at the last of them that came without a draft
+	left         string
 }
 
 // ObservePersonInput updates draft state from a chunk of bytes sent by the
@@ -122,14 +134,22 @@ var controlKeys = strings.NewReplacer(
 // alongside t.mu (or calls via ObservePersonInput).
 func (t *DraftTracker) observeLocked(data []byte) {
 	text := string(data)
-	if StripTerminalReports(text) != "" {
+	if key := StripTerminalReports(text); key != "" {
 		t.keys++
+		if !t.pasting && !strings.Contains(text, pasteStart) {
+			key = controlKeys.Replace(key)
+			if isInterrupt(key) {
+				t.interruptLocked()
+			} else if strings.HasSuffix(key, "\r") || strings.HasSuffix(key, "\n") {
+				t.closer = t.keys
+			}
+		}
 	}
 	for text != "" {
 		if t.pasting { // no byte of a pasted text is a key
 			pasted, rest, ended := strings.Cut(text, pasteEnd)
 			if pasted != "" {
-				t.unknown = true
+				t.unknown, t.text = true, t.keys
 				t.before = pasted[len(pasted)-1]
 			}
 			t.pasting, text = !ended, rest
@@ -163,7 +183,7 @@ func (t *DraftTracker) keyedLocked(text string) {
 			}
 		case c == '!': // typed says too much at times, so any may be the first of the line
 			t.typed++
-			t.shell, t.unknown = true, true
+			t.shell, t.unknown, t.text = true, true, t.keys
 			t.other++
 		case c < 0x20: // Tab completes, ESC begins every special key
 			t.other++
@@ -179,9 +199,69 @@ func (t *DraftTracker) keyedLocked(text string) {
 			}
 		case c&0xc0 != 0x80: // not the rest of a character
 			t.typed++
+			if c != ' ' { // a space is also what marks an option
+				t.text = t.keys
+			}
 		}
 		t.before = c
 	}
+}
+
+// isInterrupt: an Esc or a Ctrl-C. xterm.js sends a frame for each key, so an ESC with something behind
+// it begins another key.
+func isInterrupt(key string) bool {
+	return strings.Trim(key, "\x1b") == "" || strings.Contains(key, "\x1b[27u") || strings.Contains(key, "\x03")
+}
+
+// Interrupt counts an Esc that the daemon sends.
+func (t *DraftTracker) Interrupt() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.interruptLocked()
+}
+
+func (t *DraftTracker) interruptLocked() {
+	t.interrupts++
+	t.closer = t.keys
+	if t.typed == 0 && !t.unknown {
+		t.emptyAt = t.keys
+	}
+}
+
+// OnlyInterrupted reports whether an Esc or a Ctrl-C was the last key, and came without a draft.
+func (t *DraftTracker) OnlyInterrupted() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.emptyAt == t.keys
+}
+
+// Interrupts counts each Esc and Ctrl-C so far.
+func (t *DraftTracker) Interrupts() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.interrupts
+}
+
+// LastKeys tells what Keys was at the last visible text, and at the last Enter, Esc or Ctrl-C.
+func (t *DraftTracker) LastKeys() (text, closer uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.text, t.closer
+}
+
+// Left is the server's own text that is in the line without its Enter. It is no draft: the next server
+// text erases it first.
+func (t *DraftTracker) Left() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.left
+}
+
+// SetLeft sets what Left tells.
+func (t *DraftTracker) SetLeft(text string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.left = text
 }
 
 // HasDraft reports whether the person left something typed but unsubmitted.

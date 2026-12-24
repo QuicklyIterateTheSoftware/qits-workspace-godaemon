@@ -39,6 +39,15 @@ type CommandRegistry struct {
 	mu       sync.RWMutex
 	sessions map[string]*CommandSession
 	chats    map[string]*ChatSession
+	watch    TerminalWatch
+}
+
+// TerminalWatch knows from the harness's hooks what dialogs a terminal has (qits-5186).
+type TerminalWatch interface {
+	// UnlessDialog runs write and answers true, unless a dialog is open or may open meanwhile.
+	UnlessDialog(commandID string, write func()) bool
+	// Interrupted hears that an Esc or a Ctrl-C went to the terminal: no hook tells what it closed.
+	Interrupted(commandID string)
 }
 
 // NewCommandRegistry creates a CommandRegistry running commands in workspaceRoot
@@ -53,6 +62,28 @@ func NewCommandRegistry(workspaceRoot string, grace time.Duration) *CommandRegis
 		sessions:      make(map[string]*CommandSession),
 		chats:         make(map[string]*ChatSession),
 	}
+}
+
+// SetWatch sets who knows of the terminals' dialogs.
+func (r *CommandRegistry) SetWatch(watch TerminalWatch) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.watch = watch
+}
+
+func (r *CommandRegistry) terminalWatch() TerminalWatch {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.watch
+}
+
+// UnlessDialog is TerminalWatch's. Without a watch it always writes.
+func (r *CommandRegistry) UnlessDialog(commandID string, write func()) bool {
+	if watch := r.terminalWatch(); watch != nil {
+		return watch.UnlessDialog(commandID, write)
+	}
+	write()
+	return true
 }
 
 // RequireCheckout verifies that workspaceRoot exists and is a directory.
@@ -327,7 +358,24 @@ func (r *CommandRegistry) PersonInput(commandID string, data []byte) bool {
 	if s == nil {
 		return false
 	}
+	before := s.draft.Interrupts()
 	_ = s.PersonInput(data)
+	if watch := r.terminalWatch(); watch != nil && s.draft.Interrupts() != before {
+		watch.Interrupted(commandID)
+	}
+	return true
+}
+
+// Interrupt sends an Esc to a running terminal.
+func (r *CommandRegistry) Interrupt(commandID string) bool {
+	s := r.Session(commandID)
+	if s == nil {
+		return false
+	}
+	s.Interrupt()
+	if watch := r.terminalWatch(); watch != nil {
+		watch.Interrupted(commandID)
+	}
 	return true
 }
 
@@ -387,6 +435,46 @@ func (r *CommandRegistry) OtherKeys(commandID string) uint64 {
 		return 0
 	}
 	return s.draft.OtherKeys()
+}
+
+// Interrupts counts each Esc and Ctrl-C that a running terminal got.
+func (r *CommandRegistry) Interrupts(commandID string) uint64 {
+	s := r.Session(commandID)
+	if s == nil {
+		return 0
+	}
+	return s.draft.Interrupts()
+}
+
+// LastKeys is DraftTracker.LastKeys of a running terminal.
+func (r *CommandRegistry) LastKeys(commandID string) (text, closer uint64) {
+	s := r.Session(commandID)
+	if s == nil {
+		return 0, 0
+	}
+	return s.draft.LastKeys()
+}
+
+// OnlyInterrupted is DraftTracker.OnlyInterrupted of a running terminal.
+func (r *CommandRegistry) OnlyInterrupted(commandID string) bool {
+	s := r.Session(commandID)
+	return s != nil && s.draft.OnlyInterrupted()
+}
+
+// Left is DraftTracker.Left of a running terminal.
+func (r *CommandRegistry) Left(commandID string) string {
+	s := r.Session(commandID)
+	if s == nil {
+		return ""
+	}
+	return s.draft.Left()
+}
+
+// SetLeft sets what Left tells. The caller has the input line.
+func (r *CommandRegistry) SetLeft(commandID, text string) {
+	if s := r.Session(commandID); s != nil {
+		s.draft.SetLeft(text)
+	}
 }
 
 // HasDraft reports whether a running terminal session has an unsent browser draft.

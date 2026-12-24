@@ -108,9 +108,6 @@ func (a *KimiCodeAgent) ActivityTracking(on bool) CodingAgent {
 	a.activityTracking = on
 	return a
 }
-
-// DialogHooks does nothing: Kimi Code's Stop does not list background work, so none is typed beside.
-func (a *KimiCodeAgent) DialogHooks(bool) CodingAgent { return a }
 func (a *KimiCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent {
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a

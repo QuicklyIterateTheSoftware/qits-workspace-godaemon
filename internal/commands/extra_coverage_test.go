@@ -168,6 +168,7 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 		{GuardedInputWritten, "WRITTEN"},
 		{GuardedInputHeldForDraft, "HELD_FOR_DRAFT"},
 		{GuardedInputNotRunning, "NOT_RUNNING"},
+		{GuardedInputHeldForDialog, "HELD_FOR_DIALOG"},
 		{GuardedInput(99), "UNKNOWN"},
 	} {
 		if tc.g.String() != tc.want {
