@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -40,8 +39,7 @@ type goldenOp struct {
 }
 
 // TestGoldenMasters replays every interaction in golden-masters/index.json
-// (14 workspace states + 7 project states = 21 states) against the dual-mode
-// HTTP front and verifies status code and frozen JSON body parity.
+// against the HTTP front and verifies status code and frozen JSON body parity.
 func TestGoldenMasters(t *testing.T) {
 	root := contracts.RepositoryRoot(".")
 	decl, err := contracts.ReadDeclaration(root)
@@ -68,7 +66,7 @@ func TestGoldenMasters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f := newDualFront(t)
+	f := newFront(t)
 	named := map[string]bool{"index.json": true}
 	n := 0
 	for _, state := range index.States {
@@ -104,7 +102,7 @@ func TestGoldenMasters(t *testing.T) {
 
 var templateParam = regexp.MustCompile(`\{([A-Za-z0-9_]+)\}`)
 
-func replayGolden(t *testing.T, f *dualFront, dir, state string, params, literals map[string]string, op goldenOp) {
+func replayGolden(t *testing.T, f *front, dir, state string, params, literals map[string]string, op goldenOp) {
 	t.Helper()
 	expand := func(s string) string {
 		return templateParam.ReplaceAllStringFunc(s, func(m string) string {
@@ -154,11 +152,7 @@ func replayGolden(t *testing.T, f *dualFront, dir, state string, params, literal
 	if op.ContentType != "" {
 		req.Header.Set("Content-Type", op.ContentType)
 	}
-	if isProjectState(state) {
-		req.Header.Set("Authorization", "Bearer "+pjAPIToken)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+wsToken)
-	}
+	req.Header.Set("Authorization", "Bearer "+wsToken)
 
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -189,20 +183,11 @@ func replayGolden(t *testing.T, f *dualFront, dir, state string, params, literal
 		got = filterTo(t, got, *op.Frozen.ListFilteredTo, params)
 	}
 
-	if isProjectState(state) {
-		// Project golden masters only freeze interactions that have non-empty frozen lists.
-		if len(op.Frozen.IDs) > 0 || len(op.Frozen.Instants) > 0 || len(op.Frozen.Strings) > 0 {
-			pf := newProjectFreezer()
-			pf.seed(params)
-			got = pf.freeze(got)
-		}
-	} else {
-		// Workspace golden masters run through workspace Freezer seeded with state params
-		// so param IDs (commandId) take 0100 before response-only IDs (sessionId -> 0101).
-		wf := newWorkspaceFreezer(literals)
-		wf.freezeParams(params)
-		got = wf.freeze(got)
-	}
+	// The freezer is seeded with the state's params, so param IDs (commandId) take 0100 before
+	// response-only IDs (sessionId -> 0101).
+	wf := newWorkspaceFreezer(literals)
+	wf.freezeParams(params)
+	got = wf.freeze(got)
 
 	for _, p := range op.Frozen.Numbers {
 		got, want = markAt(got, segments(p), "<frozen-number>"), markAt(want, segments(p), "<frozen-number>")
@@ -315,7 +300,7 @@ func renderOrdered(v any) string {
 	return b.String()
 }
 
-// --- Freezers matching Java's two Freezer implementations ---
+// --- Freezer matching Java's Freezer ---
 
 var (
 	uuidRe       = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
@@ -403,74 +388,6 @@ func (f *workspaceFreezer) freezeIDs(s string) string {
 			return got
 		}
 		got := fmt.Sprintf("00000000-0000-4000-8000-%012x", 0x100+len(f.ids))
-		f.ids[orig] = got
-		return got
-	})
-}
-
-// projectFreezer mirrors qits-projects-daemon's Freezer.java.
-type projectFreezer struct {
-	ids     map[string]string
-	highest int
-}
-
-func newProjectFreezer() *projectFreezer {
-	return &projectFreezer{ids: map[string]string{}}
-}
-
-func (f *projectFreezer) seed(params map[string]string) {
-	keys := make([]string, 0, len(params))
-	for k := range params {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	// First pin frozen-shaped UUIDs (matching Java Freezer.seed(params, params)).
-	for _, k := range keys {
-		for _, m := range uuidRe.FindAllString(params[k], -1) {
-			orig := strings.ToLower(m)
-			if frozenUUIDRe.MatchString(orig) {
-				n, err := strconv.ParseInt(orig[len(orig)-12:], 16, 64)
-				if err == nil && n > 0 {
-					f.ids[orig] = orig
-					if int(n) > f.highest {
-						f.highest = int(n)
-					}
-				}
-			}
-		}
-	}
-	for _, k := range keys {
-		f.freezeIDs(params[k])
-	}
-}
-
-func (f *projectFreezer) freeze(v any) any {
-	switch t := v.(type) {
-	case string:
-		if instantRe.MatchString(t) {
-			return "2026-01-01T00:00:00Z"
-		}
-		return f.freezeIDs(t)
-	case []any:
-		for i := range t {
-			t[i] = f.freeze(t[i])
-		}
-	case *orderedObj:
-		for _, k := range t.keys {
-			t.vals[k] = f.freeze(t.vals[k])
-		}
-	}
-	return v
-}
-
-func (f *projectFreezer) freezeIDs(s string) string {
-	return uuidRe.ReplaceAllStringFunc(s, func(orig string) string {
-		orig = strings.ToLower(orig)
-		if got, ok := f.ids[orig]; ok {
-			return got
-		}
-		f.highest++
-		got := fmt.Sprintf("00000000-0000-4000-8000-%012x", f.highest)
 		f.ids[orig] = got
 		return got
 	})

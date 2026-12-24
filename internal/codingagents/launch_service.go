@@ -209,31 +209,6 @@ func (s *AgentLaunchService) SetEntityForKey(key, qualifiedID string, facts Enti
 	return renamed
 }
 
-// ForgetEntity removes a non-container session key and its live rename tracking.
-func (s *AgentLaunchService) ForgetEntity(key string) bool {
-	ek := normalizeEntityKey(key)
-	if ek == containerEntityKey {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, known := s.entities[ek]
-	delete(s.entities, ek)
-	for id, named := range s.renameableChats {
-		if named.entityKey == ek {
-			delete(s.renameableChats, id)
-			known = true
-		}
-	}
-	for id, sess := range s.renameableInteractive {
-		if sess.entityKey == ek {
-			delete(s.renameableInteractive, id)
-			known = true
-		}
-	}
-	return known
-}
-
 // SetBlocked updates only the blocked flag on the container's entity facts.
 func (s *AgentLaunchService) SetBlocked(blocked bool) int {
 	return s.SetEntity(s.Entity().WithBlocked(blocked))

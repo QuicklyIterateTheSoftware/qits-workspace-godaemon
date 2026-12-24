@@ -863,20 +863,6 @@ func (r AgentLaunchRequest) WithAgentConfigDir(dir string) AgentLaunchRequest {
 	return r
 }
 
-// WithEnvironment returns a copy with Environment replaced.
-func (r AgentLaunchRequest) WithEnvironment(overlay map[string]string) AgentLaunchRequest {
-	r.Environment = maps.Clone(overlay)
-	return r
-}
-
-// WithSessionKey returns a copy with SessionKey, EntityID, and EntityFacts set.
-func (r AgentLaunchRequest) WithSessionKey(key, entityID string, facts *EntityFacts) AgentLaunchRequest {
-	r.SessionKey = key
-	r.EntityID = entityID
-	r.EntityFacts = facts
-	return r
-}
-
 // --- Entity facts, status squares, remote control, prompt template ---
 
 // AgentWaitingBlockSource is the blockSource marking an entity blocked solely

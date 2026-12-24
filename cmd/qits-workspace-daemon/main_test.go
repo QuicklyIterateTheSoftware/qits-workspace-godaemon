@@ -28,13 +28,11 @@ func TestSelectMode(t *testing.T) {
 		want string
 	}{
 		{"empty idle", map[string]string{}, ""},
-		{"explicit project", map[string]string{"QITS_AGENT_DAEMON_MODE": "project", "QITS_WORKSPACE_DAEMON_URL": "wss://w"}, "project"},
-		{"explicit projects plural", map[string]string{"QITS_AGENT_DAEMON_MODE": "projects"}, "project"},
+		{"the project mode is gone", map[string]string{"QITS_AGENT_DAEMON_MODE": "project", "QITS_PROJECTS_DAEMON_URL": "wss://p"}, ""},
 		{"explicit workspace", map[string]string{"QITS_AGENT_DAEMON_MODE": "WORKSPACE", "QITS_PROJECTS_DAEMON_URL": "wss://p"}, "workspace"},
 		{"explicit workspaces plural", map[string]string{"QITS_AGENT_DAEMON_MODE": "workspaces"}, "workspace"},
-		{"auto project", map[string]string{"QITS_PROJECTS_DAEMON_URL": "wss://projects.qits.wohlben.eu/projects/daemon/p1"}, "project"},
 		{"auto workspace", map[string]string{"QITS_WORKSPACE_DAEMON_URL": "wss://workspaces.qits.wohlben.eu/workspaces/daemon/1"}, "workspace"},
-		{"project wins when both urls", map[string]string{"QITS_PROJECTS_DAEMON_URL": "wss://p", "QITS_WORKSPACE_DAEMON_URL": "wss://w"}, "project"},
+		{"a workspace beside the old variable", map[string]string{"QITS_PROJECTS_DAEMON_URL": "wss://p", "QITS_WORKSPACE_DAEMON_URL": "wss://w"}, "workspace"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,7 +48,7 @@ func TestRunRuntime(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	okRT := &fakeRuntime{}
-	if code := runRuntime(context.Background(), okRT, modeProject, logger); code != 0 {
+	if code := runRuntime(context.Background(), okRT, modeWorkspace, logger); code != 0 {
 		t.Fatalf("expected code 0, got %d", code)
 	}
 	if !okRT.closed {
@@ -74,31 +72,6 @@ func TestRun(t *testing.T) {
 		code := run(ctx, func(string) string { return "" }, nil)
 		if code != 0 {
 			t.Fatalf("expected code 0, got %d", code)
-		}
-	})
-
-	t.Run("project mode idle url and warning", func(t *testing.T) {
-		t.Setenv("QITS_PROJECTS_DAEMON_URL", "")
-		t.Setenv("QITS_PROJECTS_DAEMON_HOOKS_PORT", "not-a-number")
-		t.Setenv("QITS_PROJECTS_DAEMON_AGENT_CONFIGURATION", "")
-		t.Setenv("QITS_PROJECTS_DAEMON_AGENT_CONFIGURATION_PATH", "")
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		env := map[string]string{envMode: modeProject}
-		if code := run(ctx, func(k string) string { return env[k] }, logger); code != 0 {
-			t.Fatalf("expected code 0, got %d", code)
-		}
-	})
-
-	t.Run("project mode init error", func(t *testing.T) {
-		t.Setenv("QITS_PROJECTS_DAEMON_URL", "")
-		t.Setenv("QITS_PROJECTS_DAEMON_AGENT_CONFIGURATION", "{invalid-json")
-		t.Setenv("QITS_PROJECTS_DAEMON_AGENT_CONFIGURATION_PATH", filepath.Join(t.TempDir(), "agent.json"))
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		env := map[string]string{envMode: modeProject}
-		if code := run(ctx, func(k string) string { return env[k] }, logger); code != 1 {
-			t.Fatalf("expected code 1, got %d", code)
 		}
 	})
 
