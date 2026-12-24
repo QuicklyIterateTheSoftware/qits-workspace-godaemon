@@ -553,11 +553,3 @@ func (s *CommandService) List(status CommandStatus) []Command {
 	}
 	return s.store.FindByStatus(status)
 }
-
-// AvailableActions returns every declared action in declaration order.
-func (s *CommandService) AvailableActions() []ResolvedAction {
-	if s.actions == nil {
-		return nil
-	}
-	return s.actions.Actions()
-}

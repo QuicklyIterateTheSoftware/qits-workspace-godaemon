@@ -1,9 +1,0 @@
-{
-  "actions": [
-    {
-      "id": "check",
-      "name": "Check",
-      "interactive": false
-    }
-  ]
-}

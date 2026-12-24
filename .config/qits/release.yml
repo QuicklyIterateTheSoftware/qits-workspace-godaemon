@@ -15,5 +15,4 @@ contracts:
   provider: qits-workspace-godaemon
   former-providers:
     - qits-workspace-daemon
-    - qits-projects-daemon
   golden-masters: { from: golden-masters/, packages: [maven, npm, go] }

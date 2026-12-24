@@ -12,29 +12,23 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/projectmode"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
 const (
 	envMode         = "QITS_AGENT_DAEMON_MODE"
-	envProjectsURL  = "QITS_PROJECTS_DAEMON_URL"
 	envWorkspaceURL = "QITS_WORKSPACE_DAEMON_URL"
 	shutdownGrace   = 10 * time.Second
-	modeProject     = "project"
 	modeWorkspace   = "workspace"
 )
 
+// selectMode answers modeWorkspace, or nothing for a daemon that idles: neither the mode nor the address is
+// set. The project mode is gone (qits-4856), so its name and its variables count as nothing.
 func selectMode(getenv func(string) string) string {
 	switch strings.ToLower(strings.TrimSpace(getenv(envMode))) {
-	case modeProject, "projects":
-		return modeProject
 	case modeWorkspace, "workspaces":
 		return modeWorkspace
-	}
-	if strings.TrimSpace(getenv(envProjectsURL)) != "" {
-		return modeProject
 	}
 	if strings.TrimSpace(getenv(envWorkspaceURL)) != "" {
 		return modeWorkspace
@@ -58,8 +52,8 @@ func runRuntime(ctx context.Context, rt daemonRuntime, mode string, logger *slog
 	return 0
 }
 
-// newLogger answers the process's log, what makes its spans, and what ends the export of both. Only a workspace's daemon exports: the
-// project mode runs in containers of qits-projects, which are not to send.
+// newLogger answers the process's log, what makes its spans, and what ends the export of both. An idle daemon
+// exports nothing.
 func newLogger(mode string, getenv func(string) string) (*slog.Logger, *telemetry.Spans, func()) {
 	environ := os.Environ()
 	on := mode == modeWorkspace && getenv(telemetry.Switch) == "true"
@@ -112,26 +106,13 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 	logger.Info("starting unified agent daemon",
 		"mode", mode, "version", buildinfo.Version, "buildTime", buildinfo.BuildTime)
 
-	switch mode {
-	case modeProject:
-		cfg := projectmode.LoadConfigFromEnv()
-		rt, err := projectmode.NewRuntime(cfg, projectmode.WithLogger(logger))
-		if err != nil {
-			logger.Error("failed to initialize project mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
-			return 1
-		}
-		return runRuntime(ctx, rt, modeProject, logger)
-
-	case modeWorkspace:
-		cfg := workspacemode.LoadConfigFromEnv()
-		rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger, Spans: spans})
-		if err != nil {
-			logger.Error("failed to initialize workspace mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
-			return 1
-		}
-		return runRuntime(ctx, rt, modeWorkspace, logger)
+	cfg := workspacemode.LoadConfigFromEnv()
+	rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger, Spans: spans})
+	if err != nil {
+		logger.Error("failed to initialize workspace mode runtime", "reason", daemonlog.RuntimeFailed, "err", err)
+		return 1
 	}
-	return 0
+	return runRuntime(ctx, rt, modeWorkspace, logger)
 }
 
 func main() {

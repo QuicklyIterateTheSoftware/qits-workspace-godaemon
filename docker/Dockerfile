@@ -1,4 +1,4 @@
-# qits-workspace-godaemon: unified Go agent daemon for both workspace and project modes (qits-4214).
+# qits-workspace-godaemon: the Go agent daemon of the workspace containers (qits-4214).
 #
 # Build from the repository root:
 #

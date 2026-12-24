@@ -21,12 +21,12 @@ the project, and reconciling the wrapper is what puts a stray one back.
 
 ## The generated API (qits-4859)
 
-`openapigen` makes `internal/apigen`, the types and the operations of both modes, from `docs/openapi.yml`.
+`openapigen` makes `internal/apigen`, the types and the operations, from `docs/openapi.yml`.
 Run it after a change there and commit what it writes:
 `go run qits.wohlben.eu/qits-integrations-golib/openapigen generate`. The release's gate runs its `check`.
 A status, a field or an enum value the document lacks does not compile. A refusal of a status the
-operation does not name there is a 500, so a new one goes into the document first. `ServeHTTP` of each
-mode tells the paths apart, since what is not wired yet or not allowed is answered before an operation is
+operation does not name there is a 500, so a new one goes into the document first. `ServeHTTP` in
+`internal/workspacemode/api.go` tells the paths apart, since what is not wired yet or not allowed is answered before an operation is
 reached: a new operation needs its line there too. The hook webhook and the web sockets are no operations.
 
 ## The daemon's log
@@ -42,7 +42,7 @@ one, nor an error that holds one.
 
 With `QITS_WORKSPACE_DAEMON_TELEMETRY=true` the daemon of a workspace also sends its log and a few spans to
 `https://observability.qits.<domain>/observability/api/otel` (`internal/telemetry`, qits-5124).
-qits-workspaces sets the variable, never on a person's own machine. Any other value, or the project mode,
+qits-workspaces sets the variable, never on a person's own machine. Any other value
 means no export and no connection.
 
 - stdout stays complete. What leaves is the time, the level from INFO up, the constant message and the
