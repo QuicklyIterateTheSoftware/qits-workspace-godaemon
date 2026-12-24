@@ -11,10 +11,16 @@ import (
 	"testing"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
 )
 
-// Each case plants plantedSecret where a line of the daemon's log could take it up (qits-5124).
-const plantedSecret = "hunter2-fake"
+// Each case plants plantedSecret where a line of the daemon's log could take it up (qits-5124). The
+// export gets the lines here without the log's redaction, so that its list alone must hold.
+const (
+	plantedSecret = "hunter2-fake"
+	plantedPath   = "planted-path"
+)
 
 func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 	const badKey = "url.https://user:" + plantedSecret + "@host/x." + plantedSecret + "/.insteadOf"
@@ -69,6 +75,20 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			wt.Refresh()
 			sync.FetchAll()
 		}, []string{"fetch failed", "127.0.0.1"}},
+		"git output, push": {func(t *testing.T, logger *slog.Logger) {
+			wt, sync, base := origins(t, logger)
+			covOSCommitFile(t, base, "new.txt", "new", "not on origin")
+			mustGit(t, base, "remote", "set-url", "origin", badURL)
+			sync.pushIfNew(sync.repoTarget(wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
+		}, []string{"push", "127.0.0.1"}},
+		"transcript path": {func(t *testing.T, logger *slog.Logger) {
+			root := t.TempDir()
+			ts := NewTranscriptShipper(nil, nil, []string{root})
+			ts.SetLogger(logger)
+			for _, name := range []string{"a", plantedPath} {
+				ts.Observe(AgentActivity{SessionID: S("0b9d3c1e-7a52-4c1b-9f0e-2d8f6a1b3c4d"), TranscriptPath: S(filepath.Join(root, name+".jsonl"))})
+			}
+		}, []string{"transcript moved", plantedPath}},
 		"git output, commit guard": {func(t *testing.T, logger *slog.Logger) {
 			before := slog.Default()
 			defer slog.SetDefault(before)
@@ -115,7 +135,13 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
-			c.run(t, daemonlog.New(&logs, nil))
+			redacted := daemonlog.New(&logs, nil)
+			observability := receiver.New(t, nil)
+			export, stop := telemetry.Start(telemetry.Config{Domain: receiver.Domain, Stdout: redacted,
+				Token: func() string { return receiver.Token }})
+			c.run(t, slog.New(slog.NewMultiHandler(redacted.Handler(), export)))
+			stop()
+			observability.Without(plantedSecret, plantedPath, "127.0.0.1", "insteadOf", "insteadof")
 			if strings.Contains(logs.String(), plantedSecret) {
 				t.Errorf("the secret is in the log: %s", &logs)
 			}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
 )
 
 // plantedSecret stands for a secret, or for a prompt, where a line of the daemon's log could take it up
@@ -23,7 +26,12 @@ func (panickingRefresh) RefreshCredentials() { panic(plantedSecret) }
 
 func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 	var logs bytes.Buffer
-	logger := daemonlog.New(&logs, nil)
+	redacted := daemonlog.New(&logs, nil)
+	// This mode exports nothing. Its lines are held to the same list all the same, without the redaction.
+	observability := receiver.New(t, nil)
+	export, stop := telemetry.Start(telemetry.Config{Domain: receiver.Domain, Stdout: redacted,
+		Token: func() string { return receiver.Token }})
+	logger := slog.New(slog.NewMultiHandler(redacted.Handler(), export))
 	badURL := "http://user:" + plantedSecret + "@127.0.0.1:1/x"
 
 	// A start that fails, after a preflight that panics.
@@ -54,6 +62,8 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	stop()
+	observability.Without(plantedSecret, "127.0.0.1", "/no/such/claude")
 	if strings.Contains(logs.String(), plantedSecret) {
 		t.Errorf("the secret is in the log: %s", &logs)
 	}

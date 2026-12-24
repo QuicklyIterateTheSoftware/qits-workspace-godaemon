@@ -13,6 +13,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/projectmode"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
@@ -57,9 +58,41 @@ func runRuntime(ctx context.Context, rt daemonRuntime, mode string, logger *slog
 	return 0
 }
 
+// newLogger answers the process's log, and what ends its export. Only a workspace's daemon exports: the
+// project mode runs in containers of qits-projects, which are not to send.
+func newLogger(mode string, getenv func(string) string) (*slog.Logger, func()) {
+	environ := os.Environ()
+	on := mode == modeWorkspace && getenv(telemetry.Switch) == "true"
+	// No program that the daemon starts inherits the switch, so a daemon among them does not export.
+	_ = os.Unsetenv(telemetry.Switch)
+	stdout := daemonlog.New(os.Stdout, environ)
+	if !on {
+		return stdout, func() {}
+	}
+	cfg := workspacemode.LoadConfig(getenv)
+	export, stop := telemetry.Start(telemetry.Config{
+		Domain: cfg.Domain,
+		Token:  func() string { return workspacemode.LoadConfig(getenv).Token },
+		Attributes: map[string]string{
+			"service.version":      buildinfo.Version,
+			"qits.workspace.id":    cfg.WorkspaceID,
+			"qits.repository.name": cfg.RepoName,
+			"qits.project.id":      cfg.ProjectID,
+		},
+		Stdout: stdout,
+	})
+	if export == nil {
+		return stdout, stop
+	}
+	return daemonlog.New(os.Stdout, environ, export), stop
+}
+
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
+	mode := selectMode(getenv)
 	if logger == nil {
-		logger = daemonlog.New(os.Stdout, os.Environ())
+		var stopExport func()
+		logger, stopExport = newLogger(mode, getenv)
+		defer stopExport()
 		slog.SetDefault(logger)
 		log.SetFlags(0)
 		log.SetOutput(daemonlog.LibraryWriter(logger))
@@ -68,7 +101,6 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	mode := selectMode(getenv)
 	if mode == "" {
 		logger.Info("no daemon url configured — qits-workspace-daemon is idle",
 			"version", buildinfo.Version, "buildTime", buildinfo.BuildTime)

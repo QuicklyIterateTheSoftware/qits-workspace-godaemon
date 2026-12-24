@@ -16,12 +16,14 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
-// New is the daemon's logger: JSON lines from INFO up, every text redacted and bounded.
-func New(w io.Writer, environ []string) *slog.Logger {
-	return slog.New(&handler{
-		next:     slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}),
-		redactor: redact.ForLog(environ),
-	})
+// New is the daemon's logger: JSON lines from INFO up, every text redacted and bounded. The handlers
+// of also get the same redacted records, after the line is written.
+func New(w io.Writer, environ []string, also ...slog.Handler) *slog.Logger {
+	var next slog.Handler = slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
+	if len(also) > 0 {
+		next = slog.NewMultiHandler(append([]slog.Handler{next}, also...)...)
+	}
+	return slog.New(&handler{next: next, redactor: redact.ForLog(environ)})
 }
 
 type handler struct {
