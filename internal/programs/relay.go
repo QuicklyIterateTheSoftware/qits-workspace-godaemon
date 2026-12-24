@@ -62,14 +62,14 @@ type Relay struct {
 	connections       atomic.Int32
 	handlers          sync.WaitGroup
 
-	mu       sync.Mutex
-	source   func() (source, workspace string)
-	closed   bool
-	address  string
-	server   *http.Server
-	launches map[string]*launch // by the random part of its address
-	budget   budget
-	queue    queue
+	mu        sync.Mutex
+	workspace string
+	closed    bool
+	address   string
+	server    *http.Server
+	launches  map[string]*launch // by the random part of its address
+	budget    budget
+	queue     queue
 
 	full   chan struct{}
 	cancel context.CancelFunc
@@ -100,12 +100,11 @@ func New(cfg Config) *Relay {
 	}
 }
 
-// SetSource gives what names the records' source to a reader: its key in qits-observability and the
-// workspace's id, each empty while it is not known.
-func (r *Relay) SetSource(source func() (source, workspace string)) {
+// SetWorkspace gives the name by which a reader finds the records, ws-<id>, or empty.
+func (r *Relay) SetWorkspace(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.source = source
+	r.workspace = name
 }
 
 // LaunchRequest registers a program. Only its form is checked.
@@ -122,7 +121,6 @@ type LaunchAnswer struct {
 	// Address is secret within the container: who has it can send as this launch.
 	Address   string `json:"address"`
 	Launch    string `json:"launch"`
-	Source    string `json:"source"`
 	Workspace string `json:"workspace"`
 }
 
@@ -189,10 +187,7 @@ func (r *Relay) launch(asked LaunchRequest) (LaunchAnswer, error) {
 		delete(r.launches, oldest)
 	}
 	r.launches[secret] = l
-	answer := LaunchAnswer{Address: "http://" + r.address + "/" + secret + IngestPath, Launch: l.id}
-	if r.source != nil {
-		answer.Source, answer.Workspace = r.source()
-	}
+	answer := LaunchAnswer{Address: "http://" + r.address + "/" + secret + IngestPath, Launch: l.id, Workspace: r.workspace}
 	return answer, nil
 }
 

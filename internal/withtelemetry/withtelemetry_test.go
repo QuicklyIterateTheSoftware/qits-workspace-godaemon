@@ -56,7 +56,7 @@ func run(t *testing.T, answer any, environ []string, args ...string) (c call) {
 	return c
 }
 
-var good = programs.LaunchAnswer{Address: address, Launch: "ab12", Source: "_workspace/a/b/ws-7/programs", Workspace: "ws-7"}
+var good = programs.LaunchAnswer{Address: address, Launch: "ab12", Workspace: "ws-7"}
 
 func TestTheVariables(t *testing.T) {
 	c := run(t, good, []string{"KEEP=x", "QITS_AGENT_ID=agent-1", "QITS_WORK_ID=qits-1", "QITS_TELEMETRY_ENDPOINT=https://elsewhere.test"},
@@ -76,7 +76,7 @@ func TestTheVariables(t *testing.T) {
 		t.Errorf("%+v", c.asked)
 	}
 	if c.stderr != "qits-with-telemetry: telemetry on (redacted, but may still hold secrets): "+
-		"qits observe query --source _workspace/a/b/ws-7/programs --filter 'resource.qits.program.launch=ab12'\n" {
+		"qits observe query --filter 'resource.qits.workspace.id=ws-7 resource.qits.program.launch=ab12'\n" {
 		t.Error(c.stderr)
 	}
 }

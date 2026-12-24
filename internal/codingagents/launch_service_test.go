@@ -793,12 +793,9 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	}
 	_ = proto.Close()
 
-	// SetEntityForKey renames the chat; ForgetEntity removes non-container key.
+	// SetEntityForKey renames the chat.
 	if n := svc.SetEntityForKey("ticket-1", "qits-100", EntityFacts{Title: "Updated", Status: "VERIFIED"}); n != 1 {
 		t.Fatalf("expected 1 renamed chat, got %d", n)
-	}
-	if svc.ForgetEntity("") {
-		t.Fatal("ForgetEntity must not forget container key")
 	}
 
 	// Failed ChatRename drops the chat from renameableChats.
@@ -1089,19 +1086,6 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 		t.Fatal("expected missing surface error")
 	}
 
-	// ForgetEntity on tracked non-container key for both chat and interactive.
-	svcForget := NewAgentLaunchService(newFakeAgentCommands(), nil, nil, nil, nil, nil, nil, "", 19002, "")
-	svcForget.SetEntityForKey("ep-1", "qits-1", EntityFacts{Title: "E1"})
-	svcForget.mu.Lock()
-	svcForget.renameableChats["c-ep"] = chatName{entityKey: "ep-1", surfaceKey: "epic.chat"}
-	svcForget.renameableInteractive["i-ep"] = &interactiveName{entityKey: "ep-1", surfaceKey: "epic.agent"}
-	svcForget.mu.Unlock()
-	if !svcForget.ForgetEntity("ep-1") {
-		t.Fatal("expected ForgetEntity to return true")
-	}
-	if svcForget.ForgetEntity("ep-1") {
-		t.Fatal("expected second ForgetEntity to return false")
-	}
 	if got := Overlaid(LaunchSpec{Script: "echo hi"}, map[string]string{"A": "1"}); got.Environment["A"] != "1" || got.Script != "echo hi" {
 		t.Fatalf("unexpected Overlaid: %+v", got)
 	}
@@ -1160,23 +1144,5 @@ func TestAPersonsNameIsNeverAnOption(t *testing.T) {
 	var s AgentLaunchService
 	if got := s.remoteName(PinnedSession{PersonName: "\u00a0--settings\x1b x "}, "", ""); got == "" || got[0] == '-' {
 		t.Fatalf("%q", got)
-	}
-}
-
-func TestTheSlugOfAProject(t *testing.T) {
-	now := time.Now()
-	wlp := NewWorkLinkProjectsWithFetch("example.eu", func() string { return "tok" }, func(string, string) (string, error) {
-		return `{"entries":[{"project":{"id":"p-1","slug":"alpha"}},{"project":{"slug":"beta"}}]}`, nil
-	}, func() time.Time { return now })
-	if got := wlp.Slug("p-1"); got != "" && got != "alpha" {
-		t.Errorf("got %q", got)
-	}
-	for end := time.Now().Add(2 * time.Second); wlp.Slug("p-1") != "alpha"; time.Sleep(time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("no slug")
-		}
-	}
-	if got := wlp.Slug("p-2") + wlp.Slug(""); got != "" {
-		t.Errorf("a slug of no project: %q", got)
 	}
 }

@@ -296,30 +296,6 @@ func TranscriptExists(claudeMount string, agentType AgentType, sessionID string)
 	return found
 }
 
-// TranscriptExistsForCommand checks the command's hook-reported transcript path
-// first (must stay under the harness config dir), then falls back to TranscriptExists.
-func TranscriptExistsForCommand(claudeMount string, command *commands.Command, sessionID string) bool {
-	if strings.TrimSpace(claudeMount) == "" || sessionID == "" {
-		return false
-	}
-	agentType := AgentTypeClaude
-	if command != nil {
-		if parsed, ok := ParseAgentType(command.AgentType); ok {
-			agentType = parsed
-		}
-		cfgDir := configDirFor(claudeMount, agentType)
-		for _, ref := range command.AgentSessions {
-			if ref.SessionID == sessionID && strings.TrimSpace(ref.TranscriptPath) != "" {
-				reported := filepath.Clean(ref.TranscriptPath)
-				if isUnderDir(reported, cfgDir) && isRegularFile(reported) {
-					return true
-				}
-			}
-		}
-	}
-	return TranscriptExists(claudeMount, agentType, sessionID)
-}
-
 func isUnderDir(path, dir string) bool {
 	cleanPath := filepath.Clean(path)
 	cleanDir := filepath.Clean(dir)

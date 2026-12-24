@@ -1,4 +1,4 @@
-# qits-workspace-godaemon: unified Go agent daemon for both workspace and project modes (qits-4214).
+# qits-workspace-godaemon: the Go agent daemon of the workspace containers (qits-4214).
 #
 # Build from the repository root:
 #
@@ -6,7 +6,7 @@
 #       --secret id=qits-client-id,src=<file> --secret id=qits-client-secret,src=<file> .
 
 ARG QITS_DOMAIN=wohlben.eu
-ARG WORKSPACE_BASE=registry.qits.${QITS_DOMAIN}/qits/workspace-base:2026.1224.135734
+ARG WORKSPACE_BASE=registry.qits.${QITS_DOMAIN}/qits/workspace-base:2026.1224.142204
 
 # --- build: static Go binary (no CGO required for the daemon itself) --------------------------
 FROM registry.qits.${QITS_DOMAIN}/hub/library/golang:1.27 AS build
@@ -45,7 +45,6 @@ FROM ${WORKSPACE_BASE}
 
 COPY --from=build /out/qits-workspace-daemon /usr/local/bin/qits-workspace-daemon
 RUN chmod +x /usr/local/bin/qits-workspace-daemon \
- && ln -sf /usr/local/bin/qits-workspace-daemon /usr/local/bin/qits-projects-daemon \
  && ln -sf /usr/local/bin/qits-workspace-daemon /usr/local/bin/qits-with-telemetry
 
 # Platform trust anchors (qits-2524): start through qits-trust-init, which writes anchors into

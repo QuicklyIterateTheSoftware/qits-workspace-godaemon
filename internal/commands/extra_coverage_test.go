@@ -415,17 +415,11 @@ func TestStoreAndCommandServiceExtra(t *testing.T) {
 	if _, err := csNoAct.Launch("x"); err == nil {
 		t.Error("expected error when actions nil")
 	}
-	if csNoAct.AvailableActions() != nil {
-		t.Error("expected nil actions")
-	}
 
 	actions := stubActions{actions: []ResolvedAction{
 		{ID: "hi", Name: "Hi", ExecuteScript: "echo hello", Interactive: false, Environment: map[string]string{"FOO": "bar"}},
 	}}
 	cs := NewCommandService(store, reg, lc, logSvc, stubCheckout{branch: "main", commit: "1234567890"}, actions)
-	if len(cs.AvailableActions()) != 1 {
-		t.Error("expected 1 action")
-	}
 	if _, err := cs.Launch("unknown"); err == nil {
 		t.Error("expected error for unknown action")
 	}

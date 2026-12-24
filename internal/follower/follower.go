@@ -18,7 +18,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
 
-// CheckoutFollower constants matching qits-projects-daemon CheckoutFollower.
+// CheckoutFollower constants.
 const (
 	DefaultCheckoutBinary  = "qits"
 	DefaultCheckoutPath    = "/workspace"

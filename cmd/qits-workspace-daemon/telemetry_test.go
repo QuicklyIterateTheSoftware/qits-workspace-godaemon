@@ -29,10 +29,8 @@ func runOnce(t *testing.T, mode, value string, while func()) string {
 // runWith is runOnce with more variables; while begins when the log has ready.
 func runWith(t *testing.T, mode, value string, environment map[string]string, ready string, while func()) string {
 	t.Helper()
-	for _, name := range []string{"QITS_WORKSPACE_DAEMON_URL", "QITS_PROJECTS_DAEMON_URL",
-		"QITS_WORKSPACE_DAEMON_API_TOKEN", "QITS_PROJECTS_DAEMON_API_TOKEN",
-		"QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION", "QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION_PATH",
-		"QITS_PROJECTS_DAEMON_AGENT_CONFIGURATION", "QITS_PROJECTS_DAEMON_AGENT_CONFIGURATION_PATH"} {
+	for _, name := range []string{"QITS_WORKSPACE_DAEMON_URL", "QITS_WORKSPACE_DAEMON_API_TOKEN",
+		"QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION", "QITS_WORKSPACE_DAEMON_AGENT_CONFIGURATION_PATH"} {
 		t.Setenv(name, "")
 	}
 	t.Setenv(envMode, mode)
@@ -96,7 +94,6 @@ func TestTheSwitch(t *testing.T) {
 			t.Errorf("%q: the log is\n%s, not\n%s", value, got, off)
 		}
 	}
-	runOnce(t, modeProject, "true", nil)
 	runOnce(t, "", "true", nil)
 	if r.Requests() != 0 {
 		t.Fatalf("%d requests while it is off", r.Requests())
@@ -131,13 +128,11 @@ func TestTheSwitchOfTheSpans(t *testing.T) {
 	if n := r.Requests(); n != 0 {
 		t.Fatalf("%d requests while it is off", n)
 	}
-	for _, mode := range []string{modeProject, ""} {
-		t.Setenv(telemetry.Switch, "true")
-		_, out := newLogger(mode, os.Getenv)
-		out.stop()
-		if out.spans != nil || out.programs != nil {
-			t.Errorf("mode %q makes spans", mode)
-		}
+	t.Setenv(telemetry.Switch, "true")
+	_, out := newLogger("", os.Getenv)
+	out.stop()
+	if out.spans != nil || out.programs != nil {
+		t.Error("an idle daemon exports")
 	}
 	if n := r.Requests(); n != 0 {
 		t.Fatalf("%d requests without the workspace mode", n)

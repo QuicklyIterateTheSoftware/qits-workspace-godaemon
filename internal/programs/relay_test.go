@@ -412,10 +412,10 @@ func manyLogs(n int) []*logpb.LogRecord {
 func TestRegistration(t *testing.T) {
 	receiver.New(t, nil)
 	f := newRelay(t)
-	f.SetSource(func() (string, string) { return "_workspace/a/b/ws-7/programs", "ws-7" })
+	f.SetWorkspace("ws-7")
 	first := f.register(`{"service":"x"}`)
-	if first.Source != "_workspace/a/b/ws-7/programs" || first.Workspace != "ws-7" {
-		t.Error(first.Source)
+	if first.Workspace != "ws-7" {
+		t.Error(first.Workspace)
 	}
 	for name, change := range map[string]func(*http.Request){
 		"a page":       func(r *http.Request) { r.Header.Set("Origin", "http://evil.test") },

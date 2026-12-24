@@ -158,10 +158,7 @@ func (c Command) connect(env *environment, program, service string, quiet bool) 
 // query is the call that shows the launch's records.
 func query(a programs.LaunchAnswer) string {
 	launch := "resource.qits.program.launch=" + a.Launch
-	switch {
-	case a.Source != "":
-		return "qits observe query --source " + a.Source + " --filter '" + launch + "'"
-	case a.Workspace != "":
+	if a.Workspace != "" {
 		return "qits observe query --filter 'resource.qits.workspace.id=" + a.Workspace + " " + launch + "'"
 	}
 	return "launch " + a.Launch
@@ -197,7 +194,7 @@ func register(port string, asked programs.LaunchRequest) (answer programs.Launch
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<10)).Decode(&answer); err != nil {
 		return answer, err
 	}
-	if !launchAddress.MatchString(answer.Address) || !words.MatchString(answer.Launch+answer.Source+answer.Workspace) {
+	if !launchAddress.MatchString(answer.Address) || !words.MatchString(answer.Launch+answer.Workspace) {
 		return answer, errors.New("no address")
 	}
 	return answer, nil

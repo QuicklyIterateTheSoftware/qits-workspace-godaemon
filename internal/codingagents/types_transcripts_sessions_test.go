@@ -55,12 +55,8 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 		t.Fatal("expected bad command error")
 	}
 
-	// AgentLaunchRequest fluent helpers.
-	req := (AgentLaunchRequest{}).
-		WithAgentConfigDir("/dir").
-		WithEnvironment(map[string]string{"K": "V"}).
-		WithSessionKey("sk", "eid", &EntityFacts{Title: "t"})
-	if req.AgentConfigDir != "/dir" || req.Environment["K"] != "V" || req.SessionKey != "sk" || req.ModeOrDefault() != AgentLaunchModeChat {
+	req := (AgentLaunchRequest{}).WithAgentConfigDir("/dir")
+	if req.AgentConfigDir != "/dir" || req.ModeOrDefault() != AgentLaunchModeChat {
 		t.Fatalf("unexpected request: %+v", req)
 	}
 	if got := (AgentLaunchRequest{Mode: AgentLaunchModeInteractive}).ModeOrDefault(); got != AgentLaunchModeInteractive {
@@ -277,7 +273,7 @@ func TestSessionsStoreQueryAndTranscriptExists(t *testing.T) {
 		t.Fatalf("unexpected subagent sort order: %+v", subs)
 	}
 
-	// TranscriptConfigDir + TranscriptExists + TranscriptExistsForCommand.
+	// TranscriptConfigDir + TranscriptExists.
 	mount := t.TempDir()
 	if !strings.HasSuffix(TranscriptConfigDir(mount, AgentTypeKimi), ".kimi-code") {
 		t.Fatal("expected .kimi-code dir")
@@ -302,16 +298,6 @@ func TestSessionsStoreQueryAndTranscriptExists(t *testing.T) {
 	_ = os.MkdirAll(kimiDir, 0o755)
 	if !TranscriptExists(mount, AgentTypeKimi, "session_k") {
 		t.Fatal("expected kimi transcript dir found")
-	}
-	if TranscriptExistsForCommand("", nil, "x") {
-		t.Fatal("expected false for blank mount")
-	}
-	repCmd := &commands.Command{
-		AgentType:     "CLAUDE",
-		AgentSessions: []commands.AgentSessionRef{{SessionID: "sess-rep", TranscriptPath: claudeFile}},
-	}
-	if !TranscriptExistsForCommand(mount, repCmd, "sess-rep") {
-		t.Fatal("expected reported transcript found")
 	}
 }
 

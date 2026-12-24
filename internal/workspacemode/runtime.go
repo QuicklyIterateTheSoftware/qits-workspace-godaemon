@@ -244,7 +244,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 
 	var launches http.HandlerFunc
 	if r.opts.Programs != nil {
-		r.opts.Programs.SetSource(r.programsSource)
+		r.opts.Programs.SetWorkspace(workspaceName(r.cfg.URL))
 		launches = r.opts.Programs.Register
 	}
 	r.hooks = NewHookWebhook(HookWebhookOptions{
@@ -386,19 +386,14 @@ func (r *Runtime) Close(ctx context.Context) error {
 	return nil
 }
 
-// programsSource names where qits-observability keeps the records of this workspace's programs: the
-// source's key, and ws-<id>. The daemon knows its project by the technical id only, so the key is empty
-// until the list of projects came.
-func (r *Runtime) programsSource() (source, workspace string) {
-	id := r.cfg.URL[strings.LastIndex(r.cfg.URL, "/")+1:]
+// workspaceName is ws-<id>, by which qits-observability finds this workspace's records, or empty. The id
+// comes from the address of the control socket: the variable for it may hold another name.
+func workspaceName(url string) string {
+	id := url[strings.LastIndex(url, "/")+1:]
 	if id == "" || strings.Trim(id, "0123456789") != "" {
-		return "", ""
+		return ""
 	}
-	workspace = "ws-" + id
-	if project := r.workLinkProjects.Slug(r.cfg.ProjectID); project != "" && r.cfg.RepoName != "" {
-		source = "_workspace/" + project + "/" + r.cfg.RepoName + "/" + workspace + "/programs"
-	}
-	return source, workspace
+	return "ws-" + id
 }
 
 func (r *Runtime) startProvisioning() {

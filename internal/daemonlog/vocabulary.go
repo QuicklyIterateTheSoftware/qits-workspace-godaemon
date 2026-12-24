@@ -10,8 +10,6 @@ const (
 	CommandEnded         Reason = "command_ended"
 	ConfigInvalid        Reason = "config_invalid"
 	ConnectionFailed     Reason = "connection_failed"
-	CredentialStale      Reason = "credential_stale"
-	DuplicateKey         Reason = "duplicate_key"
 	GitConfigTampered    Reason = "git_config_tampered"
 	GitFailed            Reason = "git_failed"
 	InputNotTaken        Reason = "input_not_taken"
@@ -22,9 +20,7 @@ const (
 	LaunchFailed         Reason = "launch_failed"
 	LibraryReported      Reason = "library_reported"
 	MessageTooBig        Reason = "message_too_big"
-	NoCredential         Reason = "no_credential"
 	NoHostCopy           Reason = "no_host_copy"
-	NoPreviousSession    Reason = "no_previous_session"
 	NotConfigured        Reason = "not_configured"
 	NotSignedIn          Reason = "not_signed_in"
 	OOMKilled            Reason = "oom_killed"
@@ -38,7 +34,6 @@ const (
 	RequestFailed        Reason = "request_failed"
 	RestoreIncomplete    Reason = "restore_incomplete"
 	RuntimeFailed        Reason = "runtime_failed"
-	SessionNotResumed    Reason = "session_not_resumed"
 	StreamRefused        Reason = "stream_refused"
 	SubmoduleInvalid     Reason = "submodule_invalid"
 	Timeout              Reason = "timeout"
@@ -50,19 +45,16 @@ const (
 // daemon's own. No key belongs here whose value quotes a program, a file, an error or a person.
 var ExportedKeys = []string{
 	"actions", "actionsBefore", "agentId", "attempt", "bootstrapSteps", "bootstrapStepsBefore",
-	"branch", "buildTime", "bytes", "capacity", "commandId", "count", "cycle", "exitCode", "failed",
-	"failures", "first", "frameworks", "frameworksBefore", "graceMs", "harness", "hasLastGood",
-	"held", "hookState", "hostSize", "imageVersion", "keptLastGood", "key", "kind", "label", "line",
-	"listener", "localSize", "maxMessageBytes", "maxTunnels", "memoryCapBytes", "messageId", "mode",
-	"op", "owner", "port", "position", "projectId", "reason", "remaining", "repository", "result",
-	"retrySeconds", "sessionId", "size", "state", "status", "stoppedBy", "submitted",
-	"suppressedSinceLastLog", "timeout", "tooBig", "turnEndedAt", "type", "typings", "validUntil",
-	"version", "workspaceId",
+	"branch", "buildTime", "bytes", "commandId", "count", "cycle", "exitCode", "failed", "failures",
+	"frameworks", "frameworksBefore", "harness", "hasLastGood", "held", "hostSize", "imageVersion",
+	"keptLastGood", "kind", "line", "localSize", "maxMessageBytes", "maxTunnels", "memoryCapBytes",
+	"messageId", "mode", "port", "position", "reason", "repository", "result", "retrySeconds",
+	"sessionId", "size", "status", "stoppedBy", "suppressedSinceLastLog", "timeout", "tooBig",
+	"type", "typings", "version", "workspaceId",
 }
 
 // LocalKeys are the attributes that stay in the container's own log.
 var LocalKeys = []string{
-	"addr", "base", "claudeMount", "configKeys", "detail", "directory", "err", "file", "keys",
-	"library", "localAddr", "nonce", "panic", "path", "plugin", "remoteArchive", "remoteSession",
-	"stack", "target", "warning",
+	"addr", "base", "claudeMount", "configKeys", "directory", "err", "file", "library", "localAddr",
+	"nonce", "panic", "path", "plugin", "remoteArchive", "remoteSession", "stack", "target",
 }

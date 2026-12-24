@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/projectmode"
 	"strings"
 	"sync"
 	"testing"
@@ -47,9 +46,9 @@ func TestConsumerPacts(t *testing.T) {
 		t.Fatalf("no deployed consumer has a pact for any of %v, so nothing is verified", providers)
 	}
 
-	f := newDualFront(t)
+	f := newFront(t)
 	handlers := models.StateHandlers{}
-	for state := range allStateNames() {
+	for state := range workspaceStateNames {
 		stateName := state
 		handlers[stateName] = func(setUp bool, _ models.ProviderState) (models.ProviderStateResponse, error) {
 			if !setUp {
@@ -81,11 +80,7 @@ func TestConsumerPacts(t *testing.T) {
 						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							// Mirror Java ConsumerPactVerificationTest: inject bearer if consumer did not send one.
 							if r.Header.Get("Authorization") == "" {
-								if strings.HasPrefix(r.URL.Path, "/projects/container/") {
-									r.Header.Set("Authorization", "Bearer "+pjAPIToken)
-								} else {
-									r.Header.Set("Authorization", "Bearer "+wsToken)
-								}
+								r.Header.Set("Authorization", "Bearer "+wsToken)
 							}
 							next.ServeHTTP(w, r)
 						})
@@ -96,8 +91,7 @@ func TestConsumerPacts(t *testing.T) {
 	}
 }
 
-// TestOpenAPI checks docs/openapi.yml against every route served on both the
-// workspace-mode and project-mode APIs.
+// TestOpenAPI checks docs/openapi.yml against every route served.
 func TestOpenAPI(t *testing.T) {
 	contracts.CheckOpenAPI(t, contracts.OpenAPIOptions{
 		File: "docs/openapi.yml",
@@ -111,14 +105,6 @@ func TestOpenAPI(t *testing.T) {
 					apigen.RegisterAgentWorktrees(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil)
 				},
 				func(m apicall.Mux) { apigen.RegisterFiles(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil) },
-				func(m apicall.Mux) {
-					apigen.RegisterProjectCommands(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil)
-				},
-				func(m apicall.Mux) {
-					apigen.RegisterProjectCodingAgents(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil)
-				},
-				func(m apicall.Mux) { apigen.RegisterFrontDesk(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil) },
-				func(m apicall.Mux) { apigen.RegisterNamedAgents(m, projectmode.NewProjectsAPI(nil), apicall.Open, nil) },
 			} {
 				op(m)
 			}
@@ -151,17 +137,6 @@ func pactProviders(t *testing.T) []string {
 	return append([]string{d.Provider}, doc.Contracts.FormerProviders...)
 }
 
-func allStateNames() map[string]bool {
-	out := make(map[string]bool, len(workspaceStateNames)+len(projectStateNames))
-	for k := range workspaceStateNames {
-		out[k] = true
-	}
-	for k := range projectStateNames {
-		out[k] = true
-	}
-	return out
-}
-
 func anyParams(in map[string]string) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
@@ -170,23 +145,21 @@ func anyParams(in map[string]string) map[string]any {
 	return out
 }
 
-// dualFront routes /workspaces/container/{id}/... to the current workspace-mode
-// handler and /projects/container/{id}/... to the current project-mode handler.
-type dualFront struct {
+// front routes /workspaces/container/{id}/... to the daemon of the current provider state.
+type front struct {
 	url     string
 	handler http.Handler
 	mu      sync.Mutex
 	wsAPI   *workspacemode.WorkspaceAPI
-	pjAPI   http.Handler
 	cleanup func()
 }
 
-func newDualFront(t *testing.T) *dualFront {
+func newFront(t *testing.T) *front {
 	t.Helper()
-	f := &dualFront{}
+	f := &front{}
 	f.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		ws, pj := f.wsAPI, f.pjAPI
+		ws := f.wsAPI
 		f.mu.Unlock()
 
 		path := r.URL.Path
@@ -200,18 +173,6 @@ func newDualFront(t *testing.T) *dualFront {
 			u.Path = rest
 			r2.URL = &u
 			ws.ServeHTTP(w, r2)
-			return
-		}
-		if rest, ok := stripContainerPrefix(path, "/projects/container/"); ok {
-			if pj == nil {
-				http.Error(w, "no project provider state is set up", http.StatusInternalServerError)
-				return
-			}
-			r2 := r.Clone(r.Context())
-			u := *r.URL
-			u.Path = rest
-			r2.URL = &u
-			pj.ServeHTTP(w, r2)
 			return
 		}
 		http.Error(w, "unexpected path prefix: "+path, http.StatusNotFound)
@@ -235,11 +196,10 @@ func stripContainerPrefix(path, prefix string) (string, bool) {
 	return after[slash:], true
 }
 
-func (f *dualFront) reset() {
+func (f *front) reset() {
 	f.mu.Lock()
 	c := f.cleanup
 	f.wsAPI = nil
-	f.pjAPI = nil
 	f.cleanup = nil
 	f.mu.Unlock()
 	if c != nil {
@@ -247,7 +207,7 @@ func (f *dualFront) reset() {
 	}
 }
 
-func (f *dualFront) setUp(t testing.TB, state string) (params, literals map[string]string, err error) {
+func (f *front) setUp(t testing.TB, state string) (params, literals map[string]string, err error) {
 	f.reset()
 	st := &stateTB{TB: t}
 	defer func() {
@@ -262,30 +222,19 @@ func (f *dualFront) setUp(t testing.TB, state string) (params, literals map[stri
 		}
 	}()
 
-	switch {
-	case isWorkspaceState(state):
-		inst, p := startWorkspaceState(st, state)
-		f.mu.Lock()
-		f.wsAPI = inst.api
-		f.cleanup = st.close
-		f.mu.Unlock()
-		return p, inst.literals(), nil
-
-	case isProjectState(state):
-		api, p := startProjectState(st, state)
-		f.mu.Lock()
-		f.pjAPI = api
-		f.cleanup = st.close
-		f.mu.Unlock()
-		return p, nil, nil
-
-	default:
+	if !isWorkspaceState(state) {
 		return nil, nil, fmt.Errorf("unknown provider state %q", state)
 	}
+	inst, p := startWorkspaceState(st, state)
+	f.mu.Lock()
+	f.wsAPI = inst.api
+	f.cleanup = st.close
+	f.mu.Unlock()
+	return p, inst.literals(), nil
 }
 
 // stateTB isolates per-state cleanups and converts Fatal calls from off-test
-// goroutines (pact-go state handlers) into panics recovered by dualFront.setUp.
+// goroutines (pact-go state handlers) into panics recovered by front.setUp.
 type stateTB struct {
 	testing.TB
 	mu       sync.Mutex
