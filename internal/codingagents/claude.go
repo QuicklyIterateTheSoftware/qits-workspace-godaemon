@@ -253,10 +253,6 @@ func (a *ClaudeCodeAgent) ActivityTracking(on bool) CodingAgent {
 	a.activityTracking = on
 	return a
 }
-func (a *ClaudeCodeAgent) DialogHooks(on bool) CodingAgent {
-	a.dialogHooks = on
-	return a
-}
 func (a *ClaudeCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent {
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a
@@ -458,7 +454,7 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 		settings = newOrderedObject()
 	}
 	withEnvironmentGuard(settings)
-	if interactive && a.dialogHooks && a.sessionReportingURL != "" {
+	if interactive && a.sessionReportingURL != "" {
 		a.withDialogHooks(settings)
 	}
 	if strings.TrimSpace(resolveClaudeEnv(a.environment, QitsEgressProxyEnv)) != "" {
@@ -533,7 +529,9 @@ func (a *ClaudeCodeAgent) postHook() string {
 
 // withDialogHooks reports the dialogs that tool calls open, and their end (qits-5172). Claude Code
 // 2.1.337 opens a subagent's permission dialog only once the PermissionRequest hook has returned. It
-// sends no such hook for some dialogs of MCP tools and of WebFetch, so there the whole call counts.
+// sends no such hook for some dialogs of MCP tools and of WebFetch, so there the whole call counts. The
+// main conversation's dialog does not wait for PermissionRequest, only for PreToolUse: so AskUserQuestion
+// and ExitPlanMode, which always open one, are reported there too (qits-5186).
 // PostToolBatch comes when each call of a step has ended or was refused.
 func (a *ClaudeCodeAgent) withDialogHooks(settings *orderedObject) {
 	// An exit code 2 would refuse the call.
@@ -544,7 +542,7 @@ func (a *ClaudeCodeAgent) withDialogHooks(settings *orderedObject) {
 	}
 	before, _ := hooks.get("PreToolUse")
 	guards, _ := before.([]*orderedObject)
-	hooks.set("PreToolUse", append(guards, newOrderedObject().set("matcher", "mcp__.*|WebFetch").set("hooks", hook)))
+	hooks.set("PreToolUse", append(guards, newOrderedObject().set("matcher", "mcp__.*|WebFetch|AskUserQuestion|ExitPlanMode").set("hooks", hook)))
 }
 
 // settingsHooks returns settings' "hooks" object, creating it when absent.

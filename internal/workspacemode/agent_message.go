@@ -42,6 +42,7 @@ type agentMessage struct {
 	typedAt   time.Time
 	typings   int // by that harness
 	entered   time.Time
+	left      bool // a dialog left the whole text in the input line, where the person can send it
 
 	// The session file when it was typed, what was read of it last, and whether the text then waited
 	// in Claude Code's own queue.
@@ -57,8 +58,7 @@ type harnessHooks struct {
 	lastSeq   uint64
 	started   bool
 	idleSince time.Time // zero while it works or asks
-	dialog    bool
-	file      string // its session file
+	file      string    // its session file
 }
 
 // observeHook keeps agent.hooks. It reports whether the hook is news and not a replay.
@@ -81,7 +81,6 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		h.file = path
 	}
 	idle := func() {
-		h.dialog = false
 		if h.idleSince.IsZero() {
 			h.idleSince = time.Now()
 		}
@@ -95,11 +94,11 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 			idle()
 		}
 	case event == "UserPromptSubmit", event == "PreInvocation":
-		h.started, h.dialog, h.idleSince = true, false, time.Time{}
+		h.started, h.idleSince = true, time.Time{}
 	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
 		idle()
 	case activity.AwaitingInput != nil && *activity.AwaitingInput: // a Notification of a dialog
-		h.dialog, h.idleSince = true, time.Time{}
+		h.idleSince = time.Time{}
 	}
 	return true
 }
@@ -203,7 +202,7 @@ func givingReason(m *agentMessage) string {
 // lookLocked looks for a typed message in the session file. A message whose harness is gone without
 // having taken it is held again. It releases r.mu to read.
 func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
-	if m.state == apigen.AgentMessageStateTaken.String() || m.typings == 0 || m.giving {
+	if m.state == apigen.AgentMessageStateTaken.String() || (m.typings == 0 && !m.left) || m.giving {
 		return
 	}
 	file, offset, text, since := m.file, m.offset, m.text, m.since
@@ -254,7 +253,7 @@ func (r *AgentRuntime) giveLocked(agent *runtimeAgent, m *agentMessage, commandI
 	if m.commandID != commandID || commandID == "" {
 		m.typings = 0
 	}
-	m.commandID = commandID
+	m.commandID, m.left = commandID, false
 	m.since = time.Now().Truncate(time.Millisecond) // as exact as hooks and session files are
 	m.file, m.read, m.queued = r.sessionFileLocked(agent, commandID), "", false
 	m.offset = transcript.Size(m.file)
@@ -282,9 +281,13 @@ func (r *AgentRuntime) givenLocked(agent *runtimeAgent, m *agentMessage, command
 	}
 }
 
+func isClaude(cmd commands.Command) bool {
+	return cmd.AgentType == "" || cmd.AgentType == apigen.AgentTypeClaude.String()
+}
+
 // confirms reports whether cmd's hooks, or its session file, tell which prompts it took.
 func (r *AgentRuntime) confirms(cmd commands.Command) bool {
-	if (cmd.AgentType == "" || cmd.AgentType == apigen.AgentTypeClaude.String()) && !isJavaBlank(r.claudeMount) {
+	if isClaude(cmd) && !isJavaBlank(r.claudeMount) {
 		return true
 	}
 	var record struct {
@@ -310,22 +313,23 @@ func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activi
 	m := agent.message
 	hookEvent := V(activity.HookEvent)
 	if m == nil || (hookEvent != "UserPromptSubmit" && hookEvent != "PreInvocation") || m.state == apigen.AgentMessageStateTaken.String() ||
-		(m.typings == 0 && !m.giving) || activity.At < m.since.UnixMilli() {
+		(m.typings == 0 && !m.giving && !m.left) || activity.At < m.since.UnixMilli() {
 		return
 	}
 	if m.commandID != commandID && (m.commandID != "" || !m.giving) {
 		return
 	}
 	// How another harness words its hook is not known, so there any prompt after the typing counts.
-	if agent.harness == apigen.AgentTypeKimi ||
-		(agent.harness == apigen.AgentTypeAgy && activity.Prompt == "") ||
+	entered := m.typings > 0 || m.giving
+	if (entered && agent.harness == apigen.AgentTypeKimi) ||
+		(entered && agent.harness == apigen.AgentTypeAgy && activity.Prompt == "") ||
 		transcript.ContainsText(activity.Prompt, m.text) {
 		r.takenLocked(agent, m, time.UnixMilli(activity.At))
 	}
 }
 
 // sayAgainLocked decides about a typed message that was not taken. It presses the lone Enter, or holds
-// the message again and answers true: it has to be typed once more.
+// the message again and answers true: it has to be typed once more. It releases r.mu for the Enter.
 func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, commandID string) bool {
 	idle := agent.hooksOf(commandID).idleSince
 	if idle.IsZero() || m.queued {
@@ -352,16 +356,18 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 		m.state = apigen.AgentMessageStateHeld.String()
 		return true
 	}
-	if quiet < r.messagePatience {
+	if quiet < r.messagePatience || r.dialogLocked(agent, commandID) != "" {
 		return false
 	}
 	if m.entered.IsZero() {
 		if r.registry.HasDraft(commandID) {
 			return false // the Enter would send the person's text
 		}
-		if end, ok := r.registry.BeginTyping(commandID); ok {
-			r.registry.Input(commandID, codingagents.TurnEnter())
-			end()
+		m.giving = true
+		r.mu.Unlock()
+		pressed := r.commands.SendKeystrokesUnlessDraft(commandID, "")
+		r.mu.Lock()
+		if m.giving = false; pressed == commands.GuardedInputWritten {
 			m.entered = time.Now()
 			r.logger.Warn("a typed message was not taken; pressed a lone Enter", "reason", daemonlog.InputNotTaken,
 				"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
@@ -379,12 +385,12 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 
 // obstacleLocked is why nothing may be typed into cmd now, or "".
 func (r *AgentRuntime) obstacleLocked(agent *runtimeAgent, cmd commands.Command) string {
-	hooks := agent.hooksOf(cmd.ID)
+	dialog := r.dialogLocked(agent, cmd.ID)
 	switch {
-	case !hooks.started && !r.terminalTurns.IsStarted(cmd.ID) && time.Since(cmd.LaunchedAt) < r.terminalTurns.timeout:
+	case !agent.hooksOf(cmd.ID).started && !r.terminalTurns.IsStarted(cmd.ID) && time.Since(cmd.LaunchedAt) < r.terminalTurns.timeout:
 		return apigen.AgentTurnResultReasonStarting.String()
-	case hooks.dialog:
-		return apigen.AgentTurnResultReasonDialog.String()
+	case dialog != "":
+		return dialog
 	case r.registry.HasDraft(cmd.ID):
 		return apigen.AgentTurnResultReasonDraft.String()
 	}
@@ -399,16 +405,19 @@ func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, c
 	}
 	r.giveLocked(agent, m, cmd.ID)
 	m.giving = true
-	reason, typed := "", commands.GuardedInputHeldForDraft
+	var reason string
+	var typed commands.GuardedInput
 	for deadline := time.Now().Add(messageLineWait); ; {
 		r.mu.Unlock()
-		// Held for a draft is also the answer while other text, such as a rename, has the line.
+		// Held for a draft is also the answer while other text, such as a rename, has the line. A dialog
+		// may be over already.
 		typed = r.commands.SendKeystrokesUnlessDraft(cmd.ID, m.text)
-		if typed == commands.GuardedInputHeldForDraft {
+		held := typed == commands.GuardedInputHeldForDraft || typed == commands.GuardedInputHeldForDialog
+		if held {
 			time.Sleep(messageLineRetry)
 		}
 		r.mu.Lock()
-		if typed != commands.GuardedInputHeldForDraft {
+		if !held || m.state == apigen.AgentMessageStateTaken.String() { // or the person sent what was left
 			break
 		}
 		if reason = r.obstacleLocked(agent, cmd); reason != "" {
@@ -428,6 +437,7 @@ func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, c
 		r.givenLocked(agent, m, cmd.ID)
 		return r.toldLocked(agent, m, ""), nil
 	}
+	m.left = r.registry.Left(cmd.ID) == codingagents.TurnOneLine(m.text)
 	if typed != commands.GuardedInputNotRunning {
 		return r.toldLocked(agent, m, reason), nil
 	}

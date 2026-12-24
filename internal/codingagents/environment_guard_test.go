@@ -166,7 +166,7 @@ func TestEnvironmentGuardHookInstalledInEverySession(t *testing.T) {
 			enc.SetEscapeHTML(false)
 			_ = enc.Encode(EnvironmentGuardHookCommand)
 			want := `"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":` +
-				strings.TrimSpace(guard.String()) + `,"timeout":5}]}]`
+				strings.TrimSpace(guard.String()) + `,"timeout":5}]}`
 			if !strings.Contains(spec.Script, shellQuoteInner(want)) {
 				t.Fatalf("%s/%s: PreToolUse guard missing from %s", name, kind, spec.Script)
 			}

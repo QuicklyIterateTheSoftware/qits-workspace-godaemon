@@ -145,27 +145,42 @@ qits-5063). qits-workspaces works the name out and sends it with
 it as `/rename <name>`, under the rules for a notice to a person: only at an idle, empty prompt, and
 after a notice that waits.
 
-## Platform messages for an ad-hoc agent
+## Platform messages and open dialogs
 
-A person works in an ad-hoc agent's terminal, so the platform's text is typed there only while Claude Code
-is idle at an empty prompt (`internal/workspacemode/person_turns.go`, qits-4756). Its hooks tell when.
-Running background work does not hold a message; an open dialog does (qits-5172):
+The daemon types the platform's text into an agent's terminal. Text typed into a dialog could answer it, so
+nothing is typed while one is open: no message, no turn, no `/rename` and no lone Enter (qits-5172, qits-5186).
+The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For every agent:
 
-- An ad-hoc agent has more hooks than a work agent (`withDialogHooks` in `internal/codingagents/claude.go`).
+- Each interactive Claude session has the hooks of `withDialogHooks` (`internal/codingagents/claude.go`).
   Claude Code opens a subagent's permission dialog only once the `PermissionRequest` hook was answered, and
   the daemon does not answer while it writes. So nothing is typed into a dialog that has just opened.
   The `Notification` hook is too late for this: it comes 6 seconds after the dialog.
-- Some dialogs of MCP tools and of `WebFetch` have no `PermissionRequest`. A subagent's call of those holds a
-  message from its `PreToolUse` on.
-- The dialog has ended with the subagent's `PostToolBatch` or `SubagentStop`. A turn that starts or ends
-  beside it says nothing: a background shell that ends starts one while the dialog stays open.
+- Some dialogs of MCP tools and of `WebFetch` have no `PermissionRequest`, and a dialog of the main
+  conversation, such as `AskUserQuestion`, does not wait for it. Those calls hold a message from their
+  `PreToolUse` on. Known rest: a permission dialog of the main conversation from an ask rule is open for about
+  0.1 seconds before the daemon knows.
+- The dialog has ended with the `PostToolBatch` or `SubagentStop` of the conversation that opened it, the main
+  one's also with its `Stop`, and all with a `Stop` that lists no subagent. A turn that starts or ends beside a
+  subagent's dialog says nothing: a background shell that ends starts one while the dialog stays open.
+- An Esc or Ctrl-C closes the main conversation's dialog, and no hook follows. So the daemon looks for these keys
+  in the person's input, and at its own interrupt. Beside a subagent's dialog the key belongs to that one.
+- A dialog that opens between a text and its Enter gets no Enter. The text left in the input line is erased
+  before the next one is typed.
+- Kimi and Antigravity tell of a dialog by its `Notification` only. It ends with the turn there.
+
+A work agent gets a message also while it works: Claude Code queues it. A message with an id that a dialog holds
+is typed at a later call, a `/rename` soon after the dialog, and a turn without an id is refused with a `503`.
+
+A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
+prompt (qits-4756), and then without another call. Running background work does not hold it, but:
+
 - Background work other than subagents, shells and monitors holds a message, and so does a `Stop` hook without
   its lists of background work.
 
 A held message with an id names its `reason`: `STARTING`, `WORKING`, `DIALOG`, `DRAFT`, `MENU`,
 `BACKGROUND_WORK` or `LINE_BUSY` (`docs/openapi.yml`, `AgentTurnResult`).
 
-All of this was seen in Claude Code 2.1.337. Check it again when hooks or dialogs change there.
+All of this was seen in Claude Code 2.1.337 and 2.1.356. Check it again when hooks or dialogs change there.
 
 ## Pushing the agents' commits
 

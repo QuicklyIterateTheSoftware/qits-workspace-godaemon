@@ -174,6 +174,12 @@ func (s *AgentLaunchService) SetEntity(facts EntityFacts) int {
 // SetEntityForKey updates key's entity facts (keeping id if qualifiedID is empty)
 // and renames live sessions launched for key.
 func (s *AgentLaunchService) SetEntityForKey(key, qualifiedID string, facts EntityFacts) int {
+	return s.StoreEntity(key, qualifiedID, facts)()
+}
+
+// StoreEntity is SetEntityForKey that leaves the renaming to its caller. A rename is typed, and that
+// waits for hooks: rename must not run under a lock that a hook needs.
+func (s *AgentLaunchService) StoreEntity(key, qualifiedID string, facts EntityFacts) (rename func() int) {
 	ek := normalizeEntityKey(key)
 	s.mu.Lock()
 	old := s.entities[ek]
@@ -187,7 +193,10 @@ func (s *AgentLaunchService) SetEntityForKey(key, qualifiedID string, facts Enti
 	interactives := make(map[string]*interactiveName, len(s.renameableInteractive))
 	maps.Copy(interactives, s.renameableInteractive)
 	s.mu.Unlock()
+	return func() int { return s.renameSessions(ek, chats, interactives) }
+}
 
+func (s *AgentLaunchService) renameSessions(ek string, chats map[string]chatName, interactives map[string]*interactiveName) int {
 	renamed := 0
 	for cmdID, named := range chats {
 		if named.entityKey != ek {
@@ -288,7 +297,7 @@ func (s *AgentLaunchService) deliverRename(commandID string, sess *interactiveNa
 		sess.carried = sess.pending
 		sess.pending = ""
 		return true
-	case commands.GuardedInputHeldForDraft:
+	case commands.GuardedInputHeldForDraft, commands.GuardedInputHeldForDialog:
 		return true
 	default:
 		s.mu.Lock()
@@ -826,7 +835,6 @@ func (s *AgentLaunchService) configureAgent(
 		}
 	}
 	agent.ActivityTracking(cfg.ActivityTracking).
-		DialogHooks(pinned.PersonLed).
 		SessionReporting(s.SessionReportURL(pinned.CommandID))
 	if s.defaults != nil {
 		agent.WorkLinks(s.defaults.WorkLinksEnabled(), s.defaults.WorkLinkProjects(), s.defaults.PlatformDomain())

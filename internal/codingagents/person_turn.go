@@ -43,15 +43,11 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 
 	if typed != TurnOneLine(turn.Text) || !turn.Untouched {
 		for typed != "" { // Backspace does nothing in a line that is empty already
-			count := min(utf8.RuneCountInString(typed), TerminalChunkChars)
-			if !turn.IfIdle(func() bool { return registry.Input(commandID, bytes.Repeat([]byte{0x7f}, count)) }) {
+			keys, rest := eraseEnd(typed)
+			if !turn.IfIdle(func() bool { return registry.Input(commandID, keys) }) {
 				return typed, sure, false
 			}
-			sure = true
-			for range count {
-				_, size := utf8.DecodeLastRuneInString(typed)
-				typed = typed[:len(typed)-size]
-			}
+			typed, sure = rest, true
 			time.Sleep(TerminalChunkPause)
 		}
 		for _, chunk := range TurnChunks(turn.Text) {
@@ -68,4 +64,14 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		time.Sleep(SubmitPause)
 	}
 	return typed, sure, turn.Submit(func() bool { return registry.Input(commandID, TurnEnter()) })
+}
+
+// eraseEnd returns the Backspaces for the end of typed, at most one piece, and what they leave.
+func eraseEnd(typed string) (keys []byte, rest string) {
+	count := min(utf8.RuneCountInString(typed), TerminalChunkChars)
+	for range count {
+		_, size := utf8.DecodeLastRuneInString(typed)
+		typed = typed[:len(typed)-size]
+	}
+	return bytes.Repeat([]byte{0x7f}, count), typed
 }

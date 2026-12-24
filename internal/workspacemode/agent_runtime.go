@@ -40,10 +40,7 @@ const (
 	runCommandBufSize      = 4096
 )
 
-var (
-	runtimeSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
-	escByte                 = []byte{0x1b}
-)
+var runtimeSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // AgentStartRequest is the input for POST /agent-worktrees.
 type AgentStartRequest struct {
@@ -297,7 +294,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &AgentRuntime{
+	r := &AgentRuntime{
 		worktrees:     cfg.Worktrees,
 		readOnly:      cfg.ReadOnly,
 		store:         cfg.Store,
@@ -322,6 +319,11 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		daemonStops:   make(map[string]struct{}),
 		commandAgents: make(map[string]string),
 	}
+	r.terminalTurns.retry = heldTurnRetry
+	if r.registry != nil {
+		r.registry.SetWatch(r)
+	}
+	return r
 }
 
 // Close shuts down the terminal turn gate timers and stops retrying held turns.
@@ -467,11 +469,11 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		agent.launch = r.factory(r.seatFor(agent, req.Entity))
 	}
 	if req.Entity != nil {
-		agent.launch.SetEntity(*req.Entity)
+		go agent.launch.StoreEntity("", "", *req.Entity)() // the rename needs r.mu
 	}
 	if req.Adhoc && entityChanged && !isJavaBlank(req.EntityID) {
 		// An ad-hoc agent may get its work item later, after its launch service was built.
-		agent.launch.SetEntityForKey("", req.EntityID, agent.launch.Entity())
+		go agent.launch.StoreEntity("", req.EntityID, agent.launch.Entity())()
 	}
 	if !req.Standing && req.AgentConfig != nil && r.configs != nil &&
 		(agent.harness.IsZero() || agent.harness == apigen.AgentTypeClaude) {
@@ -642,7 +644,7 @@ func (r *AgentRuntime) Interrupt(agentID string) (InterruptOutcome, error) {
 	if !r.terminalTurns.IsStarted(cmd.ID) {
 		return InterruptOutcomeNotStarted, nil
 	}
-	if r.registry.Input(cmd.ID, escByte) {
+	if r.registry.Interrupt(cmd.ID) {
 		return InterruptOutcomeInterrupted, nil
 	}
 	return InterruptOutcomeNoHarness, nil
@@ -670,7 +672,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 			typed := r.terminalTurns.Type(cmd.ID, text)
 			r.mu.Lock()
 			delivered = typed == commands.GuardedInputWritten
-			if typed == commands.GuardedInputLineBusy || (!delivered && r.supersededLocked(agent, cmd.ID)) {
+			if !delivered && (typed != commands.GuardedInputNotRunning || r.supersededLocked(agent, cmd.ID)) {
 				r.logger.Warn("a turn was not typed", "reason", daemonlog.InputNotTaken, "agentId", agentID, "commandId", cmd.ID, "result", typed.String())
 				return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,
 					"The text was not typed: the agent's terminal was taken or stopped meanwhile. Send it again.")
@@ -1479,6 +1481,7 @@ type heldTurns struct {
 type TerminalTurnGate struct {
 	typist  func(commandID, text string) commands.GuardedInput
 	timeout time.Duration
+	retry   time.Duration // how often a held turn is tried again beside a dialog
 	logger  *slog.Logger
 
 	mu      sync.Mutex
@@ -1498,6 +1501,7 @@ func NewTerminalTurnGate(typist func(commandID, text string) commands.GuardedInp
 	return &TerminalTurnGate{
 		typist:  typist,
 		timeout: timeout,
+		retry:   DefaultHeldTurnRetry,
 		logger:  logger,
 		started: make(map[string]struct{}),
 		held:    make(map[string]*heldTurns),
@@ -1611,10 +1615,16 @@ func (g *TerminalTurnGate) flush(commandID string) {
 		h.fallback.Stop()
 	}
 	for _, text := range h.turns {
-		typed := typist(commandID, text)
-		for typed == commands.GuardedInputLineBusy && g.IsStarted(commandID) {
+		typed, warned := typist(commandID, text), false
+		for typed != commands.GuardedInputWritten && typed != commands.GuardedInputNotRunning && g.IsStarted(commandID) {
 			// The caller was told that it is delivered, so it is not dropped while the terminal runs.
-			g.logger.Warn("a held turn still waits for the input line", "reason", daemonlog.InputNotTaken, "commandId", commandID)
+			if !warned {
+				g.logger.Warn("a held turn still waits for the input line", "reason", daemonlog.InputNotTaken, "commandId", commandID)
+			}
+			warned = true
+			if typed != commands.GuardedInputLineBusy { // that one has waited already
+				time.Sleep(g.retry)
+			}
 			typed = typist(commandID, text)
 		}
 		if typed != commands.GuardedInputWritten {

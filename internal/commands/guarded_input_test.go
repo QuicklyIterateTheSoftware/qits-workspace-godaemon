@@ -189,3 +189,19 @@ func TestADraftIsWhatIsLeftInTheLine(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatCountsAsAnInterrupt(t *testing.T) {
+	for _, c := range []struct {
+		frame string
+		want  uint64
+	}{
+		{"\x1b", 1}, {"\x03", 1}, {"\x1b[27u", 1}, {"\x1b[99;5u", 1}, {"\x1b\x1b", 1},
+		{"\x1b[A", 0}, {"\x1bd", 0}, {"\x1b\r", 0}, {"a", 0}, {"\r", 0}, {"\x1b[I", 0}, {"\x1b[200~\x03\x1b[201~", 0},
+	} {
+		var dt DraftTracker
+		dt.ObservePersonInput([]byte(c.frame))
+		if dt.Interrupts() != c.want {
+			t.Errorf("%q: %d, want %d", c.frame, dt.Interrupts(), c.want)
+		}
+	}
+}

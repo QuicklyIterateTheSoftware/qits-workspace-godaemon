@@ -278,6 +278,14 @@ func (s *CommandSession) PersonInput(data []byte) error {
 	return s.writeLocked(data)
 }
 
+// Interrupt sends an Esc.
+func (s *CommandSession) Interrupt() {
+	s.stdinLock.Lock()
+	defer s.stdinLock.Unlock()
+	s.draft.Interrupt()
+	_ = s.writeLocked([]byte{0x1b})
+}
+
 // InputUnlessDraft writes data only when the person has nothing unsent in the
 // input line. Check and write happen atomically under stdinLock.
 func (s *CommandSession) InputUnlessDraft(data []byte) bool {
