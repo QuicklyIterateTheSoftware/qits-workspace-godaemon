@@ -223,7 +223,16 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 func (s *AgentTranscriptService) ResolveTranscript(configDir string, agent CodingAgent, session TranscriptSessionInfo) string {
 	if strings.TrimSpace(session.ReportedTranscriptPath) != "" {
 		reported := filepath.Clean(session.ReportedTranscriptPath)
-		if isUnderDir(reported, configDir) && isRegularFile(reported) {
+		// Antigravity reports a path in its per-launch home, which links to the config dir, so
+		// containment is decided on what both paths resolve to (qits-5314).
+		if resolved, err := filepath.EvalSymlinks(reported); err == nil {
+			reported = resolved
+		}
+		root := configDir
+		if resolved, err := filepath.EvalSymlinks(configDir); err == nil {
+			root = resolved
+		}
+		if isUnderDir(reported, root) && isRegularFile(reported) {
 			return reported
 		}
 	}

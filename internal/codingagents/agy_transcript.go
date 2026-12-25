@@ -117,21 +117,25 @@ func isAgyConversationTurn(node map[string]json.RawMessage) bool {
 	}
 }
 
-// extractAgyUserRequest unwraps `<USER_REQUEST>\n...\n</USER_REQUEST>` when
-// agy wraps a user prompt alongside `<ADDITIONAL_METADATA>` blocks.
+// extractAgyUserRequest is the text of every `<USER_REQUEST>` block in a USER_INPUT step, a blank
+// line between them, without the `<ADDITIONAL_METADATA>` blocks beside them. Messages queued
+// before a turn starts arrive in one step. Content with no such block is returned as it is.
 func extractAgyUserRequest(content string) string {
-	const openTag = "<USER_REQUEST>"
-	const closeTag = "</USER_REQUEST>"
-	start := strings.Index(content, openTag)
-	if start < 0 {
+	const openTag, closeTag = "<USER_REQUEST>", "</USER_REQUEST>"
+	_, rest, found := strings.Cut(content, openTag)
+	if !found {
 		return content
 	}
-	rest := content[start+len(openTag):]
-	end := strings.Index(rest, closeTag)
-	if end < 0 {
-		return strings.TrimSpace(rest)
+	var texts []string
+	for found {
+		var text string
+		text, rest, _ = strings.Cut(rest, closeTag)
+		if text = strings.TrimSpace(text); text != "" {
+			texts = append(texts, text)
+		}
+		_, rest, found = strings.Cut(rest, openTag)
 	}
-	return strings.TrimSpace(rest[:end])
+	return strings.Join(texts, "\n\n")
 }
 
 // normalizeAgyToolArgs unquotes JSON-encoded string values that agy's compact
