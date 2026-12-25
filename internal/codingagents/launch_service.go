@@ -49,7 +49,8 @@ const (
 	containerEntityKey = ""
 )
 
-// QitsPreApprovedTools is the pre-approval list for the central qits MCP server on Claude.
+// QitsPreApprovedTools is the pre-approval list for the central qits MCP server, on Claude Code and
+// on Antigravity, which renders it as its own permission rule.
 var QitsPreApprovedTools = []string{"mcp__qits__*"}
 
 type sessionEntity struct {
@@ -768,7 +769,7 @@ func (s *AgentLaunchService) render(
 			continue
 		}
 		agent.McpServer(srv.Key, HTTPMcpWithHeaders(srv.URL, srv.Headers))
-		if agentType == apigen.AgentTypeClaude && srv.Key == QitsMCPKey {
+		if (agentType == apigen.AgentTypeClaude || agentType == apigen.AgentTypeAgy) && srv.Key == QitsMCPKey {
 			agent.AllowedTools(QitsPreApprovedTools)
 		}
 	}
