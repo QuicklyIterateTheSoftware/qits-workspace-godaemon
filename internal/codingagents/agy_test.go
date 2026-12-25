@@ -879,3 +879,27 @@ func TestLaunchServicePreApprovesTheQitsAndLocalToolsForAgy(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+func TestAgyShowsTheWorkItemsInItsStatusLine(t *testing.T) {
+	a := NewAgyCodeAgent().WorkLinks(true, []string{"qits"}, "example.org")
+	spec, err := a.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(agySettings(t, spec)); string(got) !=
+		`{"statusLine":{"command":"qits agents claude statusline work-items","stack_with_default":true,"type":"command"}}` {
+		t.Errorf("%s", got)
+	}
+	if notes := a.RenderNotes(); len(notes) != 1 || !strings.Contains(notes[0], "status line only") {
+		t.Errorf("%q", notes)
+	}
+	for name, spec := range map[string]func() (LaunchSpec, error){
+		"chat":     NewAgyCodeAgent().WorkLinks(true, []string{"qits"}, "example.org").Chat,
+		"run":      func() (LaunchSpec, error) { return NewAgyCodeAgent().WorkLinks(true, nil, "").Run("hi") },
+		"no links": NewAgyCodeAgent().WorkLinks(false, []string{"qits"}, "example.org").Start,
+	} {
+		if spec, err := spec(); err != nil || agySettings(t, spec) != nil {
+			t.Errorf("%s: %s %v", name, spec.Script, err)
+		}
+	}
+}
