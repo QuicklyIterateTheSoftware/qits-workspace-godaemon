@@ -316,6 +316,11 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 			return codingagents.ProcessResult{ExitCode: 0, Stdout: `{"loggedIn":true}`}, nil
 		},
 	}
+	agyLogin := filepath.Join(fx.claudeMount, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(agyLogin), 0o700),
+		os.WriteFile(agyLogin, []byte(`{"token":{"access_token":"a","refresh_token":"r"}}`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 	auth := codingagents.NewAgentAuthStatus(procs, fx.claudeMount, fx.tmp)
 	defaults := &DaemonAgentDefaults{daemonDefault: apigen.AgentTypeClaude}
 	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("http://mcp.local/mcp", "tok-1")}

@@ -349,14 +349,13 @@ func TestHarnessCapabilityService(t *testing.T) {
 				return ProcessResult{ExitCode: 0, Stdout: "  --effort  Reasoning effort (none|low|medium|high|xhigh|max)\n"}
 			case cmd[0] == "agy" && cmd[1] == "models":
 				return ProcessResult{ExitCode: 0, Stdout: "gemini-4-neon-high   Gemini Neon (High)\nclaude-opus-5-5-high Claude Opus 5.5 (High)\n"}
-			case cmd[0] == "bash" && len(cmd) >= 3 && strings.Contains(cmd[2], "antigravity-oauth-token"):
-				return ProcessResult{ExitCode: 0}
 			default:
 				return ProcessResult{ExitCode: 1}
 			}
 		},
 	}
 
+	signInAgy(t, mount)
 	auth := NewAgentAuthStatus(runner, mount, ws)
 	svc := NewHarnessCapabilityService(runner, auth, mount, ws)
 

@@ -1,0 +1,66 @@
+package codingagents
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+)
+
+// signInAgy puts a login that works on the credential volume mount.
+func signInAgy(t *testing.T, mount string) {
+	t.Helper()
+	writeAgyLogin(t, mount, `{"token":{"access_token":"a","refresh_token":"r"}}`)
+}
+
+func writeAgyLogin(t *testing.T, mount, file string) {
+	t.Helper()
+	path := filepath.Join(mount, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnAntigravityLoginCountsOnlyWhileItWorks(t *testing.T) {
+	past, future := time.Now().Add(-time.Hour).Format(time.RFC3339Nano), time.Now().Add(time.Hour).Format(time.RFC3339Nano)
+	for name, tc := range map[string]struct {
+		file     string // "" is none
+		signedIn bool
+		detail   string
+	}{
+		"none":                    {"", false, "Nobody has signed in"},
+		"valid":                   {`{"auth_method":"x","token":{"access_token":"a","expires_in":3599,"expiry":"` + future + `"}}`, true, "Signed in"},
+		"expired":                 {`{"token":{"access_token":"a","expiry":"` + past + `"}}`, false, "expired at"},
+		"expired, with a refresh": {`{"token":{"access_token":"a","refresh_token":"r","expiry":"` + past + `"}}`, true, "Signed in"},
+		"expired, flat":           {`{"access_token":"a","expiry":"` + past + `"}`, false, "expired at"},
+		"without an expiry":       {`{"token":{"access_token":"a"}}`, true, "Signed in"},
+		"held by qits-egress":     {`{"token":{"access_token":"` + ClaudeEgressPlaceholderToken + `","expiry":"` + past + `"}}`, true, "Signed in"},
+		"without a token":         {`{"token":{}}`, false, "holds no token"},
+		"cut off in the middle":   {`{"token":{"access_`, false, "cannot be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mount := t.TempDir()
+			if tc.file != "" {
+				writeAgyLogin(t, mount, tc.file)
+			}
+			auth := NewAgentAuthStatus(&fakeRunner{}, mount, t.TempDir())
+			signedIn, detail, err := auth.Check(apigen.AgentTypeAgy)
+			if err != nil || signedIn != tc.signedIn || !strings.Contains(detail, tc.detail) {
+				t.Fatalf("%v %q %v", signedIn, detail, err)
+			}
+			if !signedIn && !strings.Contains(detail, "Open the AGY sign-in terminal") {
+				t.Fatalf("no way on: %q", detail)
+			}
+			caps := NewHarnessCapabilityService(&fakeRunner{}, auth, mount, t.TempDir()).Report(apigen.AgentTypeAgy)
+			if caps.Authenticated != tc.signedIn || caps.AuthDetail != detail {
+				t.Fatalf("reported %v %q", caps.Authenticated, caps.AuthDetail)
+			}
+		})
+	}
+}

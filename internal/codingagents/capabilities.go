@@ -1,12 +1,10 @@
 package codingagents
 
 import (
-	"errors"
 	"slices"
 	"sync"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
 // HarnessCapabilityService probes every known harness once for its models,
@@ -84,18 +82,8 @@ func (s *HarnessCapabilityService) checkAuth(harness apigen.AgentType) (bool, st
 	if s.authStatus == nil {
 		return false, "Nobody has checked whether this harness is signed in."
 	}
-	loggedIn, err := s.authStatus.IsLoggedIn(harness)
-	if err != nil {
-		if errors.Is(err, commands.ErrCheckoutUnavailable) {
-			return false, "Could not be checked: " + err.Error()
-		}
-		return false, "Could not be checked: " + err.Error()
-	}
-	if loggedIn {
-		return true, "Signed in on the shared credential volume."
-	}
-	return false, "Nobody has signed in on the shared credential volume. Open the " +
-		harness.String() + " sign-in terminal to complete it once for every container on this volume."
+	signedIn, detail, _ := s.authStatus.Check(harness)
+	return signedIn, detail
 }
 
 func (s *HarnessCapabilityService) probeEnvironment(harness apigen.AgentType) map[string]string {
