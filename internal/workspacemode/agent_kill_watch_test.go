@@ -134,3 +134,35 @@ func TestAgentKillWatchOOMVsKilledVsDaemonYieldAndRemoteLog(t *testing.T) {
 		t.Fatalf("expected bridge line preserved, got %q", string(compacted))
 	}
 }
+
+func TestAnAntigravityExitCarriesItsRemoteSession(t *testing.T) {
+	mount := t.TempDir()
+	logDir := filepath.Join(mount, ".gemini", "antigravity-cli", "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "59137ff2-ea58-4390-afca-50feb302eb34"
+	if err := os.WriteFile(filepath.Join(logDir, "cli-qits-c1.log"),
+		[]byte("I1225 15:52:04.761697 549 server.go:10753] [RemoteControl] Deleted session instance "+id+"-v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := commands.NewCommandStore()
+	exits := map[string]AgentHarnessExit{}
+	watch := NewAgentKillWatch(store, nil, nil, func(string) *KillWatchOwner { return &KillWatchOwner{AgentID: "one"} },
+		func(e AgentHarnessExit) { exits[V(e.CommandID)] = e }, filepath.Join(mount, ".claude"))
+	now := time.Now()
+	for _, cmd := range []string{"c1", "c2"} { // c2 had no Remote Control, so no log
+		store.Put(commands.NewRunningCommand(cmd, apigen.CommandKindTerminal, "b", "", "", "a", "echo", true, "AGY", "workspace.chat", "", now))
+	}
+	watch.CommandsChanged()
+	for _, cmd := range []string{"c1", "c2"} {
+		store.Update(cmd, func(c commands.Command) commands.Command { return c.Finished(apigen.CommandStatusExited, 0, now) })
+	}
+	watch.CommandsChanged()
+	if e := exits["c1"]; V(e.RemoteSession) != id || V(e.RemoteArchive) != "DELETED" {
+		t.Fatalf("%+v", e)
+	}
+	if e, ok := exits["c2"]; !ok || e.RemoteSession != nil || e.RemoteArchive != nil {
+		t.Fatalf("%v %+v", ok, e)
+	}
+}

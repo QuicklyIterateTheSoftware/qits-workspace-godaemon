@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -142,9 +143,7 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 	} else {
 		cmd.WriteString("exec agy")
 	}
-	if a.remoteControlName != "" {
-		cmd.WriteString(" --remote-control")
-	}
+	a.appendRemoteControl(&cmd)
 	a.appendCommonFlags(&cmd)
 	if strings.TrimSpace(a.initialContext) != "" {
 		cmd.WriteString(" -i ")
@@ -203,9 +202,7 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 	} else {
 		cmd.WriteString("exec agy")
 	}
-	if a.remoteControlName != "" {
-		cmd.WriteString(" --remote-control")
-	}
+	a.appendRemoteControl(&cmd)
 	cmd.WriteString(" --input-format stream-json --output-format stream-json")
 	a.appendCommonFlags(&cmd)
 	cmd.WriteString(" -p=''")
@@ -214,6 +211,25 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 	}
 	script.WriteString(cmd.String())
 	return LaunchSpec{Script: script.String(), Interactive: false, Environment: a.withEgressProxy()}, nil
+}
+
+// appendRemoteControl turns Remote Control on, and names agy's log after the command, so that
+// AgentKillWatch finds what became of the remote session (qits-5311). Without a command to name it
+// after, agy names its log itself.
+func (a *AgyCodeAgent) appendRemoteControl(cmd *strings.Builder) {
+	if a.remoteControlName == "" {
+		return
+	}
+	cmd.WriteString(" --remote-control")
+	report, err := url.Parse(a.sessionReportingURL)
+	if err != nil {
+		return
+	}
+	if name, ok := agyRemoteLogName(report.Query().Get("commandId")); ok {
+		cmd.WriteString(` --log-file "$HOME/.gemini/antigravity-cli/log/`)
+		cmd.WriteString(name)
+		cmd.WriteByte('"')
+	}
 }
 
 func (a *AgyCodeAgent) appendCommonFlags(cmd *strings.Builder) {

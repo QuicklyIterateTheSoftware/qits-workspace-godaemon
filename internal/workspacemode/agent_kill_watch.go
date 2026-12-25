@@ -3,6 +3,7 @@ package workspacemode
 import (
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"time"
@@ -25,7 +26,7 @@ type KillWatchOwner struct {
 
 // AgentKillWatch scans CommandStore on command lifecycle transitions to detect
 // agent harnesses killed by OOM/SIGKILL, emit AgentHarnessExit for every settled
-// agent command, and inspect/compact Claude Remote Control logs on exit.
+// agent command, and read the harness's Remote Control log on exit.
 //
 // 1:1 port of Java's AgentKillWatch.
 type AgentKillWatch struct {
@@ -171,6 +172,15 @@ func (w *AgentKillWatch) remoteOutcome(cmd commands.Command, owner *KillWatchOwn
 		return nil
 	}
 	agentType, ok := codingagents.ParseAgentType(cmd.AgentType)
+	if ok && agentType == apigen.AgentTypeAgy {
+		mount := filepath.Dir(w.claudeConfigDir)
+		outcome, found := codingagents.AgyRemoteControlOutcome(mount, cmd.ID)
+		codingagents.PruneAgyRemoteControlLogs(mount, w.now())
+		if !found {
+			return nil
+		}
+		return &outcome
+	}
 	if !ok || agentType != apigen.AgentTypeClaude {
 		return nil
 	}
@@ -261,7 +271,7 @@ func (w *AgentKillWatch) logExit(cmd commands.Command, owner *KillWatchOwner, re
 		"kind", cmd.Kind.String(), "commandId", cmd.ID, "status", cmd.Status.String(), "exitCode", exitCode,
 		"stoppedBy", owner.StoppedBy, "remoteArchive", archive)
 	if remote != nil && !remote.Archived() {
-		w.logger.Warn("claude.ai remote session was not archived", "reason", daemonlog.RemoteSessionOpen,
+		w.logger.Warn("remote session was not archived", "reason", daemonlog.RemoteSessionOpen,
 			"agentId", owner.AgentID, "commandId", cmd.ID, "remoteSession", remote.Session, "remoteArchive", archive)
 	}
 }

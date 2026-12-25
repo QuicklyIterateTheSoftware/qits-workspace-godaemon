@@ -30,9 +30,10 @@ type RemoteControlOutcome struct {
 	Archive string
 }
 
-// Archived reports whether the last archive status recorded was "200".
+// Archived reports whether the harness closed its remote session: Claude Code archives it, with the
+// status 200, and Antigravity deletes it.
 func (o RemoteControlOutcome) Archived() bool {
-	return o.Archive == "200"
+	return o.Archive == "200" || o.Archive == AgyRemoteDeleted
 }
 
 // ResolveRemoteControlLog resolves <configDir>/projects/<escaped-cwd>/<sessionID>.remote.log.
