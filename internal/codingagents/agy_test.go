@@ -52,10 +52,13 @@ func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
 	}
 }
 
+// lastLine is the agy call itself, after the staging of its $HOME.
+func lastLine(script string) string { return script[strings.LastIndexByte(script, '\n')+1:] }
+
 func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	const sid = "11111111-2222-3333-4444-555555555555"
 
-	// Bare interactive Start (no MCP / hooks -> exec agy).
+	// Bare interactive Start.
 	a := NewAgyCodeAgent().
 		SkipPermissions().
 		Resume(sid).
@@ -69,9 +72,9 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if !spec.Interactive {
 		t.Fatal("expected interactive LaunchSpec")
 	}
-	wantStart := "exec agy --dangerously-skip-permissions --conversation " + sid +
+	wantStart := "agy --no-server --dangerously-skip-permissions --conversation " + sid +
 		" --model 'gemini-4-neon' --effort 'high' -i 'hello world'"
-	if spec.Script != wantStart {
+	if lastLine(spec.Script) != wantStart {
 		t.Fatalf("Start script =\n%s\nwant:\n%s", spec.Script, wantStart)
 	}
 
@@ -87,8 +90,8 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if runSpec.Interactive {
 		t.Fatal("expected non-interactive Run")
 	}
-	wantRun := "agy --output-format stream-json --dangerously-skip-permissions --model 'gemini-4-carbon' --effort 'medium' -p='fix tests'"
-	if runSpec.Script != wantRun {
+	wantRun := "agy --no-server --output-format stream-json --dangerously-skip-permissions --model 'gemini-4-carbon' --effort 'medium' -p='fix tests'"
+	if lastLine(runSpec.Script) != wantRun {
 		t.Fatalf("Run script = %q, want %q", runSpec.Script, wantRun)
 	}
 
@@ -97,8 +100,8 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlainTextOutput Run: %v", err)
 	}
-	wantPlain := "agy --output-format text --model 'gemini-helium' -p='clean prompt'"
-	if plainSpec.Script != wantPlain {
+	wantPlain := "agy --no-server --output-format text --model 'gemini-helium' -p='clean prompt'"
+	if lastLine(plainSpec.Script) != wantPlain {
 		t.Fatalf("Plain Run script = %q, want %q", plainSpec.Script, wantPlain)
 	}
 
@@ -115,9 +118,9 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if chatSpec.Interactive {
 		t.Fatal("expected non-interactive Chat")
 	}
-	wantChat := "exec agy --input-format stream-json --output-format stream-json --dangerously-skip-permissions --conversation " + sid +
+	wantChat := "agy --no-server --input-format stream-json --output-format stream-json --dangerously-skip-permissions --conversation " + sid +
 		" --model 'gemini-4-neon' --effort 'xhigh' -p=''"
-	if chatSpec.Script != wantChat {
+	if lastLine(chatSpec.Script) != wantChat {
 		t.Fatalf("Chat script = %q, want %q", chatSpec.Script, wantChat)
 	}
 
@@ -130,8 +133,8 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start with RemoteControl: %v", err)
 	}
-	wantRCStart := "exec agy --remote-control --dangerously-skip-permissions -i 'hello world'"
-	if rcStartSpec.Script != wantRCStart {
+	wantRCStart := "agy --no-server --remote-control --dangerously-skip-permissions -i 'hello world'"
+	if lastLine(rcStartSpec.Script) != wantRCStart {
 		t.Fatalf("RC Start script =\n%s\nwant:\n%s", rcStartSpec.Script, wantRCStart)
 	}
 
@@ -143,8 +146,8 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Chat with RemoteControl: %v", err)
 	}
-	wantRCChat := "exec agy --remote-control --input-format stream-json --output-format stream-json --dangerously-skip-permissions -p=''"
-	if rcChatSpec.Script != wantRCChat {
+	wantRCChat := "agy --no-server --remote-control --input-format stream-json --output-format stream-json --dangerously-skip-permissions -p=''"
+	if lastLine(rcChatSpec.Script) != wantRCChat {
 		t.Fatalf("RC Chat script = %q, want %q", rcChatSpec.Script, wantRCChat)
 	}
 
