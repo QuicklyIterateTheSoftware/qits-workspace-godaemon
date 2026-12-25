@@ -2408,12 +2408,26 @@ x-websockets:
             detaches, the size of the last one before it comes back. A viewer that sends no size
             never changes it. The program repaints only when the size changes, so a viewer that
             wants a repaint sends another size first.
+        - type: watchPrompt
+          shape: '{"type":"watchPrompt"}'
+          description: |
+            Asks for the binary frames of serverToClient, from now on.
+        - type: freePrompt
+          shape: '{"type":"freePrompt"}'
+          description: |
+            The person says that the prompt is empty and no menu is open. What they pressed before no
+            longer holds a message. While a dialog is open it does nothing.
         - type: "(anything else)"
           description: |
             Silently ignored. An unknown type is a newer client, not a fault — and an undecodable
             frame is dropped rather than closing the socket.
       serverToClient: |
         Raw PTY text, not JSON. Write it straight into the emulator. Each frame is valid UTF-8.
+
+        A viewer that sent watchPrompt also gets binary frames, one at once and one at each change:
+        `{"type":"prompt","blocked":"DRAFT"}`. blocked says why no message is typed into the prompt
+        because of what the person did there: DRAFT, their unsent text or a key that may have changed
+        the line; MENU, a key that may have opened a menu; or empty.
       gone: |
         A command that is no longer running is told so as literal bytes the terminal renders as its
         familiar yellow line — `\r\n\u001b[33mThis command is no longer running.\u001b[0m\r\n` —

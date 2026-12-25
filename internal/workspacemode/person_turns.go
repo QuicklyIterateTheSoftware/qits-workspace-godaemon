@@ -109,6 +109,48 @@ func (r *AgentRuntime) UnlessDialog(commandID string, write func()) bool {
 	return true
 }
 
+// PromptBlock is commands.TerminalWatch's. A key whose effect is not known blocks too, although it may
+// have changed nothing (qits-5324).
+func (r *AgentRuntime) PromptBlock(commandID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	agent := r.agents[r.commandAgents[commandID]]
+	if agent == nil {
+		return ""
+	}
+	draft, menu := apigen.AgentTurnResultReasonDraft.String(), apigen.AgentTurnResultReasonMenu.String()
+	if !agent.adhoc {
+		if r.registry.HasDraft(commandID) {
+			return draft
+		}
+		return ""
+	}
+	if reason := r.personHoldsLocked(agent, commandID); reason == draft || reason == menu {
+		return reason
+	}
+	return ""
+}
+
+// FreePrompt is commands.TerminalWatch's. It says nothing of an open dialog: that still holds a turn.
+func (r *AgentRuntime) FreePrompt(commandID string) {
+	r.mu.Lock()
+	agent := r.agents[r.commandAgents[commandID]]
+	r.mu.Unlock()
+	if agent == nil {
+		return
+	}
+	p := &agent.person
+	p.line.Lock()
+	defer p.line.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p.dialogOpen() { // the keys since it opened may be meant for it
+		return
+	}
+	r.registry.MarkDraft(commandID, false)
+	p.keys = r.registry.OtherKeys(commandID)
+}
+
 // Interrupted is commands.TerminalWatch's. The person's next key does not wait for it.
 func (r *AgentRuntime) Interrupted(commandID string) {
 	go func() {

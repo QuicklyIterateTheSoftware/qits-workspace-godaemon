@@ -395,3 +395,61 @@ func TestAnAdhocAgentAlwaysHasActivityHooks(t *testing.T) {
 		t.Fatal(fake.lastScript)
 	}
 }
+
+// qits-5324: an Esc too many at the empty prompt held every message, and nobody saw it before one came.
+func TestAPersonFreesThePrompt(t *testing.T) {
+	s := newPersonSession(t)
+	blocked := func(want string) {
+		t.Helper()
+		if got := s.rt.PromptBlock(s.id); got != want {
+			t.Fatalf("blocked by %q, want %q", got, want)
+		}
+	}
+	s.starts()
+	s.works()
+	s.idles()
+	blocked("")
+	for _, key := range []string{"\x1b", "\x1b[A", "\x0c", "\t"} {
+		s.types(key)
+		blocked("DRAFT")
+		s.rt.FreePrompt(s.id)
+		blocked("")
+	}
+	s.types("a \x7f\x7f\x1b")
+	s.turn("one", true)
+	s.submitted()
+	s.rt.FreePrompt(s.id)
+	s.await("one", func() bool { return s.queue() == 0 })
+
+	// It is no answer to a dialog.
+	s.works()
+	s.idles()
+	s.types("\x1b")
+	s.asks()
+	s.turn("two", true)
+	s.rt.FreePrompt(s.id)
+	time.Sleep(300 * time.Millisecond)
+	if s.queue() != 1 {
+		t.Error("typed into a dialog")
+	}
+	if s.rt.PromptBlock("unknown") != "" {
+		t.Error("an unknown command is blocked")
+	}
+	s.rt.FreePrompt("unknown")
+}
+
+func TestAMenuBlocksThePrompt(t *testing.T) {
+	s := newPersonSession(t)
+	s.starts()
+	s.works()
+	s.idles()
+	s.types("\x1b")
+	s.rt.registry.MarkDraft(s.id, false)
+	if got := s.rt.PromptBlock(s.id); got != "MENU" {
+		t.Fatalf("blocked by %q", got)
+	}
+	s.rt.FreePrompt(s.id)
+	if got := s.rt.PromptBlock(s.id); got != "" {
+		t.Errorf("blocked by %q", got)
+	}
+}

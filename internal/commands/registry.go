@@ -48,6 +48,11 @@ type TerminalWatch interface {
 	UnlessDialog(commandID string, write func()) bool
 	// Interrupted hears that an Esc or a Ctrl-C went to the terminal: no hook tells what it closed.
 	Interrupted(commandID string)
+	// PromptBlock is why no message is typed into the terminal's prompt, if that is something the person
+	// pressed or typed there: DRAFT or MENU, else "".
+	PromptBlock(commandID string) string
+	// FreePrompt takes the person's word that the prompt is empty and no menu is open.
+	FreePrompt(commandID string)
 }
 
 // NewCommandRegistry creates a CommandRegistry running commands in workspaceRoot
@@ -75,6 +80,21 @@ func (r *CommandRegistry) terminalWatch() TerminalWatch {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.watch
+}
+
+// PromptBlock is TerminalWatch's.
+func (r *CommandRegistry) PromptBlock(commandID string) string {
+	if watch := r.terminalWatch(); watch != nil {
+		return watch.PromptBlock(commandID)
+	}
+	return ""
+}
+
+// FreePrompt is TerminalWatch's.
+func (r *CommandRegistry) FreePrompt(commandID string) {
+	if watch := r.terminalWatch(); watch != nil {
+		watch.FreePrompt(commandID)
+	}
 }
 
 // UnlessDialog is TerminalWatch's. Without a watch it always writes.

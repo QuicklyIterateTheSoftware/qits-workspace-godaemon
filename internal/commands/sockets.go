@@ -26,6 +26,7 @@ const (
 
 	defaultWSQueueSize = 256
 	wsWriteTimeout     = 10 * time.Second
+	promptLook         = 500 * time.Millisecond
 )
 
 // IsCommandSocket reports whether path addresses a terminal or chat command socket.
@@ -290,8 +291,34 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 			rows = *frame.Rows
 		}
 		s.resize(sink, commandID, cols, rows, frame.Viewer == "terminal")
+	case "watchPrompt":
+		if !sink.watching { // only the reading loop comes here
+			sink.watching = true
+			go s.watchPrompt(sink, commandID)
+		}
+	case "freePrompt":
+		s.registry.FreePrompt(commandID)
 	default:
 		// Unknown frame types are silently ignored for forward compatibility.
+	}
+}
+
+// watchPrompt tells the viewer what blocks the prompt (qits-5324): once now, then at each change. The
+// frames are binary, so that no viewer takes them for output.
+func (s *CommandSockets) watchPrompt(sink *wsSink, commandID string) {
+	tick := time.NewTicker(promptLook)
+	defer tick.Stop()
+	for told, first := "", true; ; first = false {
+		if blocked := s.registry.PromptBlock(commandID); first || blocked != told {
+			told = blocked
+			frame, _ := json.Marshal(map[string]string{"type": "prompt", "blocked": blocked})
+			sink.push(wsFrame{websocket.MessageBinary, string(frame)})
+		}
+		select {
+		case <-sink.done:
+			return
+		case <-tick.C:
+		}
 	}
 }
 
@@ -320,7 +347,7 @@ type wsSink struct {
 	conn *websocket.Conn
 
 	mu     sync.Mutex
-	queue  chan string
+	queue  chan wsFrame
 	closed bool
 	open   atomic.Bool
 
@@ -333,12 +360,19 @@ type wsSink struct {
 	cols, rows int
 	used       uint64
 	terminal   bool // a terminal itself, not a browser
+
+	watching bool // it asked what blocks the prompt
+}
+
+type wsFrame struct {
+	kind websocket.MessageType
+	data string
 }
 
 func newWSSink(conn *websocket.Conn) *wsSink {
 	s := &wsSink{
 		conn:  conn,
-		queue: make(chan string, defaultWSQueueSize),
+		queue: make(chan wsFrame, defaultWSQueueSize),
 		done:  make(chan struct{}),
 	}
 	s.open.Store(true)
@@ -348,9 +382,9 @@ func newWSSink(conn *websocket.Conn) *wsSink {
 
 func (s *wsSink) writeLoop() {
 	defer close(s.done)
-	for data := range s.queue {
+	for frame := range s.queue {
 		ctx, cancel := context.WithTimeout(context.Background(), wsWriteTimeout)
-		err := s.conn.Write(ctx, websocket.MessageText, []byte(data))
+		err := s.conn.Write(ctx, frame.kind, []byte(frame.data))
 		cancel()
 		if err != nil {
 			s.open.Store(false)
@@ -377,11 +411,22 @@ func (s *wsSink) Write(data string) {
 	// A read of the PTY may end inside a character, and a text frame has to be valid UTF-8: a
 	// browser closes the socket on one that is not.
 	data, s.cut = wholeCharacters(s.cut + data)
-	if data == "" {
-		return
+	if data != "" {
+		s.pushLocked(wsFrame{websocket.MessageText, data})
 	}
+}
+
+func (s *wsSink) push(frame wsFrame) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.pushLocked(frame)
+	}
+}
+
+func (s *wsSink) pushLocked(frame wsFrame) {
 	select {
-	case s.queue <- data:
+	case s.queue <- frame:
 	default:
 		// Slow client: drop sink rather than buffering unboundedly or stalling PTY.
 		s.closed = true
