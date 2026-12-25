@@ -25,11 +25,22 @@ func (a *AgyCodeAgent) appendSettings(cmd *strings.Builder, interactive bool) {
 			set("stack_with_default", true))
 		a.note("Antigravity CLI cannot turn text of a message into a link, so work ids are links in its status line only.")
 	}
+	if interactive {
+		settings.set("trustedWorkspaces", []string{agyDirMarker})
+	}
 	if settings.len() > 0 {
 		cmd.WriteString(" --settings ")
-		cmd.WriteString(shellQuote(settings.encode()))
+		cmd.WriteString(strings.Replace(shellQuote(settings.encode()), agyDirMarkerJSON, `'"$QITS_AGY_DIR"'`, 1))
 	}
 }
+
+// A terminal asks the person whether to trust its folder, unless trustedWorkspaces names exactly
+// that folder (qits-5328). The launch does not know it, so the script puts it in, as a JSON string.
+const (
+	agyDirMarker     = "\x01dir\x01"
+	agyDirMarkerJSON = `"\u0001dir\u0001"`
+	agyDirScript     = agyJSONStringFunction + "\n" + `QITS_AGY_DIR="$(qits_mcp_json "$PWD")"` + "\nunset -f qits_mcp_json"
+)
 
 // permissionRules are the allowed tools as agy's permission rules: Claude's mcp__<server>__<tool>
 // is mcp(<server>/<tool>), where the tool is a full name or *. What has no such rule is noted, not

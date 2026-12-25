@@ -140,6 +140,8 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 		cmd.WriteString(shellQuote(a.initialContext))
 	}
 	script.WriteByte('\n')
+	script.WriteString(agyDirScript)
+	script.WriteByte('\n')
 	script.WriteString(cmd.String())
 	return LaunchSpec{Script: script.String(), Interactive: true, Environment: a.withEgressProxy()}, nil
 }

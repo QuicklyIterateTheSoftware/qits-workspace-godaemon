@@ -78,7 +78,8 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 		t.Fatal("expected interactive LaunchSpec")
 	}
 	wantStart := "agy --no-server --dangerously-skip-permissions --conversation " + sid +
-		" --model 'gemini-4-neon' --effort 'high' -i 'hello world'"
+		" --model 'gemini-4-neon' --effort 'high'" +
+		` --settings '{"trustedWorkspaces":['"$QITS_AGY_DIR"']}' -i 'hello world'`
 	if lastLine(spec.Script) != wantStart {
 		t.Fatalf("Start script =\n%s\nwant:\n%s", spec.Script, wantStart)
 	}
@@ -138,7 +139,8 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start with RemoteControl: %v", err)
 	}
-	wantRCStart := "agy --no-server --remote-control --dangerously-skip-permissions -i 'hello world'"
+	wantRCStart := "agy --no-server --remote-control --dangerously-skip-permissions" +
+		` --settings '{"trustedWorkspaces":['"$QITS_AGY_DIR"']}' -i 'hello world'`
 	if lastLine(rcStartSpec.Script) != wantRCStart {
 		t.Fatalf("RC Start script =\n%s\nwant:\n%s", rcStartSpec.Script, wantRCStart)
 	}
@@ -882,6 +884,7 @@ func agySettings(t *testing.T, spec LaunchSpec) map[string]any {
 	if !found {
 		return nil
 	}
+	rest = strings.Replace(rest, `'"$QITS_AGY_DIR"'`, `"DIR"`, 1)
 	var settings map[string]any
 	if err := json.NewDecoder(strings.NewReader(strings.ReplaceAll(rest, `'\''`, "'"))).Decode(&settings); err != nil {
 		t.Fatalf("%v: %s", err, rest)
@@ -907,15 +910,15 @@ func TestAgyRendersAllowedToolsAsPermissionRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, _ := json.Marshal(agySettings(t, spec))
-		if string(got) != `{"permissions":{"allow":["mcp(qits/*)","mcp(a/read-it)","mcp(a__b/run)","mcp(a__b/*)"]}}` {
+		got, _ := json.Marshal(agySettings(t, spec)["permissions"])
+		if string(got) != `{"allow":["mcp(qits/*)","mcp(a/read-it)","mcp(a__b/run)","mcp(a__b/*)"]}` {
 			t.Errorf("%s: %s", name, got)
 		}
 		if notes := a.RenderNotes(); len(notes) != 1 || !strings.HasSuffix(notes[0], ": mcp__qits__work_*, mcp__gone__x, Bash") {
 			t.Errorf("%s: %q", name, notes)
 		}
 	}
-	if spec, _ := NewAgyCodeAgent().Start(); agySettings(t, spec) != nil {
+	if spec, _ := NewAgyCodeAgent().Chat(); agySettings(t, spec) != nil {
 		t.Errorf("settings without a key: %s", spec.Script)
 	}
 }
@@ -944,7 +947,7 @@ func TestAgyShowsTheWorkItemsInItsStatusLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, _ := json.Marshal(agySettings(t, spec)); string(got) !=
-		`{"statusLine":{"command":"qits agents claude statusline work-items","stack_with_default":true,"type":"command"}}` {
+		`{"statusLine":{"command":"qits agents claude statusline work-items","stack_with_default":true,"type":"command"},"trustedWorkspaces":["DIR"]}` {
 		t.Errorf("%s", got)
 	}
 	if notes := a.RenderNotes(); len(notes) != 1 || !strings.Contains(notes[0], "status line only") {
@@ -953,10 +956,33 @@ func TestAgyShowsTheWorkItemsInItsStatusLine(t *testing.T) {
 	for name, spec := range map[string]func() (LaunchSpec, error){
 		"chat":     NewAgyCodeAgent().WorkLinks(true, []string{"qits"}, "example.org").Chat,
 		"run":      func() (LaunchSpec, error) { return NewAgyCodeAgent().WorkLinks(true, nil, "").Run("hi") },
-		"no links": NewAgyCodeAgent().WorkLinks(false, []string{"qits"}, "example.org").Start,
+		"no links": NewAgyCodeAgent().WorkLinks(false, []string{"qits"}, "example.org").Chat,
 	} {
 		if spec, err := spec(); err != nil || agySettings(t, spec) != nil {
 			t.Errorf("%s: %s %v", name, spec.Script, err)
 		}
+	}
+}
+
+// A terminal of agy asks whether to trust a folder that its settings do not name exactly.
+func TestAnAgyTerminalTrustsItsOwnFolder(t *testing.T) {
+	bin, dir := t.TempDir(), filepath.Join(t.TempDir(), `it's a "folder" $HOME`)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fake := "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --settings ] && printf '%s' \"$2\"; shift; done\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := NewAgyCodeAgent().McpServer("qits", HTTPMcpWithHeaders("https://mcp.example/mcp", map[string]string{"A": "b"})).Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command("bash", "-c", spec.Script)
+	run.Dir, run.Env = dir, append(os.Environ(), "PWD="+dir, "HOME="+t.TempDir(), "PATH="+bin+":"+os.Getenv("PATH"))
+	out, err := run.Output()
+	var settings struct{ TrustedWorkspaces []string }
+	if err != nil || json.Unmarshal(out, &settings) != nil || len(settings.TrustedWorkspaces) != 1 || settings.TrustedWorkspaces[0] != dir {
+		t.Fatalf("%v: %s", err, out)
 	}
 }
