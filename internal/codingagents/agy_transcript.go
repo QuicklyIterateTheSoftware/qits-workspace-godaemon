@@ -13,7 +13,28 @@ import (
 // Claude stream-json envelope format rendered by the UI and stitched by ChatSession.
 type AgyTranscriptNormalizer struct {
 	sessionID        string
+	sidechain        string
 	pendingToolCalls []string
+}
+
+// AsSidechain marks the lines as a subagent's: they carry isSidechain and agentId, and neither
+// their uuids nor their call ids are those of the main conversation, whose steps count from 0 too:
+// a subagent is a conversation of its own, and its id is the one they are made from.
+func (n *AgyTranscriptNormalizer) AsSidechain(agentID string) *AgyTranscriptNormalizer {
+	n.sidechain, n.sessionID = agentID, agentID
+	return n
+}
+
+// callID names a tool call; index is -1 for a result no call is known for.
+func (n *AgyTranscriptNormalizer) callID(step, index int) string {
+	id := fmt.Sprintf("agy-step-%d", step)
+	if n.sidechain != "" {
+		id = fmt.Sprintf("agy-%s-step-%d", n.sidechain, step)
+	}
+	if index >= 0 {
+		id += fmt.Sprintf("-%d", index)
+	}
+	return id
 }
 
 // NewAgyTranscriptNormalizer constructs an AgyTranscriptNormalizer for sessionID.
@@ -56,6 +77,22 @@ func (n *AgyTranscriptNormalizer) OnWireLine(rawLine string) []string {
 	if err := json.Unmarshal([]byte(rawLine), &entry); err != nil {
 		return nil
 	}
+	lines := n.lines(entry)
+	if n.sidechain != "" {
+		for i, line := range lines {
+			lines[i] = n.markSidechain(line)
+		}
+	}
+	return lines
+}
+
+// markSidechain adds the members that tell a reader an envelope is a subagent's.
+func (n *AgyTranscriptNormalizer) markSidechain(line string) string {
+	id, _ := json.Marshal(n.sidechain)
+	return strings.TrimSuffix(line, "}") + `,"isSidechain":true,"agentId":` + string(id) + "}"
+}
+
+func (n *AgyTranscriptNormalizer) lines(entry agyTranscriptEntry) []string {
 	switch entry.Type {
 	case "USER_INPUT":
 		text := extractAgyUserRequest(entry.Content)
@@ -76,7 +113,7 @@ func (n *AgyTranscriptNormalizer) OnWireLine(rawLine string) []string {
 			if name == "" {
 				name = "tool"
 			}
-			callID := fmt.Sprintf("agy-step-%d-%d", entry.StepIndex, i)
+			callID := n.callID(entry.StepIndex, i)
 			n.pendingToolCalls = append(n.pendingToolCalls, callID)
 			out = append(out, agyEncodeToolUseWithIdx(n.sessionID, entry.CreatedAt, entry.StepIndex, i, callID, name, normalizeAgyToolArgs(tc.Args)))
 		}
@@ -85,7 +122,7 @@ func (n *AgyTranscriptNormalizer) OnWireLine(rawLine string) []string {
 		}
 		return out
 	case "GENERIC":
-		callID := fmt.Sprintf("agy-step-%d", entry.StepIndex)
+		callID := n.callID(entry.StepIndex, -1)
 		if len(n.pendingToolCalls) > 0 {
 			callID = n.pendingToolCalls[0]
 			n.pendingToolCalls = n.pendingToolCalls[1:]
@@ -99,8 +136,13 @@ func (n *AgyTranscriptNormalizer) OnWireLine(rawLine string) []string {
 			return nil
 		}
 		return []string{agyEncodeToolResult(n.sessionID, entry.CreatedAt, entry.StepIndex, callID, text, isErr)}
+	case "SYSTEM_MESSAGE":
+		if text := agyTask(entry.StepIndex, entry.Content); text != "" {
+			return []string{agyEncodeUserText(n.sessionID, entry.CreatedAt, entry.StepIndex, text)}
+		}
+		return nil
 	default:
-		// SYSTEM_MESSAGE, CHECKPOINT, and unknown internal step types are omitted.
+		// CHECKPOINT, and unknown internal step types are omitted.
 		return nil
 	}
 }
@@ -112,6 +154,9 @@ func isAgyConversationTurn(node map[string]json.RawMessage) bool {
 		return strings.TrimSpace(extractAgyUserRequest(jsonString(node, "content"))) != ""
 	case "PLANNER_RESPONSE":
 		return strings.TrimSpace(jsonString(node, "content")) != ""
+	case "SYSTEM_MESSAGE":
+		var step int
+		return json.Unmarshal(node["step_index"], &step) == nil && agyTask(step, jsonString(node, "content")) != ""
 	default:
 		return false
 	}
@@ -136,6 +181,23 @@ func extractAgyUserRequest(content string) string {
 		_, rest, found = strings.Cut(rest, openTag)
 	}
 	return strings.Join(texts, "\n\n")
+}
+
+// agyTask is what a subagent was started for. Its conversation opens with that, as a message from
+// its parent; no conversation of a person opens with a SYSTEM_MESSAGE.
+func agyTask(step int, content string) string {
+	if step != 0 {
+		return ""
+	}
+	_, message, found := strings.Cut(content, "\n<SYSTEM_MESSAGE>\n[Message] ")
+	if !found {
+		return ""
+	}
+	_, text, found := strings.Cut(message, " content=")
+	if !found {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "</SYSTEM_MESSAGE>"))
 }
 
 // normalizeAgyToolArgs unquotes JSON-encoded string values that agy's compact

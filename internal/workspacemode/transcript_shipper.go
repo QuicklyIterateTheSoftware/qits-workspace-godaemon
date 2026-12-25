@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
@@ -74,6 +75,11 @@ func (s *transcriptSession) cursor(file string) *transcriptCursor {
 	}
 	name := strings.TrimPrefix(file, TranscriptSubagents+"/")
 	path := filepath.Join(s.subagents, name)
+	for _, child := range codingagents.AgySubagentsOf(s.main) {
+		if file == agySidechainFile(child.ID) {
+			path = child.Transcript
+		}
+	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
@@ -84,7 +90,18 @@ func (s *transcriptSession) cursor(file string) *transcriptCursor {
 	return c
 }
 
+// agySidechainFile is the name an Antigravity subagent's transcript ships under: Claude's layout,
+// which the host stores.
+func agySidechainFile(id string) string {
+	return TranscriptSubagents + "/agent-" + id + ".jsonl"
+}
+
 func (s *transcriptSession) discoverSidechains() {
+	for _, child := range codingagents.AgySubagentsOf(s.main) {
+		if file := agySidechainFile(child.ID); ValidTranscriptFile(file) {
+			s.cursor(file)
+		}
+	}
 	info, err := os.Lstat(s.subagents)
 	if err != nil || !info.Mode().IsDir() {
 		return

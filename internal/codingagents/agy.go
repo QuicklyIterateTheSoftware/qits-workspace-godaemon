@@ -487,7 +487,8 @@ func (a *AgyCodeAgent) TranscriptPath(_ string, sessionID string) string {
 	return filepath.Join("brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
 }
 
-// SubagentsDir returns brain/<sessionId>/subagents relative to the agy config dir.
+// SubagentsDir returns the directory where agy lists the subagents a session spawned, relative to
+// the agy config dir. Their transcripts are elsewhere: see AgySubagentsOf.
 func (a *AgyCodeAgent) SubagentsDir(_ string, sessionID string) string {
-	return filepath.Join("brain", sessionID, "subagents")
+	return filepath.Join("brain", sessionID, ".system_generated", "subagents")
 }
