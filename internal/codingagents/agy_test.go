@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,12 +165,12 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 		t.Fatalf("one-shot Run must not pass --remote-control: %q", rcRunSpec.Script)
 	}
 
-	// Render notes: AppendSystemPrompt notes unsupported flag; RemoteControl does not.
+	// Render notes: both are rendered.
 	noted := NewAgyCodeAgent()
 	noted.AppendSystemPrompt("steer me")
 	noted.RemoteControl("session-name")
-	if len(noted.RenderNotes()) != 1 {
-		t.Fatalf("expected 1 render note, got %v", noted.RenderNotes())
+	if len(noted.RenderNotes()) != 0 {
+		t.Fatalf("expected no render note, got %v", noted.RenderNotes())
 	}
 
 	// Fork & invalid UUID validation.
@@ -813,6 +815,75 @@ func TestAgyLoginHeldByEgressBlocksLaunchLogin(t *testing.T) {
 	}
 }
 
+// The SessionStart hook is run as Antigravity runs it: its command by sh -c in the folder of
+// hooks.json, with the session's $HOME.
+func TestAgySessionStartInjectsTheSteeringText(t *testing.T) {
+	text := "Keep to the ticket's scope.\n\"Quote\" $HOME `id` \\n %s\n" + strings.Repeat("long ", 20000) + "\nend ü"
+	reported := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reported <- string(body)
+	}))
+	defer server.Close()
+	const payload = `{"conversationId":"c","hookEventName":"SessionStart"}`
+
+	for name, c := range map[string]struct {
+		text, url, dir, want string
+	}{
+		"text alone":         {text: text, want: text},
+		"text and reporting": {text: text, url: server.URL, want: text},
+		"reporting alone":    {url: server.URL},
+		"text and skills":    {text: "one", dir: "/cfg", want: "one\n\n" + SkillsSentence("/cfg")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := NewAgyCodeAgent()
+			a.AppendSystemPrompt(c.text).SessionReporting(c.url).ActivityTracking(true).AgentConfig(c.dir, nil)
+			spec, err := a.Start()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(a.RenderNotes()) != 0 {
+				t.Fatalf("notes %v", a.RenderNotes())
+			}
+			var hooks []string
+			for _, entry := range agyHooks(t, spec.Script) {
+				for _, hook := range entry["SessionStart"] {
+					hooks = append(hooks, hook["command"].(string))
+				}
+			}
+			if len(hooks) != 1 {
+				t.Fatalf("SessionStart hooks %q", hooks)
+			}
+			out := inAgyHome(t, spec.Script, "sh -c "+shellQuote(hooks[0]), payload)
+			var answer struct {
+				InjectSteps []struct {
+					SystemMessage struct{ SystemMessage string }
+				}
+			}
+			if err := json.Unmarshal(out, &answer); err != nil {
+				t.Fatalf("%v: %.200s", err, out)
+			}
+			got := ""
+			if len(answer.InjectSteps) == 1 {
+				got = answer.InjectSteps[0].SystemMessage.SystemMessage
+			}
+			if got != c.want {
+				t.Errorf("injected %.100q, want %.100q", got, c.want)
+			}
+			if c.url != "" {
+				select {
+				case body := <-reported:
+					if body != payload {
+						t.Errorf("reported %q", body)
+					}
+				default:
+					t.Error("the session start was not reported")
+				}
+			}
+		})
+	}
+}
+
 // agySettings is the --settings object of a rendered agy launch; nil when it has none.
 func agySettings(t *testing.T, spec LaunchSpec) map[string]any {
 	t.Helper()
@@ -877,5 +948,29 @@ func TestLaunchServicePreApprovesTheQitsAndLocalToolsForAgy(t *testing.T) {
 	}
 	if got, _ := json.Marshal(agySettings(t, rendered.Spec)); string(got) != `{"permissions":{"allow":["mcp(qits/*)","mcp(browser/*)"]}}` {
 		t.Fatalf("%s", got)
+	}
+}
+
+func TestAgyShowsTheWorkItemsInItsStatusLine(t *testing.T) {
+	a := NewAgyCodeAgent().WorkLinks(true, []string{"qits"}, "example.org")
+	spec, err := a.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(agySettings(t, spec)); string(got) !=
+		`{"statusLine":{"command":"qits agents claude statusline work-items","stack_with_default":true,"type":"command"}}` {
+		t.Errorf("%s", got)
+	}
+	if notes := a.RenderNotes(); len(notes) != 1 || !strings.Contains(notes[0], "status line only") {
+		t.Errorf("%q", notes)
+	}
+	for name, spec := range map[string]func() (LaunchSpec, error){
+		"chat":     NewAgyCodeAgent().WorkLinks(true, []string{"qits"}, "example.org").Chat,
+		"run":      func() (LaunchSpec, error) { return NewAgyCodeAgent().WorkLinks(true, nil, "").Run("hi") },
+		"no links": NewAgyCodeAgent().WorkLinks(false, []string{"qits"}, "example.org").Start,
+	} {
+		if spec, err := spec(); err != nil || agySettings(t, spec) != nil {
+			t.Errorf("%s: %s %v", name, spec.Script, err)
+		}
 	}
 }

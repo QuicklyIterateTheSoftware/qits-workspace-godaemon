@@ -203,8 +203,13 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 			}
 		}
 
-		subDir := filepath.Join(configDir, agent.SubagentsDir(ContainerCwd, session.SessionID))
-		subStats := s.importSidechains(buf, subDir, commandID, session.SessionID, harness)
+		var subStats []SessionStat
+		if harness == apigen.AgentTypeAgy {
+			subStats = s.importAgySidechains(buf, transcript, commandID, session.SessionID)
+		} else {
+			subDir := filepath.Join(configDir, agent.SubagentsDir(ContainerCwd, session.SessionID))
+			subStats = s.importSidechains(buf, subDir, commandID, session.SessionID, harness)
+		}
 		if firstVisit {
 			stats = append(stats, subStats...)
 		}
@@ -333,7 +338,11 @@ func newTranscriptNormalizer(agentType apigen.AgentType, sessionID, sidechainAge
 		}
 		return n
 	case apigen.AgentTypeAgy:
-		return NewAgyTranscriptNormalizer(sessionID)
+		n := NewAgyTranscriptNormalizer(sessionID)
+		if sidechainAgentID != "" {
+			n.AsSidechain(sidechainAgentID)
+		}
+		return n
 	default:
 		return nil
 	}

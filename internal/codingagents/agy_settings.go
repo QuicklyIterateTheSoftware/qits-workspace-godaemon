@@ -8,11 +8,20 @@ import (
 
 // appendSettings renders this launch's settings.json keys into one --settings object, which agy
 // (1.6.4) never saves. Only keys of its schema may stand in it: agy refuses to start on another.
-func (a *AgyCodeAgent) appendSettings(cmd *strings.Builder) {
+func (a *AgyCodeAgent) appendSettings(cmd *strings.Builder, interactive bool) {
 	settings := newOrderedObject()
 	// The list replaces the saved allow rules for the session; saved deny and ask rules still hold.
 	if allow := a.permissionRules(); len(allow) > 0 {
 		settings.set("permissions", newOrderedObject().set("allow", allow))
+	}
+	if interactive && a.workLinks {
+		// The CLI reads agy's transcript as it does Claude's. agy runs it when the agent's state
+		// changes; its schema has no refresh interval.
+		settings.set("statusLine", newOrderedObject().
+			set("type", "command").
+			set("command", WorkItemsStatusLineCommand).
+			set("stack_with_default", true))
+		a.note("Antigravity CLI cannot turn text of a message into a link, so work ids are links in its status line only.")
 	}
 	if settings.len() > 0 {
 		cmd.WriteString(" --settings ")
