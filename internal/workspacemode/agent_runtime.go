@@ -1181,7 +1181,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	launch := agent.launch
 	dir := agent.directory
 	agentID := agent.agentID
-	carried := nameAfterLaunch(agent, resume)
+	carried, last := nameAfterLaunch(agent, resume), agent.carriedName
 	if said != nil {
 		r.giveLocked(agent, said, "")
 		said.giving = true
@@ -1203,6 +1203,13 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	}
 	if cur := cmd.CurrentSession(); cur != nil && cur.SessionID != "" {
 		agent.sessionID = cur.SessionID
+	}
+	if codingagents.NamedOnlyByRename(agent.harness) {
+		// The launch carried no name: a resumed session has the one that was typed last, a new one none.
+		carried = ""
+		if resume {
+			carried = last
+		}
 	}
 	agent.carriedName = carried
 	r.writeMetadata(agent)

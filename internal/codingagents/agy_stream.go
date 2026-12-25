@@ -130,7 +130,8 @@ func (p *AgyStreamJsonChatProtocol) SendUser(text string) {
 	(*wp).Emit(string(echo))
 }
 
-// Rename returns false: Antigravity CLI does not implement Claude's Remote Control rename protocol.
+// Rename returns false: in stream-json mode agy (1.6.4) answers a /rename with an error that ends the
+// session, and has no event for it.
 func (p *AgyStreamJsonChatProtocol) Rename(string) bool {
 	return false
 }

@@ -143,7 +143,8 @@ An ad-hoc agent's Claude session shows the work it has (`internal/workspacemode/
 qits-5063). qits-workspaces works the name out and sends it with
 `POST <base>/agent-worktrees/{agentId}/session-name`, or as `sessionName` on the start. The daemon types
 it as `/rename <name>`, under the rules for a notice to a person: only at an idle, empty prompt, and
-after a notice that waits.
+after a notice that waits. An Antigravity launch carries no name, so there the first one is typed too, and also a
+work agent's (qits-5312): after the first hook, which comes with the first prompt. A chat has no such command.
 
 ## Platform messages and open dialogs
 

@@ -36,8 +36,11 @@ func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
 	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !UsesUUIDSessions(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) || !SupportsRemoteControl(apigen.AgentTypeAgy) {
 		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, local MCP, and remote control")
 	}
-	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControlNaming(apigen.AgentTypeAgy) || SupportsRenameSlash(apigen.AgentTypeAgy) {
-		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, Remote Control naming, or /rename")
+	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControlNaming(apigen.AgentTypeAgy) {
+		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, or Remote Control naming")
+	}
+	if !NamedOnlyByRename(apigen.AgentTypeAgy) || NamedOnlyByRename(apigen.AgentTypeClaude) || NamedOnlyByRename(apigen.AgentTypeKimi) {
+		t.Fatal("expected only AGY to be named by a typed /rename alone")
 	}
 	if got := agentLabel(apigen.AgentTypeAgy); got != "Antigravity" {
 		t.Fatalf("agentLabel(AGY) = %q, want Antigravity", got)

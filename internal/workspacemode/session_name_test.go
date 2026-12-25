@@ -250,3 +250,35 @@ func TestWhatHasNoNameToSet(t *testing.T) {
 		t.Fatal("a number for a name")
 	}
 }
+
+// An Antigravity launch carries no name, so also the first one is typed, once a hook tells that the
+// session is at its prompt (qits-5312).
+func TestAnAntigravitySessionIsNamedByATypedRename(t *testing.T) {
+	s := &personSession{t: t}
+	s.rt, s.fake, _ = adhocRuntime(t)
+	s.hooks = NewHookWebhook(HookWebhookOptions{Send: func(m Message) { s.rt.Tag(m) }, OnHook: s.rt.ObserveHook})
+	t.Cleanup(s.hooks.Close)
+	t.Cleanup(s.rt.registry.TerminateAll)
+	t.Cleanup(s.rt.Close)
+	req := adhocStart("one")
+	req.Harness, req.SessionName = apigen.AgentTypeAgy, "one 1/3"
+	started, err := s.rt.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.terminal(started.CommandID)
+	if s.carried() != "" {
+		t.Fatalf("the launch carried %q", s.carried())
+	}
+	s.name("one 1/3")
+	s.submitted() // the screen may still show a dialog
+	s.hook("PreInvocation", `"lastUserInput":"hello"`)
+	s.submitted()
+	s.hook("Stop", `"fullyIdle":true`)
+	s.submitted("/rename one 1/3")
+	s.name("one 1/3")
+	s.submitted("/rename one 1/3")
+	if s.carried() != "one 1/3" {
+		t.Fatalf("carried %q", s.carried())
+	}
+}

@@ -82,7 +82,13 @@ func SupportsRemoteControlNaming(t apigen.AgentType) bool {
 
 // SupportsRenameSlash reports whether an interactive terminal understands /rename.
 func SupportsRenameSlash(t apigen.AgentType) bool {
-	return t == apigen.AgentTypeClaude
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
+}
+
+// NamedOnlyByRename reports whether a launch cannot carry the session's name, so that it has to be
+// typed as a /rename once the harness is at its prompt.
+func NamedOnlyByRename(t apigen.AgentType) bool {
+	return SupportsRenameSlash(t) && !SupportsRemoteControlNaming(t)
 }
 
 // KnownAgentSurfaces lists all ten known surfaces in editor order.

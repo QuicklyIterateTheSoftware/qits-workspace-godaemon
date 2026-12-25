@@ -63,7 +63,8 @@ type chatName struct {
 }
 
 const (
-	// RenameCommand and a name after it rename a Claude Code session from its prompt.
+	// RenameCommand and a name after it rename a Claude Code or an Antigravity
+	// session from its prompt.
 	RenameCommand = "/rename "
 
 	// maxLaunchScript is the longest launch script. The shell gets it as one argument, for which Linux
@@ -482,7 +483,10 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	var tracked *interactiveName
 	// Not for a person's terminal: typed on a guess of its state, a rename could answer a dialog there.
 	// Such a session is renamed as it gets a notice (workspacemode/session_name.go).
-	if rendered.Record.RemoteControlName != "" && !req.PersonLed {
+	// An Antigravity launch carries no name, so its first one is typed too, once a hook tells that the
+	// harness is at its prompt (qits-5312).
+	named := rendered.Record.RemoteControlName != "" || cfg.RemoteControl && NamedOnlyByRename(agentType)
+	if named && !req.PersonLed {
 		tracked = &interactiveName{
 			entityKey:  entityKey,
 			surfaceKey: surface.String(),

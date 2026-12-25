@@ -12,7 +12,8 @@ import (
 // start and connection. A launch carries it; a session that runs gets it as a typed `/rename`, in
 // typeHeld: only while the harness is idle at an empty prompt, and only when no turn waits. The
 // newest name replaces one that still waits. A name is no message: it is never held, said or taken,
-// it starts no harness, and Claude Code sends no hook for a `/rename`, so nothing waits for one.
+// it starts no harness, and neither Claude Code nor Antigravity sends a hook for a `/rename`, so nothing
+// waits for one. An Antigravity launch carries no name, so there it is typed after a start too (qits-5312).
 
 // SetSessionName sets what the agent's session is called, and answers the name as it is used.
 func (r *AgentRuntime) SetSessionName(agentID, name string) (string, error) {
