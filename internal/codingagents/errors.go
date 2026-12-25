@@ -56,6 +56,19 @@ func (e *ClaudeLoginHeldByEgressError) Error() string {
 	return "the Claude login is held by qits-egress; sign in with 'qits targets sign-in'"
 }
 
+// AgyLoginHeldByEgressError indicates that the shared credential volume's
+// Antigravity token file carries qits-egress's placeholder (qits-5265).
+type AgyLoginHeldByEgressError struct{}
+
+// NewAgyLoginHeldByEgressError returns a new AgyLoginHeldByEgressError.
+func NewAgyLoginHeldByEgressError() *AgyLoginHeldByEgressError {
+	return &AgyLoginHeldByEgressError{}
+}
+
+func (e *AgyLoginHeldByEgressError) Error() string {
+	return "the Antigravity login is held by qits-egress; sign in with 'qits targets sign-in --harness agy'"
+}
+
 // InvalidAgentConfigurationError indicates a malformed mounted agent configuration
 // document, naming the offending key.
 type InvalidAgentConfigurationError struct {

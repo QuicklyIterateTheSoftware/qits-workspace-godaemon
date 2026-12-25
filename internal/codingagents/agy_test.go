@@ -788,3 +788,24 @@ func TestLaunchServiceAgyRemoteControlAcrossModes(t *testing.T) {
 		assertRC(t, last.script, last.meta.LaunchRecord, true)
 	})
 }
+
+func TestAgyLoginHeldByEgressBlocksLaunchLogin(t *testing.T) {
+	mount := t.TempDir()
+	ws := t.TempDir()
+	agyDir := filepath.Join(mount, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyDir, "antigravity-oauth-token-unified"),
+		[]byte(`{"auth_method":"consumer","token":{"access_token":"qits-egress-placeholder","refresh_token":"qits-egress-placeholder"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !AgyLoginHeldByEgress(mount) {
+		t.Fatal("expected AgyLoginHeldByEgress to return true")
+	}
+	svc := NewAgentLaunchService(newFakeAgentCommands(), NewAgentAuthStatus(nil, mount, ws), nil, nil, nil, nil, nil, mount, 13337, "")
+	_, err := svc.LaunchLogin(apigen.AgentTypeAgy)
+	if _, ok := err.(*AgyLoginHeldByEgressError); !ok {
+		t.Fatalf("expected *AgyLoginHeldByEgressError, got %v", err)
+	}
+}

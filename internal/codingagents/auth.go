@@ -151,3 +151,47 @@ func ClaudeLoginHeldByEgress(claudeMount string) bool {
 	}
 	return IsEgressPlaceholderCredentials(string(raw))
 }
+
+// IsAgyEgressPlaceholderCredentials reports whether raw Antigravity OAuth JSON
+// carries qits-egress's placeholder token (nested or flat layout).
+func IsAgyEgressPlaceholderCredentials(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return false
+	}
+	var root struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		Token        *struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		} `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return false
+	}
+	if root.Token != nil {
+		return root.Token.AccessToken == ClaudeEgressPlaceholderToken ||
+			root.Token.RefreshToken == ClaudeEgressPlaceholderToken
+	}
+	return root.AccessToken == ClaudeEgressPlaceholderToken ||
+		root.RefreshToken == ClaudeEgressPlaceholderToken
+}
+
+// AgyLoginHeldByEgress reads <claudeMount>/.gemini/antigravity-cli/antigravity-oauth-token(-unified)
+// and reports whether it carries qits-egress's placeholder token (qits-5265).
+func AgyLoginHeldByEgress(claudeMount string) bool {
+	if strings.TrimSpace(claudeMount) == "" {
+		return false
+	}
+	dir := configDirFor(claudeMount, apigen.AgentTypeAgy)
+	for _, name := range []string{"antigravity-oauth-token-unified", "antigravity-oauth-token"} {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		if IsAgyEgressPlaceholderCredentials(string(raw)) {
+			return true
+		}
+	}
+	return false
+}

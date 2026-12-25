@@ -537,6 +537,9 @@ func (s *AgentLaunchService) LaunchLogin(agentType apigen.AgentType) (commands.C
 	if agentType == apigen.AgentTypeClaude && ClaudeLoginHeldByEgress(s.claudeMount) {
 		return commands.Command{}, NewClaudeLoginHeldByEgressError()
 	}
+	if agentType == apigen.AgentTypeAgy && AgyLoginHeldByEgress(s.claudeMount) {
+		return commands.Command{}, NewAgyLoginHeldByEgressError()
+	}
 	spec := s.RenderLogin(agentType)
 	name := "Claude sign-in"
 	switch agentType {
