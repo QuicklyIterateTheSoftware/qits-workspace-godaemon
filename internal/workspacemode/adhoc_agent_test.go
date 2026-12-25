@@ -243,3 +243,25 @@ func membersOf(t *testing.T, body string) map[string]json.RawMessage {
 	}
 	return obj
 }
+
+func TestAdhocAgyAgentEnablesRemoteControlInInteractiveAndChatModes(t *testing.T) {
+	rt, fake, _ := adhocRuntime(t)
+	req := adhocStart("agy-one")
+	req.Harness = apigen.AgentTypeAgy
+	started, err := rt.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fake.lastScript, " --remote-control") || strings.Contains(fake.lastScript, "--remote-control '") {
+		t.Fatalf("interactive ad-hoc AGY script missing boolean --remote-control:\n%s", fake.lastScript)
+	}
+
+	endCommand(t, rt.store, started.CommandID)
+	req.Mode = apigen.AgentLaunchModeChat
+	if _, err := rt.Start(req); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fake.lastScript, " --remote-control") || strings.Contains(fake.lastScript, "--remote-control '") {
+		t.Fatalf("chat ad-hoc AGY script missing boolean --remote-control:\n%s", fake.lastScript)
+	}
+}

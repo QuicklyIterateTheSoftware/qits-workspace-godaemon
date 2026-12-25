@@ -33,11 +33,11 @@ func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
 	if _, ok := agent.(*AgyCodeAgent); !ok {
 		t.Fatalf("expected *AgyCodeAgent, got %T", agent)
 	}
-	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !UsesUUIDSessions(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) {
-		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, and local MCP")
+	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !UsesUUIDSessions(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) || !SupportsRemoteControl(apigen.AgentTypeAgy) {
+		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, local MCP, and remote control")
 	}
-	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControl(apigen.AgentTypeAgy) || SupportsRenameSlash(apigen.AgentTypeAgy) {
-		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, Claude remote control, or /rename")
+	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControlNaming(apigen.AgentTypeAgy) || SupportsRenameSlash(apigen.AgentTypeAgy) {
+		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, Remote Control naming, or /rename")
 	}
 	if got := agentLabel(apigen.AgentTypeAgy); got != "Antigravity" {
 		t.Fatalf("agentLabel(AGY) = %q, want Antigravity", got)
@@ -121,12 +121,51 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 		t.Fatalf("Chat script = %q, want %q", chatSpec.Script, wantChat)
 	}
 
-	// Render notes for unsupported Claude options.
+	// Interactive Start with Remote Control enabled emits boolean --remote-control (no name argument).
+	rcStartSpec, err := NewAgyCodeAgent().
+		RemoteControl("session-name").
+		SkipPermissions().
+		InitialContext("hello world").
+		Start()
+	if err != nil {
+		t.Fatalf("Start with RemoteControl: %v", err)
+	}
+	wantRCStart := "exec agy --remote-control --dangerously-skip-permissions -i 'hello world'"
+	if rcStartSpec.Script != wantRCStart {
+		t.Fatalf("RC Start script =\n%s\nwant:\n%s", rcStartSpec.Script, wantRCStart)
+	}
+
+	// Headless stream-json Chat with Remote Control enabled emits boolean --remote-control.
+	rcChatSpec, err := NewAgyCodeAgent().
+		RemoteControl("session-name").
+		SkipPermissions().
+		Chat()
+	if err != nil {
+		t.Fatalf("Chat with RemoteControl: %v", err)
+	}
+	wantRCChat := "exec agy --remote-control --input-format stream-json --output-format stream-json --dangerously-skip-permissions -p=''"
+	if rcChatSpec.Script != wantRCChat {
+		t.Fatalf("RC Chat script = %q, want %q", rcChatSpec.Script, wantRCChat)
+	}
+
+	// One-shot Run omits --remote-control even if RemoteControl was configured.
+	rcRunSpec, err := NewAgyCodeAgent().
+		RemoteControl("session-name").
+		SkipPermissions().
+		Run("fix tests")
+	if err != nil {
+		t.Fatalf("Run with RemoteControl: %v", err)
+	}
+	if strings.Contains(rcRunSpec.Script, "--remote-control") {
+		t.Fatalf("one-shot Run must not pass --remote-control: %q", rcRunSpec.Script)
+	}
+
+	// Render notes: AppendSystemPrompt notes unsupported flag; RemoteControl does not.
 	noted := NewAgyCodeAgent()
 	noted.AppendSystemPrompt("steer me")
 	noted.RemoteControl("session-name")
-	if len(noted.RenderNotes()) != 2 {
-		t.Fatalf("expected 2 render notes, got %v", noted.RenderNotes())
+	if len(noted.RenderNotes()) != 1 {
+		t.Fatalf("expected 1 render note, got %v", noted.RenderNotes())
 	}
 
 	// Fork & invalid UUID validation.
@@ -593,4 +632,159 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 	if _, err := svc.PinSession(existingID, true, apigen.AgentTypeAgy); err == nil {
 		t.Fatal("expected fork rejected for AGY")
 	}
+}
+
+func TestLaunchServiceAgyRemoteControlAcrossModes(t *testing.T) {
+	mount := t.TempDir()
+	ws := t.TempDir()
+	runner := &fakeRunner{
+		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
+			return ProcessResult{ExitCode: 0}
+		},
+	}
+	doc, err := ParseAgentConfigurationDocument(`{
+		"version": 2,
+		"surfaces": [
+			{
+				"surface": "workspace.chat",
+				"harness": "AGY",
+				"remoteControl": true,
+				"permissionMode": "SKIP_PERMISSIONS",
+				"activityTracking": true
+			},
+			{
+				"surface": "workspace.agent",
+				"harness": "AGY",
+				"remoteControl": false,
+				"permissionMode": "SKIP_PERMISSIONS",
+				"activityTracking": true
+			},
+			{
+				"surface": "epic.autonomous",
+				"harness": "AGY",
+				"remoteControl": true,
+				"permissionMode": "SKIP_PERMISSIONS",
+				"activityTracking": true
+			}
+		]
+	}`, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := fakeDefaults{
+		agentType: apigen.AgentTypeAgy,
+		configs:   NewAgentSurfaceConfigurations(doc),
+	}
+	fakeCmds := newFakeAgentCommands()
+	svc := NewAgentLaunchService(fakeCmds, NewAgentAuthStatus(runner, mount, ws), nil, nil, defaults, nil, nil, mount, 13337, "")
+
+	assertRC := func(t *testing.T, script, launchRecord string, wantRC bool) {
+		t.Helper()
+		hasFlag := strings.Contains(script, " --remote-control")
+		if hasFlag != wantRC {
+			t.Fatalf("script %q: has --remote-control=%v, want %v", script, hasFlag, wantRC)
+		}
+		if strings.Contains(script, "--remote-control '") {
+			t.Fatalf("AGY --remote-control must be boolean with no name value: %q", script)
+		}
+		var rec AgentLaunchRecord
+		if err := json.Unmarshal([]byte(launchRecord), &rec); err != nil {
+			t.Fatalf("unmarshal launch record: %v", err)
+		}
+		if rec.RemoteControl != wantRC {
+			t.Fatalf("record.RemoteControl = %v, want %v", rec.RemoteControl, wantRC)
+		}
+		if rec.RemoteControlName != "" {
+			t.Fatalf("record.RemoteControlName = %q, want empty for AGY", rec.RemoteControlName)
+		}
+		for _, note := range rec.Notes {
+			if strings.Contains(strings.ToLower(note), "remote control") {
+				t.Fatalf("unexpected remote control render note: %q", note)
+			}
+		}
+	}
+
+	t.Run("interactive with surface remoteControl on", func(t *testing.T) {
+		if _, err := svc.LaunchInteractive(AgentLaunchRequest{
+			Scope:     AgentMcpScopeRepository,
+			Surface:   apigen.AgentSurfaceWorkspaceChat,
+			AgentType: apigen.AgentTypeAgy,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedAgents[len(fakeCmds.launchedAgents)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, true)
+	})
+
+	t.Run("interactive with surface remoteControl off", func(t *testing.T) {
+		if _, err := svc.LaunchInteractive(AgentLaunchRequest{
+			Scope:     AgentMcpScopeRepository,
+			Surface:   apigen.AgentSurfaceWorkspaceAgent,
+			AgentType: apigen.AgentTypeAgy,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedAgents[len(fakeCmds.launchedAgents)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, false)
+	})
+
+	t.Run("interactive ad-hoc overrides surface remoteControl off", func(t *testing.T) {
+		if _, err := svc.LaunchInteractive(AgentLaunchRequest{
+			Scope:      AgentMcpScopeRepository,
+			Surface:    apigen.AgentSurfaceWorkspaceAgent,
+			AgentType:  apigen.AgentTypeAgy,
+			PersonLed:  true,
+			PersonName: "amber-newt",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedAgents[len(fakeCmds.launchedAgents)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, true)
+	})
+
+	t.Run("chat with surface remoteControl on", func(t *testing.T) {
+		if _, err := svc.LaunchChat(AgentLaunchRequest{
+			Scope:     AgentMcpScopeRepository,
+			Surface:   apigen.AgentSurfaceWorkspaceChat,
+			AgentType: apigen.AgentTypeAgy,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedChats[len(fakeCmds.launchedChats)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, true)
+	})
+
+	t.Run("chat with surface remoteControl off", func(t *testing.T) {
+		if _, err := svc.LaunchChat(AgentLaunchRequest{
+			Scope:     AgentMcpScopeRepository,
+			Surface:   apigen.AgentSurfaceWorkspaceAgent,
+			AgentType: apigen.AgentTypeAgy,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedChats[len(fakeCmds.launchedChats)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, false)
+	})
+
+	t.Run("chat ad-hoc overrides surface remoteControl off", func(t *testing.T) {
+		if _, err := svc.LaunchChat(AgentLaunchRequest{
+			Scope:      AgentMcpScopeRepository,
+			Surface:    apigen.AgentSurfaceWorkspaceAgent,
+			AgentType:  apigen.AgentTypeAgy,
+			PersonLed:  true,
+			PersonName: "amber-newt",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedChats[len(fakeCmds.launchedChats)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, true)
+	})
+
+	t.Run("autonomous with surface remoteControl on", func(t *testing.T) {
+		if _, err := svc.LaunchAutonomous("agy-auto", ""); err != nil {
+			t.Fatal(err)
+		}
+		last := fakeCmds.launchedChats[len(fakeCmds.launchedChats)-1]
+		assertRC(t, last.script, last.meta.LaunchRecord, true)
+	})
 }

@@ -61,9 +61,7 @@ func (a *AgyCodeAgent) Autocompact(size string) CodingAgent {
 	return a
 }
 func (a *AgyCodeAgent) RemoteControl(name string) CodingAgent {
-	if strings.TrimSpace(name) != "" {
-		a.note("Antigravity CLI does not support claude.ai Remote Control naming, so remote control was not enabled.")
-	}
+	a.remoteControlName = strings.TrimSpace(name)
 	return a
 }
 func (a *AgyCodeAgent) RenderNotes() []string { return slices.Clone(a.renderNotes) }
@@ -144,6 +142,9 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 	} else {
 		cmd.WriteString("exec agy")
 	}
+	if a.remoteControlName != "" {
+		cmd.WriteString(" --remote-control")
+	}
 	a.appendCommonFlags(&cmd)
 	if strings.TrimSpace(a.initialContext) != "" {
 		cmd.WriteString(" -i ")
@@ -201,6 +202,9 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 		cmd.WriteString("agy --no-server")
 	} else {
 		cmd.WriteString("exec agy")
+	}
+	if a.remoteControlName != "" {
+		cmd.WriteString(" --remote-control")
 	}
 	cmd.WriteString(" --input-format stream-json --output-format stream-json")
 	a.appendCommonFlags(&cmd)

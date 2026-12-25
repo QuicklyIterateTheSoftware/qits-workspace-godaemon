@@ -69,8 +69,14 @@ func SupportsLocalMcp(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
-// SupportsRemoteControl reports whether the harness supports claude.ai Remote Control.
+// SupportsRemoteControl reports whether the harness supports Remote Control.
 func SupportsRemoteControl(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
+}
+
+// SupportsRemoteControlNaming reports whether the harness accepts a session name
+// for its Remote Control bridge.
+func SupportsRemoteControlNaming(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude
 }
 

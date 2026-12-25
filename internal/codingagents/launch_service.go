@@ -343,13 +343,14 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	if err != nil {
 		return commands.Command{}, err
 	}
-	pinned.TrackActivity = req.TrackActivity
+	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
 	entityKey := s.rememberEntity(req)
 	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
 	if err != nil {
 		return commands.Command{}, err
 	}
 	cfg := s.configurationFor(surface)
+	cfg.RemoteControl = cfg.RemoteControl || pinned.PersonLed
 	var factory commands.ChatProtocolFactory
 	switch agentType {
 	case apigen.AgentTypeKimi:
@@ -854,7 +855,7 @@ func (s *AgentLaunchService) configureAgent(
 	if cfg.Surface == apigen.AgentSurfaceProjectWork.String() {
 		agent.Autocompact(ProjectWorkAutocompact)
 	}
-	if interactive && cfg.RemoteControl {
+	if cfg.RemoteControl && (interactive || agentType == apigen.AgentTypeAgy) {
 		agent.RemoteControl(s.remoteName(pinned, entityKey, cfg.Surface))
 	}
 }
@@ -880,7 +881,7 @@ func (s *AgentLaunchService) buildLaunchRecord(
 		}
 	}
 	rcName := ""
-	if cfg.RemoteControl && SupportsRemoteControl(agentType) {
+	if cfg.RemoteControl && SupportsRemoteControlNaming(agentType) {
 		rcName = s.remoteName(pinned, entityKey, cfg.Surface)
 	}
 	effort := ""
