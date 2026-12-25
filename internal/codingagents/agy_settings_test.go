@@ -23,8 +23,8 @@ func put(t *testing.T, path, text string) {
 	}
 }
 
-// inAgyHome runs the launch script on home up to agy, and answers the config files of its own home.
-func inAgyHome(t *testing.T, spec LaunchSpec, home string) (config, skills, shared string) {
+// agyConfigOf runs the launch script on home up to agy, and answers the config files of its own home.
+func agyConfigOf(t *testing.T, spec LaunchSpec, home string) (config, skills, shared string) {
 	t.Helper()
 	lines := strings.Split(spec.Script, "\n")
 	lines[len(lines)-1] = `cd "$HOME/.gemini/config"; cat config.json; echo ==; cat skills.json; echo ==; cat shared-skills.json`
@@ -64,10 +64,13 @@ func TestAgyLoadsTheAgentsSkillsAndPluginStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, skills, shared := inAgyHome(t, spec, home)
+	got, skills, shared := agyConfigOf(t, spec, home)
 	sameJSON(t, got, `{"other":1,"plugins":{"swarm":{"enabled":true},"mine":{"enabled":true},"off":{"enabled":false}}}`)
 	sameJSON(t, skills, `{"inherits":[{"path":"~/.gemini/config/shared-skills.json"}],"entries":[{"path":"/agents/it's/skills"}]}`)
 	sameJSON(t, shared, `{"entries":[{"path":"/shared"}]}`)
+	if !strings.Contains(spec.Script, "they are reviewed before they are shared") {
+		t.Error("the agent is not told where its skills go")
+	}
 	if raw, _ := os.ReadFile(filepath.Join(config, "config.json")); !strings.Contains(string(raw), `"off":{"enabled":true}`) {
 		t.Errorf("the volume's file changed: %s", raw)
 	}
@@ -80,7 +83,7 @@ func TestAgyLoadsTheAgentsSkillsAndPluginStates(t *testing.T) {
 		if volume != "" {
 			put(t, filepath.Join(home, ".gemini", "config", "config.json"), strings.Trim(volume, "-"))
 		}
-		got, _, shared := inAgyHome(t, spec, home)
+		got, _, shared := agyConfigOf(t, spec, home)
 		sameJSON(t, got, `{"plugins":{"mine":{"enabled":true},"off":{"enabled":false}}}`)
 		sameJSON(t, shared, `{}`)
 	}

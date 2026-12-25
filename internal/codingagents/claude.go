@@ -392,14 +392,7 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 		cmd.WriteString(" --autocompact ")
 		cmd.WriteString(shellQuote(a.autocompact))
 	}
-	appendix := a.systemPromptAppendix
-	if a.agentConfigDir != "" {
-		if strings.TrimSpace(appendix) != "" {
-			appendix += "\n\n"
-		}
-		appendix += SkillsSentence(a.agentConfigDir)
-	}
-	if strings.TrimSpace(appendix) != "" {
+	if appendix := a.systemPromptText(); appendix != "" {
 		cmd.WriteString(" --append-system-prompt ")
 		cmd.WriteString(shellQuote(appendix))
 	}
@@ -506,6 +499,22 @@ func SkillsSentence(agentConfigDir string) string {
 	return "Skills you write for every later agent go in " +
 		filepath.Join(agentConfigDir, "skills") +
 		"/<name>/SKILL.md; they are reviewed before they are shared."
+}
+
+// systemPromptText is the text a harness adds to its system prompt: the surface's steering text and
+// the skills sentence. "" when there is none.
+func (b *baseCodingAgent) systemPromptText() string {
+	text := b.systemPromptAppendix
+	if strings.TrimSpace(text) == "" {
+		text = ""
+	}
+	if b.agentConfigDir != "" {
+		if text != "" {
+			text += "\n\n"
+		}
+		text += SkillsSentence(b.agentConfigDir)
+	}
+	return text
 }
 
 func (a *ClaudeCodeAgent) activityHookSettings() (*orderedObject, error) {
