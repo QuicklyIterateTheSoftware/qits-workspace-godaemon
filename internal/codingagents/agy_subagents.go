@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,16 +32,23 @@ type AgySubagent struct {
 	Transcript string
 }
 
-func agyBrainTranscript(brain, conversation string) string {
-	return filepath.Join(brain, conversation, ".system_generated", "logs", "transcript.jsonl")
+// agyTranscriptFiles are the names agy writes one conversation under: its hooks report the full one,
+// and transcript.jsonl has long contents cut.
+var agyTranscriptFiles = []string{"transcript.jsonl", "transcript_full.jsonl"}
+
+func agyBrainTranscript(brain, conversation, file string) string {
+	return filepath.Join(brain, conversation, ".system_generated", "logs", file)
 }
 
 // AgySubagentsOf lists the subagents of the session whose transcript is at transcript, by id. It
-// is none for a path that is not an Antigravity transcript.
+// is none for a path that is not an Antigravity transcript. Their transcripts are the files of the
+// same name.
 func AgySubagentsOf(transcript string) []AgySubagent {
 	dir := filepath.Dir(filepath.Dir(filepath.Dir(transcript)))
 	brain, session := filepath.Dir(dir), filepath.Base(dir)
-	if filepath.Base(brain) != "brain" || transcript != agyBrainTranscript(brain, session) {
+	file := filepath.Base(transcript)
+	if filepath.Base(brain) != "brain" || !slices.Contains(agyTranscriptFiles, file) ||
+		transcript != agyBrainTranscript(brain, session, file) {
 		return nil
 	}
 	seen := map[string]bool{session: true}
@@ -57,7 +65,7 @@ func AgySubagentsOf(transcript string) []AgySubagent {
 				continue
 			}
 			seen[id] = true
-			child := AgySubagent{ID: id, Parent: parents[0], SpawnStep: -1, Transcript: agyBrainTranscript(brain, id)}
+			child := AgySubagent{ID: id, Parent: parents[0], SpawnStep: -1, Transcript: agyBrainTranscript(brain, id, file)}
 			child.describe(filepath.Join(index, e.Name()))
 			found = append(found, child)
 			parents = append(parents, id)
@@ -125,7 +133,7 @@ func (s *AgentTranscriptService) importAgySidechains(buf *importBuffer, transcri
 		if !ok {
 			parent, normalizer := transcript, NewAgyTranscriptNormalizer(sessionID)
 			if child.Parent != sessionID {
-				parent = agyBrainTranscript(filepath.Join(filepath.Dir(transcript), "..", "..", ".."), child.Parent)
+				parent = agyBrainTranscript(filepath.Join(filepath.Dir(transcript), "..", "..", ".."), child.Parent, filepath.Base(transcript))
 				normalizer.AsSidechain(child.Parent)
 			}
 			spawned = agyCallsByStep(parent, normalizer)

@@ -7,7 +7,14 @@ import (
 )
 
 // An Antigravity subagent writes beside its parent, not below it. It ships as a sidechain.
+// agy's hooks report transcript_full.jsonl.
 func TestAnAgySubagentShipsAsASidechain(t *testing.T) {
+	for _, file := range []string{"transcript.jsonl", "transcript_full.jsonl"} {
+		t.Run(file, func(t *testing.T) { agySubagentShips(t, file) })
+	}
+}
+
+func agySubagentShips(t *testing.T, file string) {
 	brain := filepath.Join(t.TempDir(), "brain")
 	write := func(content string, parts ...string) string {
 		t.Helper()
@@ -20,10 +27,10 @@ func TestAnAgySubagentShipsAsASidechain(t *testing.T) {
 		}
 		return path
 	}
-	main := write("{\"p\":1}\n", "parent", ".system_generated", "logs", "transcript.jsonl")
-	write("{\"other\":1}\n", "stranger", ".system_generated", "logs", "transcript.jsonl")
+	main := write("{\"p\":1}\n", "parent", ".system_generated", "logs", file)
+	write("{\"other\":1}\n", "stranger", ".system_generated", "logs", file)
 	write(`{"spawnStepIndex":2}`, "parent", ".system_generated", "subagents", "child-1.json")
-	write("{\"c\":1}\n{\"c\":2}\n", "child-1", ".system_generated", "logs", "transcript.jsonl")
+	write("{\"c\":1}\n{\"c\":2}\n", "child-1", ".system_generated", "logs", file)
 
 	const side = "subagents/agent-child-1.jsonl"
 	got := map[string]string{}

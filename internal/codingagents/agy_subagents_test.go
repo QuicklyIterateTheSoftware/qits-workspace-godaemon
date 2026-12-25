@@ -30,7 +30,7 @@ func writeAgyFile(t *testing.T, path string, lines ...string) {
 
 // agyFamily writes the files agy 1.6.4 left for a session whose subagent started one too; the
 // session's second call is the one that spawned.
-func agyFamily(t *testing.T, config string) string {
+func agyFamily(t *testing.T, config, file string) string {
 	t.Helper()
 	brain := filepath.Join(config, "brain")
 	index := func(parent, child, role string, step string) {
@@ -40,26 +40,33 @@ func agyFamily(t *testing.T, config string) string {
 	task := func(parent, text string) string {
 		return `{"step_index":0,"type":"SYSTEM_MESSAGE","created_at":"2026-12-25T15:49:25Z","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-25T15:49:25Z sender=` + parent + ` priority=MESSAGE_PRIORITY_HIGH content=` + text + `\n</SYSTEM_MESSAGE>"}`
 	}
-	writeAgyFile(t, agyBrainTranscript(brain, agyParent),
+	writeAgyFile(t, agyBrainTranscript(brain, agyParent, file),
 		`{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-25T15:49:21Z","content":"<USER_REQUEST>\ngo\n</USER_REQUEST>"}`,
 		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-25T15:49:21Z","tool_calls":[{"name":"run_command","args":{}},{"name":"invoke_subagent","args":{}}]}`,
 		`{"step_index":2,"type":"GENERIC","created_at":"2026-12-25T15:49:25Z","content":"x"}`,
 		`{"step_index":3,"type":"GENERIC","created_at":"2026-12-25T15:49:25Z","content":"Created the following subagent:"}`)
 	index(agyParent, agyChild, "Command Runner", "3")
-	writeAgyFile(t, agyBrainTranscript(brain, agyChild), task(agyParent, "run echo"),
+	writeAgyFile(t, agyBrainTranscript(brain, agyChild, file), task(agyParent, "run echo"),
 		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-25T15:49:25Z","tool_calls":[{"name":"invoke_subagent","args":{}}]}`,
 		`{"step_index":2,"type":"GENERIC","created_at":"2026-12-25T15:49:28Z","content":"ok"}`)
 	index(agyChild, agyGrandchild, "Helper", "2")
-	writeAgyFile(t, agyBrainTranscript(brain, agyGrandchild), task(agyChild, "help"))
+	writeAgyFile(t, agyBrainTranscript(brain, agyGrandchild, file), task(agyChild, "help"))
 	// An index that names a path, and one that loops back, are not followed.
 	writeAgyFile(t, filepath.Join(brain, agyChild, ".system_generated", "subagents", "...json"), `{}`)
 	index(agyGrandchild, agyParent, "loop", "0")
-	return agyBrainTranscript(brain, agyParent)
+	return agyBrainTranscript(brain, agyParent, file)
 }
 
 func TestTheSubagentsOfAnAgySessionAreFoundAtEveryDepth(t *testing.T) {
-	transcript := agyFamily(t, t.TempDir())
-	got := AgySubagentsOf(transcript)
+	for _, file := range agyTranscriptFiles {
+		transcript := agyFamily(t, t.TempDir(), file)
+		for _, child := range AgySubagentsOf(transcript) {
+			if filepath.Base(child.Transcript) != file || !isRegularFile(child.Transcript) {
+				t.Errorf("%s: %+v", file, child)
+			}
+		}
+	}
+	got := AgySubagentsOf(agyFamily(t, t.TempDir(), "transcript_full.jsonl"))
 	if len(got) != 2 || got[0].ID != agyChild || got[0].Parent != agyParent || got[0].Type != "self" ||
 		got[0].Role != "Command Runner" || got[0].SpawnStep != 3 || got[1].ID != agyGrandchild || got[1].Parent != agyChild {
 		t.Fatalf("%+v", got)
@@ -78,7 +85,7 @@ func TestAgySidechainsAreImportedBehindTheirCall(t *testing.T) {
 	sessions := NewAgentSessionStore(10)
 	service := NewAgentTranscriptService(store, logs, sessions, mount, nil)
 	config := service.configDir(apigen.AgentTypeAgy)
-	agyFamily(t, config)
+	agyFamily(t, config, "transcript.jsonl")
 	cmd := commands.NewRunningCommand("cmd-1", apigen.CommandKindChat, "main", "abc", "", "Antigravity", "", false, "AGY", "epic.chat", "", time.Now().UTC())
 	store.Put(cmd.WithSession(commands.AgentSessionRef{SessionID: agyParent, Source: apigen.AgentSessionSourcePinned, RecordedAt: time.Now().UTC()}))
 
