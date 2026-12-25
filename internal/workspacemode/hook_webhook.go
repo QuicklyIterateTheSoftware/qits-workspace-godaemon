@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type HookWebhook struct {
 	seenCommands        map[string]struct{}
 	graceTimers         map[string]*graceEntry
 	backgroundByCommand map[string]struct{}
+	agyCalls            map[agyConversation]map[string]struct{} // running calls that may open a dialog
 	closed              bool
 	seq                 uint64
 
@@ -115,7 +117,7 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage,
 		Notification: rawJSONString(body, "notification_type"),
 		Prompt:       cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
 		At:           h.now(),
-		Subagents:    claude && mayHaveBackgroundAgent(body),
+		Subagents:    claude && mayHaveBackgroundAgent(body) || !claude && agyBackground(body),
 		Unwatched:    claude && unwatchedBackground(body),
 	}
 }
@@ -166,6 +168,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		seenCommands:         make(map[string]struct{}),
 		graceTimers:          make(map[string]*graceEntry),
 		backgroundByCommand:  make(map[string]struct{}),
+		agyCalls:             make(map[agyConversation]map[string]struct{}),
 	}
 }
 
@@ -219,6 +222,9 @@ func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
 
 // Handle maps one hook event payload to an AgentActivity frame and relays it.
 func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) {
+	if !isJavaBlank(commandID) && isAgyPayload(body) && h.observeAgy(hookEvent, body, commandID) {
+		return
+	}
 	h.handle(hookEvent, body, commandID, false)
 }
 
@@ -387,6 +393,7 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	last, hadLast := h.lastByCommand[commandID]
 	delete(h.lastByCommand, commandID)
 	delete(h.seenCommands, commandID)
+	maps.DeleteFunc(h.agyCalls, func(c agyConversation, _ map[string]struct{}) bool { return c.command == commandID })
 	var sessionID, transcriptPath *string
 	if hadLast {
 		sessionID = last.SessionID

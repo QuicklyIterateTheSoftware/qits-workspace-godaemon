@@ -150,13 +150,20 @@ END {
 // heredoc bodies, bash $'...' quoting (its \' confuses the quote tracking), or
 // a program reading its own environment (python -c, awk ENVIRON). Redaction of
 // the stored transcript is the real guard.
-var EnvironmentGuardHookCommand = `c=$(tr '\n' ' ' | sed -n -E 's/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p'` +
-	` | awk '` + environmentGuardCodeOnly + `'); ` +
-	`if printf '%s\n' "$c" | grep -Eq '/proc/[^[:space:]]*environ' || ` +
-	`printf '%s\n' "$c" | tr ';&|()` + "`" + `<>' '\n\n\n\n\n\n\n\n' | grep -Eq ` +
-	`'^[[:space:]]*((sudo|exec|command|builtin|nohup|time)[[:space:]]+)*` +
-	`(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]]*)*|set|export([[:space:]]+-p)?|(declare|typeset)([[:space:]]+-[[:alpha:]]+)*)` +
-	`[[:space:]]*$'; then printf '%s\n' ` + shellQuote(EnvironmentGuardRefusal) + ` >&2; exit 2; fi; exit 0`
+var EnvironmentGuardHookCommand = environmentGuard("command",
+	`printf '%s\n' `+shellQuote(EnvironmentGuardRefusal)+` >&2; exit 2`) + `; exit 0`
+
+// environmentGuard is the shell script that reads the command under the JSON key of a hook's
+// stdin and runs refuse when it lists the environment.
+func environmentGuard(key, refuse string) string {
+	return `c=$(tr '\n' ' ' | sed -n -E 's/.*"` + key + `"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p'` +
+		` | awk '` + environmentGuardCodeOnly + `'); ` +
+		`if printf '%s\n' "$c" | grep -Eq '/proc/[^[:space:]]*environ' || ` +
+		`printf '%s\n' "$c" | tr ';&|()` + "`" + `<>' '\n\n\n\n\n\n\n\n' | grep -Eq ` +
+		`'^[[:space:]]*((sudo|exec|command|builtin|nohup|time)[[:space:]]+)*` +
+		`(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]]*)*|set|export([[:space:]]+-p)?|(declare|typeset)([[:space:]]+-[[:alpha:]]+)*)` +
+		`[[:space:]]*$'; then ` + refuse + `; fi`
+}
 
 // ProcessEnvFunc resolves fallback environment variables when absent/blank in
 // the launch overlay. Defaults to os.Getenv; replaceable in unit tests.
@@ -385,14 +392,7 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 		cmd.WriteString(" --autocompact ")
 		cmd.WriteString(shellQuote(a.autocompact))
 	}
-	appendix := a.systemPromptAppendix
-	if a.agentConfigDir != "" {
-		if strings.TrimSpace(appendix) != "" {
-			appendix += "\n\n"
-		}
-		appendix += SkillsSentence(a.agentConfigDir)
-	}
-	if strings.TrimSpace(appendix) != "" {
+	if appendix := a.systemPromptText(); appendix != "" {
 		cmd.WriteString(" --append-system-prompt ")
 		cmd.WriteString(shellQuote(appendix))
 	}
@@ -499,6 +499,22 @@ func SkillsSentence(agentConfigDir string) string {
 	return "Skills you write for every later agent go in " +
 		filepath.Join(agentConfigDir, "skills") +
 		"/<name>/SKILL.md; they are reviewed before they are shared."
+}
+
+// systemPromptText is the text a harness adds to its system prompt: the surface's steering text and
+// the skills sentence. "" when there is none.
+func (b *baseCodingAgent) systemPromptText() string {
+	text := b.systemPromptAppendix
+	if strings.TrimSpace(text) == "" {
+		text = ""
+	}
+	if b.agentConfigDir != "" {
+		if text != "" {
+			text += "\n\n"
+		}
+		text += SkillsSentence(b.agentConfigDir)
+	}
+	return text
 }
 
 func (a *ClaudeCodeAgent) activityHookSettings() (*orderedObject, error) {

@@ -167,7 +167,11 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   in the person's input, and at its own interrupt. Beside a subagent's dialog the key belongs to that one.
 - A dialog that opens between a text and its Enter gets no Enter. The text left in the input line is erased
   before the next one is typed.
-- Kimi and Antigravity tell of a dialog by its `Notification` only. It ends with the turn there.
+- Kimi tells of a dialog by its `Notification` only. It ends with the turn there.
+- Antigravity has no hook for a dialog, only `PreToolUse` and `PostToolUse` (`agy_dialogs.go`, qits-5303). A
+  call that may open one holds a message until the call has ended: a question, a permission request and an MCP
+  tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
+  dialogs only, never for the turn of the main conversation.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269). The daemon does not read the
   screen: there is no recorded screen of any harness to recognise its prompt by.

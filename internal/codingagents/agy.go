@@ -43,9 +43,7 @@ func (a *AgyCodeAgent) InitialContext(context string) CodingAgent {
 	return a
 }
 func (a *AgyCodeAgent) AppendSystemPrompt(text string) CodingAgent {
-	if strings.TrimSpace(text) != "" {
-		a.note("Antigravity CLI has no --append-system-prompt flag, so this surface's steering text was not rendered.")
-	}
+	a.systemPromptAppendix = text
 	return a
 }
 func (a *AgyCodeAgent) Model(model string) CodingAgent {
@@ -122,37 +120,27 @@ func (a *AgyCodeAgent) validateAgySession() error {
 	return a.validateSessionConfig(isValidUUID)
 }
 
-func (a *AgyCodeAgent) needsPerLaunchHome() bool {
-	return len(a.mcpServers) > 0 || a.sessionReportingURL != ""
-}
-
 // Start renders the interactive Antigravity TTY launch.
 func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 	if err := a.validateAgySession(); err != nil {
 		return LaunchSpec{}, err
 	}
 	var script strings.Builder
-	staged, err := a.appendPerLaunchHome(&script)
-	if err != nil {
+	if err := a.appendPerLaunchHome(&script, true); err != nil {
 		return LaunchSpec{}, err
 	}
 	var cmd strings.Builder
-	if staged {
-		cmd.WriteString("agy --no-server")
-	} else {
-		cmd.WriteString("exec agy")
-	}
+	cmd.WriteString("agy --no-server")
 	if a.remoteControlName != "" {
 		cmd.WriteString(" --remote-control")
 	}
 	a.appendCommonFlags(&cmd)
+	a.appendSettings(&cmd, true)
 	if strings.TrimSpace(a.initialContext) != "" {
 		cmd.WriteString(" -i ")
 		cmd.WriteString(shellQuote(a.initialContext))
 	}
-	if staged {
-		script.WriteByte('\n')
-	}
+	script.WriteByte('\n')
 	script.WriteString(cmd.String())
 	return LaunchSpec{Script: script.String(), Interactive: true, Environment: a.withEgressProxy()}, nil
 }
@@ -163,26 +151,21 @@ func (a *AgyCodeAgent) Run(prompt string) (LaunchSpec, error) {
 		return LaunchSpec{}, err
 	}
 	var script strings.Builder
-	staged, err := a.appendPerLaunchHome(&script)
-	if err != nil {
+	if err := a.appendPerLaunchHome(&script, false); err != nil {
 		return LaunchSpec{}, err
 	}
 	var cmd strings.Builder
-	cmd.WriteString("agy")
-	if staged {
-		cmd.WriteString(" --no-server")
-	}
+	cmd.WriteString("agy --no-server")
 	if a.plainTextOutput {
 		cmd.WriteString(" --output-format text")
 	} else {
 		cmd.WriteString(" --output-format stream-json")
 	}
 	a.appendCommonFlags(&cmd)
+	a.appendSettings(&cmd, false)
 	cmd.WriteString(" -p=")
 	cmd.WriteString(shellQuote(prompt))
-	if staged {
-		script.WriteByte('\n')
-	}
+	script.WriteByte('\n')
 	script.WriteString(cmd.String())
 	return LaunchSpec{Script: script.String(), Interactive: false, Environment: a.withEgressProxy()}, nil
 }
@@ -193,25 +176,19 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 		return LaunchSpec{}, err
 	}
 	var script strings.Builder
-	staged, err := a.appendPerLaunchHome(&script)
-	if err != nil {
+	if err := a.appendPerLaunchHome(&script, false); err != nil {
 		return LaunchSpec{}, err
 	}
 	var cmd strings.Builder
-	if staged {
-		cmd.WriteString("agy --no-server")
-	} else {
-		cmd.WriteString("exec agy")
-	}
+	cmd.WriteString("agy --no-server")
 	if a.remoteControlName != "" {
 		cmd.WriteString(" --remote-control")
 	}
 	cmd.WriteString(" --input-format stream-json --output-format stream-json")
 	a.appendCommonFlags(&cmd)
+	a.appendSettings(&cmd, false)
 	cmd.WriteString(" -p=''")
-	if staged {
-		script.WriteByte('\n')
-	}
+	script.WriteByte('\n')
 	script.WriteString(cmd.String())
 	return LaunchSpec{Script: script.String(), Interactive: false, Environment: a.withEgressProxy()}, nil
 }
@@ -234,15 +211,11 @@ func (a *AgyCodeAgent) appendCommonFlags(cmd *strings.Builder) {
 	}
 }
 
-// appendPerLaunchHome creates a throwaway per-launch $HOME when MCP servers or
-// session-reporting hooks need staging, symlinking $HOME/.gemini/antigravity-cli
+// appendPerLaunchHome creates a throwaway per-launch $HOME for the hooks and MCP
+// servers of this launch, symlinking $HOME/.gemini/antigravity-cli
 // back to the shared credential volume so OAuth tokens, brain transcripts, and
 // conversations remain shared while secrets and hooks stay scoped to this launch.
-func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder) (bool, error) {
-	if !a.needsPerLaunchHome() {
-		a.mcpHeaderEnv = nil
-		return false, nil
-	}
+func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder, interactive bool) error {
 	script.WriteString("QITS_AGY_HOME=\"$HOME\"\n")
 	script.WriteString("export HOME=\"$(mktemp -d /tmp/qits-agy-XXXXXX)\"\n")
 	script.WriteString("trap 'rm -rf \"$HOME\"' EXIT\n")
@@ -258,12 +231,9 @@ func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder) (bool, error
 	script.WriteString("fi")
 
 	if err := a.appendAgyMcpConfig(script); err != nil {
-		return false, err
+		return err
 	}
-	if err := a.appendAgyHooksConfig(script); err != nil {
-		return false, err
-	}
-	return true, nil
+	return a.appendAgyHooksConfig(script, interactive)
 }
 
 func (a *AgyCodeAgent) appendAgyMcpConfig(script *strings.Builder) error {
@@ -335,31 +305,79 @@ func agyMcpObject(config McpConfig, headerEnv map[string]string, order *[]string
 	return obj
 }
 
-func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder) error {
-	if a.sessionReportingURL == "" {
-		return nil
+// AgyEnvironmentGuardHookCommand is EnvironmentGuardHookCommand for Antigravity's PreToolUse
+// (qits-5302): the command is toolCall.args.CommandLine, and only a "deny" on stdout refuses, as a
+// failing hook lets the call through. Any other call gets {}, which leaves the permission checks as
+// they are.
+var AgyEnvironmentGuardHookCommand = environmentGuard("CommandLine",
+	`printf '%s\n' `+shellQuote(newOrderedObject().
+		set("decision", "deny").
+		set("reason", EnvironmentGuardRefusal).encode())+`; exit 0`) + `; printf '{}'`
+
+// agyDialogTools matches the tools that ask the person something also when permissions are skipped: a
+// question, a permission the model asks for, and an MCP server's elicitation.
+const agyDialogTools = "ask_question|ask_permission|.*mcp.*"
+
+// agySessionStart is the staged answer of the SessionStart hook that brings the system prompt text.
+const agySessionStart = `"$HOME/.gemini/config/qits-session-start.json"`
+
+// appendAgyHooksConfig stages hooks.json: the environment guard for every launch, the session
+// reporting when it is on, and the system prompt text. Antigravity has no flag for that text, so its
+// SessionStart hook injects it as a system message (qits-5304). It runs once per conversation and
+// the message stays in it: a resumed conversation has the text it began with.
+func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder, interactive bool) error {
+	config := newOrderedObject().set("qits-environment-guard", newOrderedObject().
+		set("PreToolUse", []*orderedObject{agyToolHook("run_command", agyHook(AgyEnvironmentGuardHookCommand, 5))}))
+	answer := `printf '{}'`
+	if text := a.systemPromptText(); text != "" {
+		answer = "cat " + agySessionStart
+		inject := newOrderedObject().set("injectSteps", []*orderedObject{
+			newOrderedObject().set("systemMessage", newOrderedObject().set("systemMessage", text))})
+		script.WriteString("\n( umask 077; printf '%s\\n' ")
+		script.WriteString(shellQuote(inject.encode()))
+		script.WriteString(" > " + agySessionStart + " )")
 	}
-	if strings.Contains(a.sessionReportingURL, "'") {
-		return fmt.Errorf("session-reporting URL must not contain quotes: %s", a.sessionReportingURL)
+	if a.sessionReportingURL != "" {
+		if strings.Contains(a.sessionReportingURL, "'") {
+			return fmt.Errorf("session-reporting URL must not contain quotes: %s", a.sessionReportingURL)
+		}
+		report := `curl -fsS -m 5 -X POST -H "Content-Type: application/json" --data-binary @- ` +
+			a.sessionReportingURL + ` >/dev/null 2>&1 || true; `
+		post := []*orderedObject{agyHook(report+`printf '{}'`, 10)}
+		entry := newOrderedObject().set("SessionStart", []*orderedObject{agyHook(report+answer, 10)})
+		if a.activityTracking {
+			entry.set("PreInvocation", post)
+			entry.set("Stop", post)
+			if interactive {
+				// Calls that may open a dialog, and their end (workspacemode, observeAgy). No hook
+				// tells of a permission dialog, so without a skip every call may open one.
+				matcher := ".*"
+				if a.skipPermissions {
+					matcher = agyDialogTools
+				}
+				calls := []*orderedObject{agyToolHook(matcher, post...)}
+				entry.set("PreToolUse", calls)
+				entry.set("PostToolUse", calls)
+			}
+		}
+		config.set("qits-session-reporting", entry)
+	} else if a.systemPromptText() != "" {
+		config.set("qits-system-prompt", newOrderedObject().set("SessionStart", []*orderedObject{agyHook(answer, 10)}))
 	}
-	post := `curl -fsS -m 5 -X POST -H "Content-Type: application/json" --data-binary @- ` +
-		a.sessionReportingURL + ` >/dev/null 2>&1 || true; printf '{}'`
-	handler := []*orderedObject{
-		newOrderedObject().
-			set("type", "command").
-			set("command", post).
-			set("timeout", 10),
-	}
-	entry := newOrderedObject().set("SessionStart", handler)
-	if a.activityTracking {
-		entry.set("PreInvocation", handler)
-		entry.set("Stop", handler)
-	}
-	hooksJSON := newOrderedObject().set("qits-session-reporting", entry).encode()
 	script.WriteString("\n( umask 077; printf '%s\\n' ")
-	script.WriteString(shellQuote(hooksJSON))
+	script.WriteString(shellQuote(config.encode()))
 	script.WriteString(" > \"$HOME/.gemini/config/hooks.json\" )")
 	return nil
+}
+
+// agyHook is one handler of hooks.json; timeout is in seconds.
+func agyHook(command string, timeout int) *orderedObject {
+	return newOrderedObject().set("type", "command").set("command", command).set("timeout", timeout)
+}
+
+// agyToolHook groups hooks under the tool names a tool event matches.
+func agyToolHook(matcher string, hooks ...*orderedObject) *orderedObject {
+	return newOrderedObject().set("matcher", matcher).set("hooks", hooks)
 }
 
 func (a *AgyCodeAgent) withEgressProxy() map[string]string {
