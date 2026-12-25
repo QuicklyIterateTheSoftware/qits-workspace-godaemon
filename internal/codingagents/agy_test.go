@@ -885,6 +885,73 @@ func TestAgySessionStartInjectsTheSteeringText(t *testing.T) {
 	}
 }
 
+// agySettings is the --settings object of a rendered agy launch; nil when it has none.
+func agySettings(t *testing.T, spec LaunchSpec) map[string]any {
+	t.Helper()
+	lines := strings.Split(spec.Script, "\n")
+	last := lines[len(lines)-1]
+	if strings.Count(last, " --settings ") > 1 {
+		t.Fatalf("agy takes one --settings: %s", last)
+	}
+	_, rest, found := strings.Cut(last, " --settings '")
+	if !found {
+		return nil
+	}
+	var settings map[string]any
+	if err := json.NewDecoder(strings.NewReader(strings.ReplaceAll(rest, `'\''`, "'"))).Decode(&settings); err != nil {
+		t.Fatalf("%v: %s", err, rest)
+	}
+	return settings
+}
+
+func TestAgyRendersAllowedToolsAsPermissionRules(t *testing.T) {
+	configured := func() CodingAgent {
+		return NewAgyCodeAgent().
+			McpServer("qits", HTTPMcpWithHeaders("https://mcp.example/mcp", nil)).
+			McpServer("a", StdioMcp("a")).McpServer("a__b", StdioMcp("b")).
+			AllowedTools(QitsPreApprovedTools).
+			AllowedTools([]string{"mcp__a__read-it", "mcp__a__b__run", "mcp__a__b", "mcp__qits__*", "mcp__qits__work_*", "mcp__gone__x", "Bash"})
+	}
+	for name, render := range map[string]func(CodingAgent) (LaunchSpec, error){
+		"start": CodingAgent.Start,
+		"chat":  CodingAgent.Chat,
+		"run":   func(a CodingAgent) (LaunchSpec, error) { return a.Run("hi") },
+	} {
+		a := configured()
+		spec, err := render(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(agySettings(t, spec))
+		if string(got) != `{"permissions":{"allow":["mcp(qits/*)","mcp(a/read-it)","mcp(a__b/run)","mcp(a__b/*)"]}}` {
+			t.Errorf("%s: %s", name, got)
+		}
+		if notes := a.RenderNotes(); len(notes) != 1 || !strings.HasSuffix(notes[0], ": mcp__qits__work_*, mcp__gone__x, Bash") {
+			t.Errorf("%s: %q", name, notes)
+		}
+	}
+	if spec, _ := NewAgyCodeAgent().Start(); agySettings(t, spec) != nil {
+		t.Errorf("settings without a key: %s", spec.Script)
+	}
+}
+
+func TestLaunchServicePreApprovesTheQitsAndLocalToolsForAgy(t *testing.T) {
+	mount := t.TempDir()
+	defaults := fakeDefaults{agentType: apigen.AgentTypeAgy, configs: NewAgentSurfaceConfigurations(nil)}
+	mcp := fakeMcpServers{
+		servers: []ScopedMcp{{Key: QitsMCPKey, URL: "https://qits.local/mcp", Headers: map[string]string{"Authorization": "Bearer tok"}}},
+		local:   []LocalMcp{{Key: "browser", Command: "qits-browser-mcp", AllowedTools: []string{"mcp__browser__*"}}},
+	}
+	svc := NewAgentLaunchService(newFakeAgentCommands(), NewAgentAuthStatus(&fakeRunner{}, mount, mount), nil, nil, defaults, mcp, nil, mount, 13337, "")
+	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, apigen.AgentSurfaceWorkspaceChat, PinnedSession{}, apigen.AgentTypeAgy, "", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(agySettings(t, rendered.Spec)); string(got) != `{"permissions":{"allow":["mcp(qits/*)","mcp(browser/*)"]}}` {
+		t.Fatalf("%s", got)
+	}
+}
+
 // Only a session that a person can answer has dialogs. The tools are named as agy 1.6.4 names them.
 func TestAgyReportsTheCallsThatMayOpenADialog(t *testing.T) {
 	const url = "http://127.0.0.1:9/hooks/claude-code?commandId=c"
