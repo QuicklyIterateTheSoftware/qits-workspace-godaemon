@@ -150,13 +150,20 @@ END {
 // heredoc bodies, bash $'...' quoting (its \' confuses the quote tracking), or
 // a program reading its own environment (python -c, awk ENVIRON). Redaction of
 // the stored transcript is the real guard.
-var EnvironmentGuardHookCommand = `c=$(tr '\n' ' ' | sed -n -E 's/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p'` +
-	` | awk '` + environmentGuardCodeOnly + `'); ` +
-	`if printf '%s\n' "$c" | grep -Eq '/proc/[^[:space:]]*environ' || ` +
-	`printf '%s\n' "$c" | tr ';&|()` + "`" + `<>' '\n\n\n\n\n\n\n\n' | grep -Eq ` +
-	`'^[[:space:]]*((sudo|exec|command|builtin|nohup|time)[[:space:]]+)*` +
-	`(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]]*)*|set|export([[:space:]]+-p)?|(declare|typeset)([[:space:]]+-[[:alpha:]]+)*)` +
-	`[[:space:]]*$'; then printf '%s\n' ` + shellQuote(EnvironmentGuardRefusal) + ` >&2; exit 2; fi; exit 0`
+var EnvironmentGuardHookCommand = environmentGuard("command",
+	`printf '%s\n' `+shellQuote(EnvironmentGuardRefusal)+` >&2; exit 2`) + `; exit 0`
+
+// environmentGuard is the shell script that reads the command under the JSON key of a hook's
+// stdin and runs refuse when it lists the environment.
+func environmentGuard(key, refuse string) string {
+	return `c=$(tr '\n' ' ' | sed -n -E 's/.*"` + key + `"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p'` +
+		` | awk '` + environmentGuardCodeOnly + `'); ` +
+		`if printf '%s\n' "$c" | grep -Eq '/proc/[^[:space:]]*environ' || ` +
+		`printf '%s\n' "$c" | tr ';&|()` + "`" + `<>' '\n\n\n\n\n\n\n\n' | grep -Eq ` +
+		`'^[[:space:]]*((sudo|exec|command|builtin|nohup|time)[[:space:]]+)*` +
+		`(([^[:space:]]*/)?(env|printenv)([[:space:]]+-[^[:space:]]*)*|set|export([[:space:]]+-p)?|(declare|typeset)([[:space:]]+-[[:alpha:]]+)*)` +
+		`[[:space:]]*$'; then ` + refuse + `; fi`
+}
 
 // ProcessEnvFunc resolves fallback environment variables when absent/blank in
 // the launch overlay. Defaults to os.Getenv; replaceable in unit tests.
