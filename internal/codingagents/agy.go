@@ -126,7 +126,7 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 		return LaunchSpec{}, err
 	}
 	var script strings.Builder
-	if err := a.appendPerLaunchHome(&script); err != nil {
+	if err := a.appendPerLaunchHome(&script, true); err != nil {
 		return LaunchSpec{}, err
 	}
 	var cmd strings.Builder
@@ -150,7 +150,7 @@ func (a *AgyCodeAgent) Run(prompt string) (LaunchSpec, error) {
 		return LaunchSpec{}, err
 	}
 	var script strings.Builder
-	if err := a.appendPerLaunchHome(&script); err != nil {
+	if err := a.appendPerLaunchHome(&script, false); err != nil {
 		return LaunchSpec{}, err
 	}
 	var cmd strings.Builder
@@ -174,7 +174,7 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 		return LaunchSpec{}, err
 	}
 	var script strings.Builder
-	if err := a.appendPerLaunchHome(&script); err != nil {
+	if err := a.appendPerLaunchHome(&script, false); err != nil {
 		return LaunchSpec{}, err
 	}
 	var cmd strings.Builder
@@ -212,7 +212,7 @@ func (a *AgyCodeAgent) appendCommonFlags(cmd *strings.Builder) {
 // servers of this launch, symlinking $HOME/.gemini/antigravity-cli
 // back to the shared credential volume so OAuth tokens, brain transcripts, and
 // conversations remain shared while secrets and hooks stay scoped to this launch.
-func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder) error {
+func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder, interactive bool) error {
 	script.WriteString("QITS_AGY_HOME=\"$HOME\"\n")
 	script.WriteString("export HOME=\"$(mktemp -d /tmp/qits-agy-XXXXXX)\"\n")
 	script.WriteString("trap 'rm -rf \"$HOME\"' EXIT\n")
@@ -230,7 +230,7 @@ func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder) error {
 	if err := a.appendAgyMcpConfig(script); err != nil {
 		return err
 	}
-	return a.appendAgyHooksConfig(script)
+	return a.appendAgyHooksConfig(script, interactive)
 }
 
 func (a *AgyCodeAgent) appendAgyMcpConfig(script *strings.Builder) error {
@@ -311,6 +311,10 @@ var AgyEnvironmentGuardHookCommand = environmentGuard("CommandLine",
 		set("decision", "deny").
 		set("reason", EnvironmentGuardRefusal).encode())+`; exit 0`) + `; printf '{}'`
 
+// agyDialogTools matches the tools that ask the person something also when permissions are skipped: a
+// question, a permission the model asks for, and an MCP server's elicitation.
+const agyDialogTools = "ask_question|ask_permission|.*mcp.*"
+
 // agySessionStart is the staged answer of the SessionStart hook that brings the system prompt text.
 const agySessionStart = `"$HOME/.gemini/config/qits-session-start.json"`
 
@@ -318,7 +322,7 @@ const agySessionStart = `"$HOME/.gemini/config/qits-session-start.json"`
 // reporting when it is on, and the system prompt text. Antigravity has no flag for that text, so its
 // SessionStart hook injects it as a system message (qits-5304). It runs once per conversation and
 // the message stays in it: a resumed conversation has the text it began with.
-func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder) error {
+func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder, interactive bool) error {
 	config := newOrderedObject().set("qits-environment-guard", newOrderedObject().
 		set("PreToolUse", []*orderedObject{agyToolHook("run_command", agyHook(AgyEnvironmentGuardHookCommand, 5))}))
 	answer := `printf '{}'`
@@ -341,6 +345,17 @@ func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder) error {
 		if a.activityTracking {
 			entry.set("PreInvocation", post)
 			entry.set("Stop", post)
+			if interactive {
+				// Calls that may open a dialog, and their end (workspacemode, observeAgy). No hook
+				// tells of a permission dialog, so without a skip every call may open one.
+				matcher := ".*"
+				if a.skipPermissions {
+					matcher = agyDialogTools
+				}
+				calls := []*orderedObject{agyToolHook(matcher, post...)}
+				entry.set("PreToolUse", calls)
+				entry.set("PostToolUse", calls)
+			}
 		}
 		config.set("qits-session-reporting", entry)
 	} else if a.systemPromptText() != "" {
