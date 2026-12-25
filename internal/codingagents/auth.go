@@ -100,7 +100,7 @@ func (s *AgentAuthStatus) probeAgy() bool {
 		[]string{
 			"bash",
 			"-c",
-			`test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" || test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
+			`test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
 		},
 		s.workspaceRoot,
 		map[string]string{"HOME": s.claudeMount},

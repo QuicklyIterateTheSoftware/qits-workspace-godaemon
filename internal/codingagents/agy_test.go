@@ -301,7 +301,7 @@ func TestAgyAuthStatusAndCapabilities(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("expected logged in, got ok=%v err=%v", ok, err)
 	}
-	if seenHome != mount || !strings.Contains(seenArg, "antigravity-oauth-token-unified") || !strings.Contains(seenArg, "antigravity-oauth-token") {
+	if seenHome != mount || !strings.Contains(seenArg, "antigravity-oauth-token") || strings.Contains(seenArg, "antigravity-oauth-token-unified") {
 		t.Fatalf("unexpected auth probe: home=%q cmd=%q", seenHome, seenArg)
 	}
 
@@ -796,7 +796,7 @@ func TestAgyLoginHeldByEgressBlocksLaunchLogin(t *testing.T) {
 	if err := os.MkdirAll(agyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agyDir, "antigravity-oauth-token-unified"),
+	if err := os.WriteFile(filepath.Join(agyDir, "antigravity-oauth-token"),
 		[]byte(`{"auth_method":"consumer","token":{"access_token":"qits-egress-placeholder","refresh_token":"qits-egress-placeholder"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
