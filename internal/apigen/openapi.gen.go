@@ -1130,7 +1130,7 @@ type PluginList struct {
 
 // InstalledPlugin is the document's schema.
 type InstalledPlugin struct {
-	// The marketplace-qualified id, as the volume records it.
+	// The marketplace-qualified id, as the volume records it. Antigravity records the bare id.
 	PluginID string `json:"pluginId"`
 	// False means installed but switched off, which is distinct from absent.
 	Enabled bool `json:"enabled"`
@@ -1633,8 +1633,8 @@ func ListPlugins200(body PluginList) ListPluginsAnswer {
 	return ListPluginsAnswer{apicall.JSON(200, body)}
 }
 
-// ListPlugins400 answers 400. Only Claude has plugins, and the workspace's harness is
-// another.
+// ListPlugins400 answers 400. Only Claude Code and Antigravity have plugins, and the
+// workspace's harness is another.
 func ListPlugins400(body Error) ListPluginsAnswer { return ListPluginsAnswer{apicall.JSON(400, body)} }
 
 // ListPlugins401 answers 401.
@@ -1685,7 +1685,7 @@ func InstallPlugin200(body PluginList) InstallPluginAnswer {
 	return InstallPluginAnswer{apicall.JSON(200, body)}
 }
 
-// InstallPlugin400 answers 400. An id that fails the pattern, a non-Claude harness, or a
+// InstallPlugin400 answers 400. An id that fails the pattern, a harness without plugins, or a
 // failed install.
 func InstallPlugin400(body Error) InstallPluginAnswer {
 	return InstallPluginAnswer{apicall.JSON(400, body)}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
@@ -109,7 +111,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := &AgentRuntime{logger: logger, plugins: failingPlugins{errors.New("cloning " + badURL + strings.Repeat(" noise", 1<<12))}}
-			r.installEnabledPlugins("agent-1", tree)
+			r.installEnabledPlugins("agent-1", apigen.AgentTypeClaude, tree)
 		}, []string{"could not install plugin", "127.0.0.1", "[...]"}},
 		"panic, activity listener": {func(t *testing.T, logger *slog.Logger) {
 			(&HookWebhook{logger: logger, onActivity: func(string, string) { panic(plantedSecret) }}).forward("cmd-1", "IDLE")
@@ -156,5 +158,8 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 
 type failingPlugins struct{ err error }
 
-func (p failingPlugins) InstalledIDs() (map[string]struct{}, error) { return nil, nil }
-func (p failingPlugins) Install(string) error                       { return p.err }
+func (p failingPlugins) Marketplace(apigen.AgentType) string { return codingagents.PluginMarketplace }
+func (p failingPlugins) InstalledIDs(apigen.AgentType) (map[string]struct{}, error) {
+	return nil, nil
+}
+func (p failingPlugins) Install(apigen.AgentType, string) error { return p.err }

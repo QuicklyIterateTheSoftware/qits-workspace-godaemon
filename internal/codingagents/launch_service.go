@@ -823,10 +823,10 @@ func (s *AgentLaunchService) configureAgent(
 	if UsesHomeMount(agentType) && strings.TrimSpace(s.claudeMount) != "" {
 		agent.Environment("HOME", s.claudeMount)
 	}
-	if agentType == apigen.AgentTypeClaude && agentConfigDir != "" {
-		agent.AgentConfig(agentConfigDir, LaunchEnabledPlugins(s.claudeMount, agentConfigDir))
+	if SupportsAgentConfig(agentType) && agentConfigDir != "" {
+		agent.AgentConfig(agentConfigDir, LaunchEnabledPlugins(agentType, s.claudeMount, agentConfigDir))
 	}
-	if agentType == apigen.AgentTypeClaude && len(cfg.DisabledPlugins) > 0 {
+	if SupportsAgentConfig(agentType) && len(cfg.DisabledPlugins) > 0 {
 		agent.DisabledPlugins(cfg.DisabledPlugins)
 	}
 	if pinned.Ref != nil {

@@ -1,6 +1,8 @@
 package codingagents
 
 import (
+	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -69,3 +71,41 @@ func (a *AgyCodeAgent) permissionRule(tool string) (string, bool) {
 }
 
 var agyToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// appendAgentConfig puts the agent's own skills and the plugins of this launch into the per-launch
+// home. agy has no flag and no settings key for either: it reads skills.json and config.json there.
+func (a *AgyCodeAgent) appendAgentConfig(script *strings.Builder) {
+	if a.agentConfigDir != "" {
+		// The volume's own list, linked by appendPerLaunchHome, is inherited under another name.
+		skills := newOrderedObject().
+			set("inherits", []*orderedObject{newOrderedObject().set("path", "~/.gemini/config/shared-skills.json")}).
+			set("entries", []*orderedObject{newOrderedObject().set("path", filepath.Join(a.agentConfigDir, "skills"))})
+		script.WriteString("\n[ -e \"$HOME/.gemini/config/skills.json\" ] && mv \"$HOME/.gemini/config/skills.json\" \"$HOME/.gemini/config/shared-skills.json\" || printf '{}\\n' > \"$HOME/.gemini/config/shared-skills.json\"")
+		script.WriteString("\nprintf '%s\\n' " + shellQuote(skills.encode()) + " > \"$HOME/.gemini/config/skills.json\"")
+		a.note("Antigravity CLI has no setting for a memory folder, so the agent's shared memory was not loaded.")
+	}
+	plugins := newOrderedObject()
+	enabled := maps.Clone(a.agentEnabledPlugins)
+	for _, id := range a.disabledPlugins {
+		enabled[agyPluginName(id)] = false
+	}
+	for _, name := range slices.Sorted(maps.Keys(enabled)) {
+		plugins.set(name, newOrderedObject().set("enabled", enabled[name]))
+	}
+	if plugins.len() == 0 {
+		return
+	}
+	// A copy of the volume's config.json with these states, in place of the link: they are this
+	// launch's. A file that cannot be read counts as empty, as it does for agy.
+	states := shellQuote(plugins.encode())
+	script.WriteString("\nrm -f \"$HOME/.gemini/config/config.json\"\n")
+	script.WriteString("( umask 077; jq -n --argjson qits " + states + " '(first(inputs) // {}) | .plugins = ((.plugins // {}) + $qits)' " +
+		"\"$QITS_AGY_HOME/.gemini/config/config.json\" 2>/dev/null > \"$HOME/.gemini/config/config.json\" ||\n")
+	script.WriteString("  printf '{\"plugins\":%s}\\n' " + states + " > \"$HOME/.gemini/config/config.json\" )")
+}
+
+// agyPluginName is what agy keys a plugin by: its folder, without the marketplace.
+func agyPluginName(id string) string {
+	name, _, _ := strings.Cut(id, "@")
+	return name
+}

@@ -64,6 +64,12 @@ func PinsSessionID(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude
 }
 
+// SupportsAgentConfig reports whether the harness takes an agent's own configuration (its skills
+// and plugins) and plugins at all.
+func SupportsAgentConfig(t apigen.AgentType) bool {
+	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
+}
+
 // SupportsLocalMcp reports whether the harness can attach in-container stdio MCP servers.
 func SupportsLocalMcp(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy

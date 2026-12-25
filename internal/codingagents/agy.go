@@ -235,6 +235,7 @@ func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder) error {
 	if err := a.appendAgyMcpConfig(script); err != nil {
 		return err
 	}
+	a.appendAgentConfig(script)
 	return a.appendAgyHooksConfig(script)
 }
 

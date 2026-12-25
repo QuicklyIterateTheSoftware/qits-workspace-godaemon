@@ -135,8 +135,12 @@ const (
 
 // PluginCache is the narrow interface AgentRuntime uses from AgentPluginService.
 type PluginCache interface {
-	InstalledIDs() (map[string]struct{}, error)
-	Install(pluginID string) error
+	// Marketplace is where harness installs from, "" when it has no plugins. The zero harness is
+	// the workspace's default.
+	Marketplace(harness apigen.AgentType) string
+	// InstalledIDs are harness's installed plugins, as <id>@<marketplace>.
+	InstalledIDs(harness apigen.AgentType) (map[string]struct{}, error)
+	Install(harness apigen.AgentType, pluginID string) error
 }
 
 // LaunchServiceFactory builds a per-agent AgentLaunchService.
@@ -495,7 +499,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		go agent.launch.StoreEntity("", req.EntityID, agent.launch.Entity())()
 	}
 	if !req.Standing && req.AgentConfig != nil && r.configs != nil &&
-		(agent.harness.IsZero() || agent.harness == apigen.AgentTypeClaude) {
+		(agent.harness.IsZero() || codingagents.SupportsAgentConfig(agent.harness)) {
 		agent.configDir = r.ensureConfigDir(agent, req)
 	}
 	r.writeMetadata(agent)
@@ -1337,17 +1341,21 @@ func (r *AgentRuntime) ensureConfigDir(agent *runtimeAgent, req AgentStartReques
 		return ""
 	}
 	if r.plugins != nil {
-		r.installEnabledPlugins(agent.agentID, tree)
+		r.installEnabledPlugins(agent.agentID, agent.harness, tree)
 	}
 	return tree
 }
 
-func (r *AgentRuntime) installEnabledPlugins(agentID, tree string) {
-	wanted := enabledPluginsInTree(tree)
+func (r *AgentRuntime) installEnabledPlugins(agentID string, harness apigen.AgentType, tree string) {
+	marketplace := r.plugins.Marketplace(harness)
+	if marketplace == "" {
+		return
+	}
+	wanted := enabledPluginsInTree(tree, "@"+marketplace)
 	if len(wanted) == 0 {
 		return
 	}
-	installed, err := r.plugins.InstalledIDs()
+	installed, err := r.plugins.InstalledIDs(harness)
 	if err != nil {
 		r.logger.Warn("could not read installed plugins", "reason", daemonlog.PluginFailed, "agentId", agentID, "err", err)
 		return
@@ -1356,14 +1364,13 @@ func (r *AgentRuntime) installEnabledPlugins(agentID, tree string) {
 		if _, has := installed[key]; has {
 			continue
 		}
-		bare := strings.TrimSuffix(key, AgentMarketplaceSuffix)
-		if err := r.plugins.Install(bare); err != nil {
+		if err := r.plugins.Install(harness, strings.TrimSuffix(key, "@"+marketplace)); err != nil {
 			r.logger.Warn("could not install plugin", "reason", daemonlog.PluginFailed, "agentId", agentID, "plugin", key, "err", err)
 		}
 	}
 }
 
-func enabledPluginsInTree(tree string) []string {
+func enabledPluginsInTree(tree, suffix string) []string {
 	settingsPath := filepath.Join(tree, "settings.json")
 	info, err := os.Lstat(settingsPath)
 	if err != nil || !info.Mode().IsRegular() {
@@ -1381,7 +1388,7 @@ func enabledPluginsInTree(tree string) []string {
 	}
 	var out []string
 	for k, v := range parsed.EnabledPlugins {
-		if v && strings.HasSuffix(k, AgentMarketplaceSuffix) && len(k) > len(AgentMarketplaceSuffix) {
+		if v && strings.HasSuffix(k, suffix) && len(k) > len(suffix) {
 			out = append(out, k)
 		}
 	}
@@ -2063,20 +2070,28 @@ type pluginServiceCache struct {
 	svc *codingagents.AgentPluginService
 }
 
-func (c pluginServiceCache) InstalledIDs() (map[string]struct{}, error) {
-	list, err := c.svc.ListInstalled()
+func (c pluginServiceCache) Marketplace(harness apigen.AgentType) string {
+	return c.svc.Marketplace(harness)
+}
+
+func (c pluginServiceCache) InstalledIDs(harness apigen.AgentType) (map[string]struct{}, error) {
+	list, err := c.svc.ListInstalledOf(harness)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]struct{}, len(list))
 	for _, p := range list {
-		out[p.PluginID] = struct{}{}
+		id := p.PluginID
+		if !strings.Contains(id, "@") {
+			id += "@" + c.svc.Marketplace(harness)
+		}
+		out[id] = struct{}{}
 	}
 	return out, nil
 }
 
-func (c pluginServiceCache) Install(pluginID string) error {
-	_, err := c.svc.Install(pluginID)
+func (c pluginServiceCache) Install(harness apigen.AgentType, pluginID string) error {
+	_, err := c.svc.InstallOf(harness, pluginID)
 	return err
 }
 
