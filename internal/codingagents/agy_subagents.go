@@ -124,6 +124,11 @@ func agyCallsByStep(transcript string, normalizer *AgyTranscriptNormalizer) map[
 func (s *AgentTranscriptService) importAgySidechains(buf *importBuffer, transcript, commandID, sessionID string) []SessionStat {
 	children := AgySubagentsOf(transcript)
 	calls := map[string]map[int]string{}
+	paths := make([]string, len(children))
+	for i, child := range children {
+		paths[i] = child.Transcript
+	}
+	fits := buf.newestThatFit(paths)
 	var stats []SessionStat
 	for _, child := range children {
 		if !isRegularFile(child.Transcript) {
@@ -141,6 +146,7 @@ func (s *AgentTranscriptService) importAgySidechains(buf *importBuffer, transcri
 		}
 		meta := sidechainMeta{agentType: truncateStr(child.Type, 255), description: truncateStr(child.Role, 1024),
 			toolUseID: spawned[child.SpawnStep]}
+		buf.skipping = !fits[child.Transcript]
 		buf.add(agentMetaLine(child.ID, meta), time.Now().UTC())
 		col := &statCollector{agentType: apigen.AgentTypeAgy}
 		s.importJSONL(buf, child.Transcript, col, newTranscriptNormalizer(apigen.AgentTypeAgy, sessionID, child.ID))

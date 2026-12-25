@@ -152,3 +152,76 @@ func TestCommandLogBufferAndService(t *testing.T) {
 		t.Fatalf("DeleteChannel removed %d, want 2", removed)
 	}
 }
+
+// A log is bounded by its text too, each channel by itself (qits-5356).
+func TestCommandLogBufferHoldsEachChannelToItsBytes(t *testing.T) {
+	buf := NewCommandLogBuffer(100)
+	buf.Append(CommandLogLine{Sequence: 1, Channel: apigen.LogChannelOutput, Content: "first"})
+	text := strings.Repeat("x", MaxLogChannelBytes/20)
+	for i := range int64(50) {
+		buf.Append(CommandLogLine{Sequence: 100 + i, Channel: apigen.LogChannelTranscript, Content: text})
+	}
+	kept := buf.Channel(apigen.LogChannelTranscript)
+	held := len(buf.Channel(apigen.LogChannelOutput)[0].Content)
+	for i, line := range kept {
+		held += len(line.Content)
+		if want := 150 - int64(len(kept)) + int64(i); line.Sequence != want {
+			t.Fatalf("kept line %d has sequence %d, want %d", i, line.Sequence, want)
+		}
+	}
+	if len(kept) < 17 || held > MaxLogChannelBytes+len("first") || held != buf.Bytes() {
+		t.Fatalf("kept %d lines of %d bytes, counted %d", len(kept), held, buf.Bytes())
+	}
+	if buf.Dropped() != 50-int64(len(kept)) || buf.Size() != len(kept)+1 {
+		t.Fatalf("dropped %d of 50, kept %d", buf.Dropped(), len(kept))
+	}
+
+	// A line larger than the bound is kept alone, and an evicted one is not held by the slice's array.
+	buf.Append(CommandLogLine{Sequence: 200, Channel: apigen.LogChannelTranscript, Content: strings.Repeat("y", MaxLogChannelBytes+1)})
+	if kept := buf.Channel(apigen.LogChannelTranscript); len(kept) != 1 || kept[0].Sequence != 200 {
+		t.Fatalf("kept %d lines beside the large one", len(kept)-1)
+	}
+	small := NewCommandLogBuffer(1)
+	small.Append(CommandLogLine{Channel: apigen.LogChannelOutput, Content: "gone"})
+	array := small.lines
+	small.Append(CommandLogLine{Channel: apigen.LogChannelOutput, Content: "kept"})
+	if array[0].Content != "" || small.Bytes() != len("kept") {
+		t.Fatalf("the array still holds %q, %d bytes counted", array[0].Content, small.Bytes())
+	}
+}
+
+func TestCommandStoreHoldsFinishedLogsTogether(t *testing.T) {
+	store := NewCommandStore()
+	launched := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	text := strings.Repeat("x", DefaultRingCapacityBytes)
+	run := func(id, session string, channel apigen.LogChannel, lines int) {
+		launched = launched.Add(time.Minute)
+		cmd := NewRunningCommand(id, apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", launched)
+		if session != "" {
+			cmd = cmd.WithSession(AgentSessionRef{SessionID: session, RecordedAt: launched})
+		}
+		store.Put(cmd)
+		for i := range lines {
+			store.Log(id).Append(CommandLogLine{Sequence: int64(i), Channel: channel, Content: text})
+		}
+		finished := launched
+		store.Update(id, func(c Command) Command {
+			c.Status, c.FinishedAt = apigen.CommandStatusExited, &finished
+			return c
+		})
+	}
+	size := func(id string) int { return store.Log(id).Size() }
+
+	run("short", "", apigen.LogChannelOutput, 1)
+	run("agent-1", "s", apigen.LogChannelTranscript, 50)
+	run("agent-2", "s", apigen.LogChannelTranscript, 50)
+	if size("agent-1") != 1 || store.Log("agent-1").Dropped() != 49 || size("agent-2") != 50 {
+		t.Fatalf("agent-1 keeps %d lines, agent-2 %d", size("agent-1"), size("agent-2"))
+	}
+	run("build-1", "", apigen.LogChannelOutput, 50)
+	run("build-2", "", apigen.LogChannelOutput, 50)
+	run("last", "", apigen.LogChannelOutput, 1)
+	if size("short") != 1 || size("agent-2") != 1 || size("build-1") != 50 || size("build-2") != 50 {
+		t.Fatalf("short %d, agent-2 %d, build-1 %d, build-2 %d", size("short"), size("agent-2"), size("build-1"), size("build-2"))
+	}
+}

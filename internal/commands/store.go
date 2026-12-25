@@ -2,6 +2,7 @@ package commands
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -57,6 +58,7 @@ func (s *CommandStore) Put(command Command) {
 		s.logs[command.ID] = NewCommandLogBuffer(s.logCapacity)
 	}
 	s.evictIfNeededLocked()
+	s.trimFinishedLogsLocked()
 }
 
 // Find returns the command with commandID if present.
@@ -167,6 +169,18 @@ func (s *CommandStore) evictIfNeededLocked() {
 	if len(s.commands) <= s.maxCommands {
 		return
 	}
+	finished := s.finishedLocked()
+	excess := len(s.commands) - s.maxCommands
+	for i := 0; i < excess && i < len(finished); i++ {
+		id := finished[i].ID
+		delete(s.commands, id)
+		delete(s.logs, id)
+		s.evicted.Add(1)
+	}
+}
+
+// finishedLocked returns the finished commands, the oldest first.
+func (s *CommandStore) finishedLocked() []Command {
 	var finished []Command
 	for _, cmd := range s.commands {
 		if !cmd.IsRunning() {
@@ -176,13 +190,46 @@ func (s *CommandStore) evictIfNeededLocked() {
 	sort.Slice(finished, func(i, j int) bool {
 		return endedAt(finished[i]).Before(endedAt(finished[j]))
 	})
-	excess := len(s.commands) - s.maxCommands
-	for i := 0; i < excess && i < len(finished); i++ {
-		id := finished[i].ID
-		delete(s.commands, id)
-		delete(s.logs, id)
-		s.evicted.Add(1)
+	return finished
+}
+
+// trimFinishedLogsLocked keeps of a finished command's transcript only its end once a later command
+// went on with its sessions, as that one has it whole, and holds all finished logs to
+// MaxFinishedLogBytes, the oldest first.
+func (s *CommandStore) trimFinishedLogsLocked() {
+	finished := s.finishedLocked()
+	total := 0
+	for _, cmd := range finished {
+		if s.continuedLocked(cmd) {
+			s.logs[cmd.ID].Trim(DefaultRingCapacityBytes, apigen.LogChannelTranscript)
+		}
+		total += s.logs[cmd.ID].Bytes()
 	}
+	for _, cmd := range finished {
+		if total <= MaxFinishedLogBytes {
+			return
+		}
+		total -= s.logs[cmd.ID].Trim(DefaultRingCapacityBytes)
+	}
+}
+
+// continuedLocked reports whether a later command has all of cmd's sessions.
+func (s *CommandStore) continuedLocked(cmd Command) bool {
+	if len(cmd.AgentSessions) == 0 {
+		return false
+	}
+	for _, other := range s.commands {
+		if !other.LaunchedAt.After(cmd.LaunchedAt) {
+			continue
+		}
+		missing := slices.ContainsFunc(cmd.AgentSessions, func(ref AgentSessionRef) bool {
+			return !slices.ContainsFunc(other.AgentSessions, func(o AgentSessionRef) bool { return o.SessionID == ref.SessionID })
+		})
+		if !missing {
+			return true
+		}
+	}
+	return false
 }
 
 func endedAt(cmd Command) time.Time {

@@ -33,6 +33,8 @@ const (
 	settleAttempts  = 4
 	settleDelay     = 250 * time.Millisecond
 	importFlushSize = 256
+
+	sidechainMetaRoom = 2048 // the line before a sidechain's own
 )
 
 var claudeSidechainFileRegex = regexp.MustCompile(`^agent-.*\.jsonl$`)
@@ -176,6 +178,15 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 		commandID:  commandID,
 		logService: s.commandLogService,
 		seq:        TranscriptSeqBase,
+		room:       commands.MaxLogChannelBytes,
+	}
+	// The sidechains come after the conversation and would push it out: they get what it leaves.
+	for _, ref := range cmd.AgentSessions {
+		if info, err := os.Stat(s.ResolveTranscript(configDir, agent, TranscriptSessionInfo{
+			SessionID: ref.SessionID, ReportedTranscriptPath: ref.TranscriptPath, AgentType: harness,
+		})); err == nil {
+			buf.room -= info.Size()
+		}
 	}
 	visited := make(map[string]struct{})
 	var stats []SessionStat
@@ -210,11 +221,13 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 			subDir := filepath.Join(configDir, agent.SubagentsDir(ContainerCwd, session.SessionID))
 			subStats = s.importSidechains(buf, subDir, commandID, session.SessionID, harness)
 		}
+		buf.skipping = false
 		if firstVisit {
 			stats = append(stats, subStats...)
 		}
 	}
 	buf.flush()
+	s.store.Log(commandID).Skip(buf.skipped)
 	if len(stats) > 0 && s.sessionStore != nil {
 		s.sessionStore.Replace(sessionIDs, stats)
 	}
@@ -426,10 +439,16 @@ func (s *AgentTranscriptService) importClaudeSidechains(
 		}
 	}
 	sort.Strings(names)
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join(subagentsDir, name)
+	}
+	fits := buf.newestThatFit(paths)
 	var stats []SessionStat
-	for _, filename := range names {
+	for i, filename := range names {
 		agentID := strings.TrimSuffix(strings.TrimPrefix(filename, "agent-"), ".jsonl")
-		sidechain := filepath.Join(subagentsDir, filename)
+		sidechain := paths[i]
+		buf.skipping = !fits[sidechain]
 		meta := readSidechainMeta(subagentsDir, agentID)
 		buf.add(agentMetaLine(agentID, meta), time.Now().UTC())
 		col := &statCollector{agentType: agentType}
@@ -457,9 +476,15 @@ func (s *AgentTranscriptService) importKimiSidechains(
 		}
 	}
 	sort.Strings(dirs)
+	paths := make([]string, len(dirs))
+	for i, dir := range dirs {
+		paths[i] = filepath.Join(subagentsDir, dir, "wire.jsonl")
+	}
+	fits := buf.newestThatFit(paths)
 	var stats []SessionStat
-	for _, agentID := range dirs {
-		wire := filepath.Join(subagentsDir, agentID, "wire.jsonl")
+	for i, agentID := range dirs {
+		wire := paths[i]
+		buf.skipping = !fits[wire]
 		meta := sidechainMeta{}
 		buf.add(agentMetaLine(agentID, meta), time.Now().UTC())
 		col := &statCollector{agentType: agentType}
@@ -658,9 +683,41 @@ type importBuffer struct {
 	logService *commands.CommandLogService
 	seq        int64
 	pending    []commands.PendingLogLine
+	room       int64 // bytes left for sidechains
+	skipping   bool  // the lines added only take their sequence numbers
+	skipped    int64
+}
+
+// newestThatFit takes the room of the most recently written of files, each whole or not at all.
+func (b *importBuffer) newestThatFit(files []string) map[string]bool {
+	type file struct {
+		path    string
+		size    int64
+		written time.Time
+	}
+	var found []file
+	for _, path := range files {
+		if info, err := os.Stat(path); err == nil {
+			found = append(found, file{path, info.Size() + sidechainMetaRoom, info.ModTime()})
+		}
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].written.After(found[j].written) })
+	fits := make(map[string]bool)
+	for _, f := range found {
+		if f.size <= b.room {
+			b.room -= f.size
+			fits[f.path] = true
+		}
+	}
+	return fits
 }
 
 func (b *importBuffer) add(content string, ts time.Time) {
+	if b.skipping {
+		b.seq++
+		b.skipped++
+		return
+	}
 	b.pending = append(b.pending, commands.PendingLogLine{
 		CommandID: b.commandID,
 		Sequence:  b.seq,
@@ -959,13 +1016,13 @@ func (t *transcriptTail) readNewBytesLocked() {
 					t.partialLine.WriteByte(b)
 				}
 			}
+			// At once: a file read from its start can be far larger than what the log keeps.
+			t.svc.commandLogService.ImportLines(batch)
+			batch = batch[:0]
 		}
 		if err != nil {
 			break
 		}
-	}
-	if len(batch) > 0 {
-		t.svc.commandLogService.ImportLines(batch)
 	}
 }
 

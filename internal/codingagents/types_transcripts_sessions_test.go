@@ -466,3 +466,71 @@ func TestSessionNameIsOneSafeLine(t *testing.T) {
 		}
 	}
 }
+
+// A session larger than the log keeps the end of the conversation and the newest sidechains, each
+// whole, with the sequence numbers they have in the full import (qits-5356).
+func TestSweepOfALargeSessionKeepsTheConversation(t *testing.T) {
+	mount, session := t.TempDir(), "33333333-3333-4333-8333-333333333333"
+	project := filepath.Join(mount, ".claude", "projects", "-workspace")
+	sidechains := filepath.Join(project, session, "subagents")
+	if err := os.MkdirAll(sidechains, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	write := func(path string, lines int, written time.Time) {
+		line := `{"type":"assistant","message":{"content":"` + strings.Repeat("x", 64<<10) + `"}}` + "\n"
+		if err := os.WriteFile(path, []byte(strings.Repeat(line, lines)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, written, written); err != nil {
+			t.Fatal(err)
+		}
+	}
+	main := filepath.Join(project, session+".jsonl")
+	write(main, 64, day) // 4 MiB
+	for i := range 5 {   // 5 MiB each, the first is the newest
+		write(filepath.Join(sidechains, "agent-"+string(rune('a'+i))+".jsonl"), 80, day.Add(-time.Duration(i)*time.Hour))
+	}
+
+	store := commands.NewCommandStore()
+	logs := commands.NewCommandLogService(store, nil)
+	svc := NewAgentTranscriptService(store, logs, NewAgentSessionStore(0), mount, nil)
+	store.Put(commands.NewRunningCommand("c", apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", day).
+		WithSession(commands.AgentSessionRef{SessionID: session, RecordedAt: day}))
+	sequences := func() (seqs []int64) {
+		for _, line := range logs.TranscriptLines("c") {
+			seqs = append(seqs, line.Seq-TranscriptSeqBase)
+		}
+		return seqs
+	}
+	upTo := func(from, to int64) (seqs []int64) {
+		for ; from < to; from++ {
+			seqs = append(seqs, from)
+		}
+		return seqs
+	}
+
+	svc.OnCommandExit("c")
+	// The conversation, then a and b, each with the line that announces it.
+	if got := sequences(); !slices.Equal(got, upTo(0, 64+2*81)) {
+		t.Fatalf("kept %d lines: %v", len(got), got)
+	}
+	if log := store.Log("c"); log.Dropped() != 3*81 || log.Bytes() > commands.MaxLogChannelBytes {
+		t.Fatalf("dropped %d, holds %d bytes", log.Dropped(), log.Bytes())
+	}
+
+	// A conversation that fills the log alone keeps its end, and no sidechain.
+	write(main, 640, day)
+	tail := NewAgentTranscriptTailService(svc, logs, 0)
+	logs.DeleteChannel("c", apigen.LogChannelTranscript)
+	tail.StartTail("c", apigen.AgentTypeClaude)
+	tail.PollNow("c")
+	live := sequences()
+	if !slices.Equal(live, upTo(640-int64(len(live)), 640)) || len(live) < 200 || len(live) == 640 {
+		t.Fatalf("the tail kept %d lines: %v", len(live), live)
+	}
+	svc.OnCommandExit("c")
+	if got := sequences(); !slices.Equal(got, live) {
+		t.Fatalf("kept %d lines: %v", len(got), got)
+	}
+}

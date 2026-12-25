@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +19,14 @@ const (
 	// DefaultLogCapacity is the per-command line buffer limit, matching Java's
 	// CommandLogBuffer.DEFAULT_CAPACITY.
 	DefaultLogCapacity = 50_000
+
+	// MaxLogChannelBytes bounds the text a command's log keeps of one channel. The channels are
+	// bounded apart, so a long transcript does not push out the command's output, nor the other way.
+	MaxLogChannelBytes = 16 << 20
+
+	// MaxFinishedLogBytes is what the logs of all finished commands keep together. Above it, a log
+	// loses all but the last DefaultRingCapacityBytes of each channel.
+	MaxFinishedLogBytes = 2 * MaxLogChannelBytes
 )
 
 // RingChunk is a single chunk stored in a LogBuffer with its monotonic offset/sequence.
@@ -244,12 +254,13 @@ func (b *LogBuffer) Clear() {
 
 // --- Per-command line log buffer (1:1 port of Java's CommandLogBuffer) --------
 
-// CommandLogBuffer retains the most recent capacity lines for one command.
-// Older lines are evicted FIFO and counted in Dropped.
+// CommandLogBuffer retains the most recent capacity lines for one command, and at most
+// MaxLogChannelBytes of each channel. Older lines are evicted FIFO and counted in Dropped.
 type CommandLogBuffer struct {
 	mu       sync.Mutex
 	capacity int
 	lines    []CommandLogLine
+	bytes    map[apigen.LogChannel]int
 	nextSeq  int64
 	dropped  int64
 }
@@ -262,6 +273,7 @@ func NewCommandLogBuffer(capacity int) *CommandLogBuffer {
 	}
 	return &CommandLogBuffer{
 		capacity: capacity,
+		bytes:    make(map[apigen.LogChannel]int),
 		nextSeq:  1,
 	}
 }
@@ -275,15 +287,22 @@ func (b *CommandLogBuffer) NextSequence() int64 {
 	return seq
 }
 
-// Append adds one already-sequenced line, evicting the oldest if at capacity.
+// Append adds one already-sequenced line, evicting the oldest if at capacity. A channel over its
+// bytes loses its oldest lines down to 7/8 of them, so that not every line costs a pass.
 func (b *CommandLogBuffer) Append(line CommandLogLine) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.lines) >= b.capacity {
+		b.bytes[b.lines[0].Channel] -= len(b.lines[0].Content)
+		b.lines[0] = CommandLogLine{} // the array under the slice would keep the text
 		b.lines = b.lines[1:]
 		b.dropped++
 	}
 	b.lines = append(b.lines, line)
+	b.bytes[line.Channel] += len(line.Content)
+	if b.bytes[line.Channel] > MaxLogChannelBytes {
+		b.dropped += b.trimLocked(line.Channel, max(MaxLogChannelBytes/8*7, len(line.Content)))
+	}
 	if line.Sequence >= b.nextSeq {
 		b.nextSeq = line.Sequence + 1
 	}
@@ -328,21 +347,64 @@ func (b *CommandLogBuffer) ChannelBefore(channel apigen.LogChannel, sequenceExcl
 func (b *CommandLogBuffer) ClearChannel(channel apigen.LogChannel) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.trimLocked(channel, -1)
+}
+
+// trimLocked removes channel's oldest lines until it holds at most size bytes; -1 removes all.
+func (b *CommandLogBuffer) trimLocked(channel apigen.LogChannel, size int) int64 {
 	kept := b.lines[:0]
 	var removed int64
 	for _, line := range b.lines {
-		if line.Channel == channel {
+		if line.Channel == channel && b.bytes[channel] > size {
+			b.bytes[channel] -= len(line.Content)
 			removed++
 			continue
 		}
 		kept = append(kept, line)
 	}
-	// Clear trailing references for GC.
-	for i := len(kept); i < len(b.lines); i++ {
-		b.lines[i] = CommandLogLine{}
-	}
+	clear(b.lines[len(kept):]) // for GC
 	b.lines = kept
 	return removed
+}
+
+// Skip counts lines that were never appended because there is no room for them.
+func (b *CommandLogBuffer) Skip(lines int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.dropped += lines
+}
+
+// Bytes returns the bytes of text currently retained.
+func (b *CommandLogBuffer) Bytes() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytesLocked()
+}
+
+func (b *CommandLogBuffer) bytesLocked() int {
+	var total int
+	for _, n := range b.bytes {
+		total += n
+	}
+	return total
+}
+
+// Trim evicts the oldest lines of each of channels, or of all without one, down to size bytes. It returns
+// the bytes freed.
+func (b *CommandLogBuffer) Trim(size int, channels ...apigen.LogChannel) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	before, dropped := b.bytesLocked(), b.dropped
+	if len(channels) == 0 {
+		channels = slices.Collect(maps.Keys(b.bytes))
+	}
+	for _, channel := range channels {
+		b.dropped += b.trimLocked(channel, size)
+	}
+	if b.dropped != dropped {
+		b.lines = slices.Clone(b.lines) // a smaller array
+	}
+	return before - b.bytesLocked()
 }
 
 // Dropped returns how many lines have been evicted for capacity.
