@@ -12,6 +12,14 @@ import (
 
 const refinementTimeout = 120 * time.Second
 
+// refinementDefaults are the fast model and its effort for a rewrite when none is configured. A
+// harness that is not here uses its own default. Gemini Helium is Antigravity's fast model, and the
+// one that every plan has.
+var refinementDefaults = map[apigen.AgentType]struct{ model, effort string }{
+	apigen.AgentTypeClaude: {model: "haiku"},
+	apigen.AgentTypeAgy:    {model: "gemini-helium", effort: "low"},
+}
+
 const refinementMetaPrompt = `You rewrite raw speech-to-text transcripts into prompts for an autonomous coding agent.
 
 The transcript below was dictated by a developer describing work to do in a workspace.
@@ -85,11 +93,16 @@ func (s *PromptRefinementService) Refine(transcript, preamble string) (string, e
 	if s.defaults != nil {
 		model = strings.TrimSpace(s.defaults.RefinementModel())
 	}
-	if model == "" && agentType == apigen.AgentTypeClaude {
-		model = "haiku"
+	effort := ""
+	if model == "" {
+		fast := refinementDefaults[agentType]
+		model, effort = fast.model, fast.effort
 	}
 	if model != "" {
 		agent.Model(model)
+	}
+	if effort != "" {
+		agent.Effort(effort)
 	}
 	spec, err := agent.Run(metaPrompt)
 	if err != nil {

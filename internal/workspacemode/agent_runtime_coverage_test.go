@@ -213,7 +213,14 @@ type covARFakePlugins struct {
 	calls      []string
 }
 
-func (p *covARFakePlugins) InstalledIDs() (map[string]struct{}, error) {
+func (p *covARFakePlugins) Marketplace(harness apigen.AgentType) string {
+	if harness == apigen.AgentTypeAgy {
+		return codingagents.AgyPluginMarketplace
+	}
+	return codingagents.PluginMarketplace
+}
+
+func (p *covARFakePlugins) InstalledIDs(apigen.AgentType) (map[string]struct{}, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.listErr != nil {
@@ -226,7 +233,7 @@ func (p *covARFakePlugins) InstalledIDs() (map[string]struct{}, error) {
 	return out, nil
 }
 
-func (p *covARFakePlugins) Install(pluginID string) error {
+func (p *covARFakePlugins) Install(_ apigen.AgentType, pluginID string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, pluginID)
@@ -315,6 +322,11 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 		exec: func(argv []string, _ string, _ map[string]string, _ time.Duration) (codingagents.ProcessResult, error) {
 			return codingagents.ProcessResult{ExitCode: 0, Stdout: `{"loggedIn":true}`}, nil
 		},
+	}
+	agyLogin := filepath.Join(fx.claudeMount, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(agyLogin), 0o700),
+		os.WriteFile(agyLogin, []byte(`{"token":{"access_token":"a","refresh_token":"r"}}`), 0o600)); err != nil {
+		t.Fatal(err)
 	}
 	auth := codingagents.NewAgentAuthStatus(procs, fx.claudeMount, fx.tmp)
 	defaults := &DaemonAgentDefaults{daemonDefault: apigen.AgentTypeClaude}
@@ -882,31 +894,43 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 
 	// enabledPluginsInTree edge cases.
 	tree := t.TempDir()
-	if got := enabledPluginsInTree(tree); got != nil {
+	if got := enabledPluginsInTree(tree, AgentMarketplaceSuffix); got != nil {
 		t.Fatalf("expected nil for missing settings.json, got %v", got)
 	}
 	if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte("not-json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := enabledPluginsInTree(tree); got != nil {
+	if got := enabledPluginsInTree(tree, AgentMarketplaceSuffix); got != nil {
 		t.Fatalf("expected nil for invalid json, got %v", got)
 	}
 	if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte(`{"enabledPlugins":{"b@claude-plugins-official":true,"a@claude-plugins-official":true,"@claude-plugins-official":true}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := enabledPluginsInTree(tree); !slices.Equal(got, []string{"a@claude-plugins-official", "b@claude-plugins-official"}) {
+	if got := enabledPluginsInTree(tree, AgentMarketplaceSuffix); !slices.Equal(got, []string{"a@claude-plugins-official", "b@claude-plugins-official"}) {
 		t.Fatalf("unexpected enabled plugins: %v", got)
 	}
 
 	// installEnabledPlugins error branches.
 	errPlugins := &covARFakePlugins{listErr: errors.New("list fail")}
 	rt.plugins = errPlugins
-	rt.installEnabledPlugins("a1", tree)
+	rt.installEnabledPlugins("a1", apigen.AgentTypeClaude, tree)
 	errPlugins2 := &covARFakePlugins{installErr: errors.New("install fail")}
 	rt.plugins = errPlugins2
-	rt.installEnabledPlugins("a1", tree)
+	rt.installEnabledPlugins("a1", apigen.AgentTypeClaude, tree)
 	if len(errPlugins2.calls) != 2 {
 		t.Fatalf("expected 2 install attempts, got %v", errPlugins2.calls)
+	}
+
+	// An Antigravity agent gets the plugins of its own marketplace.
+	if err := os.WriteFile(filepath.Join(tree, "settings.json"),
+		[]byte(`{"enabledPlugins":{"a@claude-plugins-official":true,"gdocs@antigravity-plugins-official":true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agyPlugins := &covARFakePlugins{}
+	rt.plugins = agyPlugins
+	rt.installEnabledPlugins("a1", apigen.AgentTypeAgy, tree)
+	if !slices.Equal(agyPlugins.calls, []string{"gdocs"}) {
+		t.Fatalf("installs for Antigravity: %v", agyPlugins.calls)
 	}
 
 	// harnessEnvironment helper.
@@ -944,14 +968,14 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	cache := pluginServiceCache{svc: pluginsSvc}
-	ids, err := cache.InstalledIDs()
+	ids, err := cache.InstalledIDs(apigen.AgentTypeClaude)
 	if err != nil {
 		t.Fatalf("InstalledIDs error: %v", err)
 	}
 	if _, ok := ids["p1@claude-plugins-official"]; !ok {
 		t.Fatalf("expected p1 in InstalledIDs, got %v", ids)
 	}
-	if err := cache.Install("p2"); err != nil {
+	if err := cache.Install(apigen.AgentTypeClaude, "p2"); err != nil {
 		t.Fatalf("Install error: %v", err)
 	}
 	// agentCredential blank.

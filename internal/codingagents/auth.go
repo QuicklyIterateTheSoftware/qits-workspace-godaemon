@@ -2,6 +2,8 @@ package codingagents
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,21 +40,32 @@ func NewAgentAuthStatus(processes ProcessRunner, claudeMount, workspaceRoot stri
 
 // IsLoggedIn reports whether agentType is signed in on the shared credential volume.
 func (s *AgentAuthStatus) IsLoggedIn(agentType apigen.AgentType) (bool, error) {
-	info, err := os.Stat(s.workspaceRoot)
-	if err != nil || !info.IsDir() {
-		return false, commands.NewCheckoutUnavailableError(
+	signedIn, _, err := s.Check(agentType)
+	return signedIn, err
+}
+
+// Check is IsLoggedIn, and what to tell a person about the answer.
+func (s *AgentAuthStatus) Check(agentType apigen.AgentType) (signedIn bool, detail string, err error) {
+	info, statErr := os.Stat(s.workspaceRoot)
+	if statErr != nil || !info.IsDir() {
+		err = commands.NewCheckoutUnavailableError(
 			"No checkout at " + s.workspaceRoot + " — the self-provision did not complete.")
+		return false, "Could not be checked: " + err.Error(), err
 	}
+	why := "Nobody has signed in on the shared credential volume."
 	switch agentType {
 	case apigen.AgentTypeClaude:
-		return s.probeClaude(), nil
+		signedIn = s.probeClaude()
 	case apigen.AgentTypeKimi:
-		return s.probeKimi(), nil
+		signedIn = s.probeKimi()
 	case apigen.AgentTypeAgy:
-		return s.probeAgy(), nil
-	default:
-		return false, nil
+		signedIn, why = s.probeAgy(why)
 	}
+	if signedIn {
+		return true, "Signed in on the shared credential volume.", nil
+	}
+	return false, why + " Open the " + agentType.String() +
+		" sign-in terminal to complete it once for every container on this volume.", nil
 }
 
 func (s *AgentAuthStatus) probeClaude() bool {
@@ -92,24 +105,54 @@ func (s *AgentAuthStatus) probeKimi() bool {
 	return res.ExitCode == 0
 }
 
-func (s *AgentAuthStatus) probeAgy() bool {
-	if s.processes == nil {
-		return false
+// probeAgy reads Antigravity's token file: agy starts also with a login that no longer works, and
+// fails at the first prompt (qits-5305).
+func (s *AgentAuthStatus) probeAgy(nobody string) (bool, string) {
+	if strings.TrimSpace(s.claudeMount) == "" {
+		return false, nobody
 	}
-	res, err := s.processes.Exec(
-		[]string{
-			"bash",
-			"-c",
-			`test -f "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"`,
-		},
-		s.workspaceRoot,
-		map[string]string{"HOME": s.claudeMount},
-		authProbeTimeout,
-	)
-	if err != nil || res.TimedOut {
-		return false
+	raw, err := os.ReadFile(filepath.Join(configDirFor(s.claudeMount, apigen.AgentTypeAgy), "antigravity-oauth-token"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nobody
 	}
-	return res.ExitCode == 0
+	if err != nil {
+		return false, "The Antigravity login on the shared credential volume cannot be read."
+	}
+	return agyLogin(raw, time.Now())
+}
+
+// agyToken is the part of an OAuth token that tells whether it still works.
+type agyToken struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token"`
+	Expiry       time.Time `json:"expiry"`
+}
+
+// agyLogin tells whether agy can work with the token file raw at now, and if not, why. A token with a
+// refresh token works on after its expiry, and so does the placeholder of a login that qits-egress
+// holds, whatever its expiry says (qits-5265). One without an expiry does not expire.
+func agyLogin(raw []byte, now time.Time) (bool, string) {
+	var file struct {
+		agyToken
+		Token *agyToken `json:"token"`
+	}
+	if json.Unmarshal(raw, &file) != nil {
+		return false, "The Antigravity login on the shared credential volume cannot be read."
+	}
+	token := file.agyToken
+	if file.Token != nil {
+		token = *file.Token
+	}
+	switch {
+	case token.RefreshToken != "" || token.AccessToken == ClaudeEgressPlaceholderToken:
+		return true, ""
+	case token.AccessToken == "":
+		return false, "The Antigravity login on the shared credential volume holds no token."
+	case !token.Expiry.IsZero() && !token.Expiry.After(now):
+		return false, "The Antigravity login expired at " + token.Expiry.UTC().Format(time.RFC3339) +
+			" and holds no refresh token."
+	}
+	return true, ""
 }
 
 // ParseClaudeLoggedIn parses `claude auth status` JSON output, falling back to exit code.

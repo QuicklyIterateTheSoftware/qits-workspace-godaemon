@@ -324,8 +324,9 @@ paths:
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: The plugins present on the shared credential volume.
       description: |
-        Read from the volume's `settings.json` rather than by shelling the CLI. A volume with
-        nothing ever installed answers `installed: []`, not an error.
+        Those of the workspace's harness: Claude Code's from the volume's `settings.json`,
+        Antigravity's from `agy plugin list`. A volume with nothing ever installed answers
+        `installed: []`, not an error.
 
         With `agentId`, read from that agent's `qits-agent-config` checkout instead (qits-1382).
       parameters:
@@ -338,7 +339,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/PluginList"}
         "400":
-          description: "Only Claude has plugins, and the workspace's harness is another."
+          description: "Only Claude Code and Antigravity have plugins, and the workspace's harness is another."
           content:
             application/json:
               schema:
@@ -357,13 +358,14 @@ paths:
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Install a plugin from the marketplace.
       description: |
-        Shells `claude plugin install <pluginId>@claude-plugins-official` — the only supported way
-        to do it. Idempotent: the CLI no-ops an already-installed plugin.
+        Shells `claude plugin install <pluginId>@claude-plugins-official`, or for Antigravity
+        `agy plugin install <pluginId>@antigravity-plugins-official` — the only supported way to do
+        it. Installing one again is no error with Claude Code.
 
         Answers the **refreshed installed set**, the same envelope the listing uses, so a client
         needs no follow-up read to see the result of what it just did.
 
-        Claude Code only; asking for one under another harness is a `400`.
+        Claude Code and Antigravity only; asking for one under another harness is a `400`.
 
         With `agentId`, the plugin is installed into the shared cache and enabled in that agent's
         `qits-agent-config` checkout only, which is then committed and pushed (qits-1382).
@@ -388,7 +390,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/PluginList"}
         "400":
-          description: An id that fails the pattern, a non-Claude harness, or a failed install.
+          description: An id that fails the pattern, a harness without plugins, or a failed install.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -2064,7 +2066,7 @@ components:
       properties:
         pluginId:
           type: string
-          description: The marketplace-qualified id, as the volume records it.
+          description: The marketplace-qualified id, as the volume records it. Antigravity records the bare id.
           examples: ["jdtls-lsp@claude-plugins-official"]
         enabled:
           type: boolean

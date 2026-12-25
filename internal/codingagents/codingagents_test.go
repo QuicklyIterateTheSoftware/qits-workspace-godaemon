@@ -308,7 +308,7 @@ func TestAgentPluginService(t *testing.T) {
 		t.Fatalf("unexpected installed plugins: %+v", list)
 	}
 
-	merged := LaunchEnabledPlugins(mount, agentDir)
+	merged := LaunchEnabledPlugins(apigen.AgentTypeClaude, mount, agentDir)
 	if v, ok := merged["jdtls-lsp@claude-plugins-official"]; !ok || v {
 		t.Fatalf("expected shared plugin forced false when absent from agent settings, got %#v", merged)
 	}

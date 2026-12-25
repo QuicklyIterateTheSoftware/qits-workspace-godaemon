@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -131,9 +132,7 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 	}
 	var cmd strings.Builder
 	cmd.WriteString("agy --no-server")
-	if a.remoteControlName != "" {
-		cmd.WriteString(" --remote-control")
-	}
+	a.appendRemoteControl(&cmd)
 	a.appendCommonFlags(&cmd)
 	a.appendSettings(&cmd, true)
 	if strings.TrimSpace(a.initialContext) != "" {
@@ -181,9 +180,7 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 	}
 	var cmd strings.Builder
 	cmd.WriteString("agy --no-server")
-	if a.remoteControlName != "" {
-		cmd.WriteString(" --remote-control")
-	}
+	a.appendRemoteControl(&cmd)
 	cmd.WriteString(" --input-format stream-json --output-format stream-json")
 	a.appendCommonFlags(&cmd)
 	a.appendSettings(&cmd, false)
@@ -191,6 +188,25 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 	script.WriteByte('\n')
 	script.WriteString(cmd.String())
 	return LaunchSpec{Script: script.String(), Interactive: false, Environment: a.withEgressProxy()}, nil
+}
+
+// appendRemoteControl turns Remote Control on, and names agy's log after the command, so that
+// AgentKillWatch finds what became of the remote session (qits-5311). Without a command to name it
+// after, agy names its log itself.
+func (a *AgyCodeAgent) appendRemoteControl(cmd *strings.Builder) {
+	if a.remoteControlName == "" {
+		return
+	}
+	cmd.WriteString(" --remote-control")
+	report, err := url.Parse(a.sessionReportingURL)
+	if err != nil {
+		return
+	}
+	if name, ok := agyRemoteLogName(report.Query().Get("commandId")); ok {
+		cmd.WriteString(` --log-file "$HOME/.gemini/antigravity-cli/log/`)
+		cmd.WriteString(name)
+		cmd.WriteByte('"')
+	}
 }
 
 func (a *AgyCodeAgent) appendCommonFlags(cmd *strings.Builder) {
@@ -233,6 +249,7 @@ func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder, interactive 
 	if err := a.appendAgyMcpConfig(script); err != nil {
 		return err
 	}
+	a.appendAgentConfig(script)
 	return a.appendAgyHooksConfig(script, interactive)
 }
 

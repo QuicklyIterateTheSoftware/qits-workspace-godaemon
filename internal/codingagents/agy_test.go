@@ -38,8 +38,11 @@ func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
 	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !UsesUUIDSessions(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) || !SupportsRemoteControl(apigen.AgentTypeAgy) {
 		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, local MCP, and remote control")
 	}
-	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControlNaming(apigen.AgentTypeAgy) || SupportsRenameSlash(apigen.AgentTypeAgy) {
-		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, Remote Control naming, or /rename")
+	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControlNaming(apigen.AgentTypeAgy) {
+		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, or Remote Control naming")
+	}
+	if !NamedOnlyByRename(apigen.AgentTypeAgy) || NamedOnlyByRename(apigen.AgentTypeClaude) || NamedOnlyByRename(apigen.AgentTypeKimi) {
+		t.Fatal("expected only AGY to be named by a typed /rename alone")
 	}
 	if got := agentLabel(apigen.AgentTypeAgy); got != "Antigravity" {
 		t.Fatalf("agentLabel(AGY) = %q, want Antigravity", got)
@@ -291,25 +294,6 @@ func TestAgyAuthStatusAndCapabilities(t *testing.T) {
 	ws := t.TempDir()
 	mount := t.TempDir()
 
-	// Auth probe runs with HOME=mount and checks antigravity-oauth-token.
-	var seenHome string
-	var seenArg string
-	authRunner := &fakeRunner{
-		fn: func(cmd []string, _ string, env map[string]string) ProcessResult {
-			seenHome = env["HOME"]
-			seenArg = strings.Join(cmd, " ")
-			return ProcessResult{ExitCode: 0}
-		},
-	}
-	auth := NewAgentAuthStatus(authRunner, mount, ws)
-	ok, err := auth.IsLoggedIn(apigen.AgentTypeAgy)
-	if err != nil || !ok {
-		t.Fatalf("expected logged in, got ok=%v err=%v", ok, err)
-	}
-	if seenHome != mount || !strings.Contains(seenArg, "antigravity-oauth-token") || strings.Contains(seenArg, "antigravity-oauth-token-unified") {
-		t.Fatalf("unexpected auth probe: home=%q cmd=%q", seenHome, seenArg)
-	}
-
 	// Capabilities with version + help + models (including spinner CR frames).
 	capRunner := &fakeRunner{
 		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
@@ -546,6 +530,7 @@ func TestAgyTranscriptNormalizationSweepAndLiveTail(t *testing.T) {
 
 func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 	mount := t.TempDir()
+	signInAgy(t, mount)
 	ws := t.TempDir()
 	runner := &fakeRunner{
 		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
@@ -641,6 +626,7 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 
 func TestLaunchServiceAgyRemoteControlAcrossModes(t *testing.T) {
 	mount := t.TempDir()
+	signInAgy(t, mount)
 	ws := t.TempDir()
 	runner := &fakeRunner{
 		fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
@@ -842,7 +828,7 @@ func TestAgySessionStartInjectsTheSteeringText(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(a.RenderNotes()) != 0 {
+			if strings.Contains(strings.Join(a.RenderNotes(), " "), "steering") {
 				t.Fatalf("notes %v", a.RenderNotes())
 			}
 			var hooks []string

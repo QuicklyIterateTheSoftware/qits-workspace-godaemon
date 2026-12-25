@@ -127,17 +127,6 @@ func (o *HarnessAuthOverlay) recheck(entry codingagents.HarnessCapabilities) cod
 	if o.authStatus == nil {
 		return entry.WithAuth(false, "Nobody has checked whether this harness is signed in.")
 	}
-	loggedIn, err := o.authStatus.IsLoggedIn(harness)
-	if err != nil {
-		return entry.WithAuth(false, "Could not be checked: "+err.Error())
-	}
-	if loggedIn {
-		return entry.WithAuth(true, "Signed in on the shared credential volume.")
-	}
-	return entry.WithAuth(
-		false,
-		"Nobody has signed in on the shared credential volume. Open the "+
-			harness.String()+
-			" sign-in terminal to complete it once for every container on this volume.",
-	)
+	signedIn, detail, _ := o.authStatus.Check(harness)
+	return entry.WithAuth(signedIn, detail)
 }

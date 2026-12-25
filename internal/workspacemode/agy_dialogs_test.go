@@ -2,9 +2,12 @@ package workspacemode
 
 import (
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 )
 
 // The dialogs of Antigravity (qits-5303). The payloads are those of its hooks documentation, agy 1.6.4.
@@ -101,7 +104,15 @@ func TestAMessageWaitsForAnAntigravityDialog(t *testing.T) {
 				res, err := s.rt.Say("one", "m1", "do it")
 				return err == nil && res.Delivered && !res.Restarted
 			})
-			s.entered("do it")
+			// The session is also given its name at its first idle prompt (qits-5312), never in a dialog.
+			said := func() []string {
+				return slices.DeleteFunc(s.pty.lines(), func(l string) bool { return strings.HasPrefix(l, codingagents.RenameCommand) })
+			}
+			s.await("the message is entered", func() bool { return slices.Equal(said(), []string{"do it"}) })
+			time.Sleep(50 * time.Millisecond)
+			if got := said(); !slices.Equal(got, []string{"do it"}) {
+				t.Fatalf("entered %q", got)
+			}
 		})
 	}
 }
