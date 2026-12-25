@@ -43,9 +43,7 @@ func (a *AgyCodeAgent) InitialContext(context string) CodingAgent {
 	return a
 }
 func (a *AgyCodeAgent) AppendSystemPrompt(text string) CodingAgent {
-	if strings.TrimSpace(text) != "" {
-		a.note("Antigravity CLI has no --append-system-prompt flag, so this surface's steering text was not rendered.")
-	}
+	a.systemPromptAppendix = text
 	return a
 }
 func (a *AgyCodeAgent) Model(model string) CodingAgent {
@@ -313,23 +311,40 @@ var AgyEnvironmentGuardHookCommand = environmentGuard("CommandLine",
 		set("decision", "deny").
 		set("reason", EnvironmentGuardRefusal).encode())+`; exit 0`) + `; printf '{}'`
 
-// appendAgyHooksConfig stages hooks.json: the environment guard for every launch, and the session
-// reporting when it is on.
+// agySessionStart is the staged answer of the SessionStart hook that brings the system prompt text.
+const agySessionStart = `"$HOME/.gemini/config/qits-session-start.json"`
+
+// appendAgyHooksConfig stages hooks.json: the environment guard for every launch, the session
+// reporting when it is on, and the system prompt text. Antigravity has no flag for that text, so its
+// SessionStart hook injects it as a system message (qits-5304). It runs once per conversation and
+// the message stays in it: a resumed conversation has the text it began with.
 func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder) error {
 	config := newOrderedObject().set("qits-environment-guard", newOrderedObject().
 		set("PreToolUse", []*orderedObject{agyToolHook("run_command", agyHook(AgyEnvironmentGuardHookCommand, 5))}))
+	answer := `printf '{}'`
+	if text := a.systemPromptText(); text != "" {
+		answer = "cat " + agySessionStart
+		inject := newOrderedObject().set("injectSteps", []*orderedObject{
+			newOrderedObject().set("systemMessage", newOrderedObject().set("systemMessage", text))})
+		script.WriteString("\n( umask 077; printf '%s\\n' ")
+		script.WriteString(shellQuote(inject.encode()))
+		script.WriteString(" > " + agySessionStart + " )")
+	}
 	if a.sessionReportingURL != "" {
 		if strings.Contains(a.sessionReportingURL, "'") {
 			return fmt.Errorf("session-reporting URL must not contain quotes: %s", a.sessionReportingURL)
 		}
-		post := []*orderedObject{agyHook(`curl -fsS -m 5 -X POST -H "Content-Type: application/json" --data-binary @- `+
-			a.sessionReportingURL+` >/dev/null 2>&1 || true; printf '{}'`, 10)}
-		entry := newOrderedObject().set("SessionStart", post)
+		report := `curl -fsS -m 5 -X POST -H "Content-Type: application/json" --data-binary @- ` +
+			a.sessionReportingURL + ` >/dev/null 2>&1 || true; `
+		post := []*orderedObject{agyHook(report+`printf '{}'`, 10)}
+		entry := newOrderedObject().set("SessionStart", []*orderedObject{agyHook(report+answer, 10)})
 		if a.activityTracking {
 			entry.set("PreInvocation", post)
 			entry.set("Stop", post)
 		}
 		config.set("qits-session-reporting", entry)
+	} else if a.systemPromptText() != "" {
+		config.set("qits-system-prompt", newOrderedObject().set("SessionStart", []*orderedObject{agyHook(answer, 10)}))
 	}
 	script.WriteString("\n( umask 077; printf '%s\\n' ")
 	script.WriteString(shellQuote(config.encode()))

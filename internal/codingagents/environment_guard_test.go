@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -183,17 +184,29 @@ func shellQuoteInner(s string) string {
 	return strings.ReplaceAll(s, "'", `'\''`)
 }
 
-// agyHooks runs the script's staging and reads the hooks.json it wrote.
-func agyHooks(t *testing.T, script string) map[string]map[string][]map[string]any {
+// inAgyHome runs command in the folder of hooks.json, in place of the script's last line, the agy
+// call. bash reads the script from a file: one argument holds 128 KiB.
+func inAgyHome(t *testing.T, script, command, stdin string) []byte {
 	t.Helper()
-	lines := strings.Split(script, "\n")
-	lines[len(lines)-1] = `cat "$HOME/.gemini/config/hooks.json"`
-	cmd := exec.Command("bash", "-c", strings.Join(lines, "\n"))
+	file := filepath.Join(t.TempDir(), "launch.sh")
+	script = strings.TrimSuffix(script, lastLine(script)) + "cd \"$HOME/.gemini/config\"\n" + command
+	if err := os.WriteFile(file, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", file)
 	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("staging: %v", err)
 	}
+	return out
+}
+
+// agyHooks is the hooks.json that the script stages.
+func agyHooks(t *testing.T, script string) map[string]map[string][]map[string]any {
+	t.Helper()
+	out := inAgyHome(t, script, "cat hooks.json", "")
 	var doc map[string]map[string][]map[string]any
 	if err := json.Unmarshal(out, &doc); err != nil {
 		t.Fatalf("hooks.json: %v\n%s", err, out)
