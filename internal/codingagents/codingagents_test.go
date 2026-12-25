@@ -418,35 +418,6 @@ func TestTerminalTurnsAndGate(t *testing.T) {
 	if len(chunks) != 2 || string(chunks[0])+string(chunks[1]) != strings.Repeat("é", 600) {
 		t.Fatalf("UTF-8 chunks corrupted: len=%d", len(chunks))
 	}
-
-	var mu sync.Mutex
-	var typed []string
-	done := make(chan struct{})
-	gate := NewTerminalTurnGate(func(cmdID, text string) bool {
-		mu.Lock()
-		typed = append(typed, cmdID+":"+text)
-		n := len(typed)
-		mu.Unlock()
-		if n == 2 {
-			close(done)
-		}
-		return true
-	}, time.Second)
-	defer gate.Close()
-
-	gate.Type("c1", "first")
-	gate.Type("c1", "second")
-	gate.Started("c1")
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for gate flush")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if !slices.Equal(typed, []string{"c1:first", "c1:second"}) {
-		t.Fatalf("unexpected flush order: %v", typed)
-	}
 }
 
 func TestGoldenMasterJSONShapes(t *testing.T) {

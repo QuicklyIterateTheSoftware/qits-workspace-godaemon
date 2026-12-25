@@ -42,6 +42,7 @@ type agentMessage struct {
 	typedAt   time.Time
 	typings   int // by that harness
 	entered   time.Time
+	gated     bool // too long for the command line: the launch left it to the terminal turn gate
 	left      bool // a dialog left the whole text in the input line, where the person can send it
 
 	// The session file when it was typed, what was read of it last, and whether the text then waited
@@ -56,7 +57,6 @@ type agentMessage struct {
 // harnessHooks is what the hooks of one harness tell about its prompt.
 type harnessHooks struct {
 	lastSeq   uint64
-	started   bool
 	idleSince time.Time // zero while it works or asks
 	file      string    // its session file
 }
@@ -89,12 +89,11 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 	case V(activity.State) == StateEnded:
 		delete(a.hooks, commandID)
 	case event == "SessionStart":
-		h.started = true
 		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
 			idle()
 		}
 	case event == "UserPromptSubmit", event == "PreInvocation":
-		h.started, h.idleSince = true, time.Time{}
+		h.idleSince = time.Time{}
 	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
 		idle()
 	case activity.AwaitingInput != nil && *activity.AwaitingInput: // a Notification of a dialog
@@ -147,6 +146,9 @@ func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
 		}
 		r.givenLocked(agent, m, cmd.ID)
 		return r.toldLocked(agent, m, ""), nil
+	}
+	if m.state == apigen.AgentMessageStateTyped.String() && m.gated && r.terminalTurns.Holds(cmd.ID) {
+		return r.toldLocked(agent, &agentMessage{state: apigen.AgentMessageStateHeld.String()}, apigen.AgentTurnResultReasonStarting.String()), nil
 	}
 	if m.state == apigen.AgentMessageStateTyped.String() && !r.sayAgainLocked(agent, m, cmd.ID) {
 		return r.toldLocked(agent, m, ""), nil
@@ -253,7 +255,7 @@ func (r *AgentRuntime) giveLocked(agent *runtimeAgent, m *agentMessage, commandI
 	if m.commandID != commandID || commandID == "" {
 		m.typings = 0
 	}
-	m.commandID, m.left = commandID, false
+	m.commandID, m.left, m.gated = commandID, false, false
 	m.since = time.Now().Truncate(time.Millisecond) // as exact as hooks and session files are
 	m.file, m.read, m.queued = r.sessionFileLocked(agent, commandID), "", false
 	m.offset = transcript.Size(m.file)
@@ -387,8 +389,6 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 func (r *AgentRuntime) obstacleLocked(agent *runtimeAgent, cmd commands.Command) string {
 	dialog := r.dialogLocked(agent, cmd.ID)
 	switch {
-	case !agent.hooksOf(cmd.ID).started && !r.terminalTurns.IsStarted(cmd.ID) && time.Since(cmd.LaunchedAt) < r.terminalTurns.timeout:
-		return apigen.AgentTurnResultReasonStarting.String()
 	case dialog != "":
 		return dialog
 	case r.registry.HasDraft(cmd.ID):

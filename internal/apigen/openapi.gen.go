@@ -736,13 +736,15 @@ func (e *AgentMessageState) UnmarshalText(text []byte) (err error) {
 // act on.
 type AgentTurnRequest = json.RawMessage
 
-// AgentTurnResultReason: Why the message is `HELD`: the harness is still starting; it shows a
-// dialog that only a person can answer; a person has unsent text in the terminal; other text
-// is being typed. `WORKING`: a tool call runs that may open a dialog unannounced, such as one
-// of an MCP tool; an ad-hoc agent also while it works at all, on the turns before this one
-// too. For an ad-hoc agent only: the person pressed a key at the prompt that may have opened
-// a menu; something in the background may open a dialog unannounced, or the harness did not
-// say what runs there.
+// AgentTurnResultReason: Why the message is `HELD`: no hook of the harness has come yet, so
+// it is still starting or shows a sign-in or trust dialog of its start, however long that
+// takes (Antigravity sends its first hook only with its first turn); it shows a dialog that
+// only a person can answer; a person has unsent text in the terminal; other text is being
+// typed. `WORKING`: a tool call runs that may open a dialog unannounced, such as one of an
+// MCP tool; an ad-hoc agent also while it works at all, on the turns before this one too. For
+// an ad-hoc agent only: the person pressed a key at the prompt that may have opened a menu;
+// something in the background may open a dialog unannounced, or the harness did not say what
+// runs there.
 type AgentTurnResultReason struct{ isAgentTurnResultReason string }
 
 // The values of AgentTurnResultReason. There are no others: the zero AgentTurnResultReason is no value, and is not written.
@@ -801,8 +803,8 @@ func (e *AgentTurnResultReason) UnmarshalText(text []byte) (err error) {
 // `state`, `takenAt` and `reason` only when the request had a `messageId`.
 type AgentTurnResult struct {
 	// Whether the bytes were accepted for a live session. **Not** whether a prompt consumed them:
-	// text for a harness that is still starting is held until it has a prompt. With a `messageId`
-	// it is false exactly while `state` is `HELD`.
+	// text for a harness that is still starting is held (`held`) until its first hook. With a
+	// `messageId` it is false exactly while `state` is `HELD`.
 	Delivered bool `json:"delivered"`
 	// True when the harness was not running and was started again for this turn — resuming its
 	// session when the session's files were there — with the text as its opening turn.
@@ -812,18 +814,20 @@ type AgentTurnResult struct {
 	// Which arm carried it. `CHAT` read the text off stdin; `TERMINAL` had it typed into a
 	// prompt, and the two fail differently.
 	Kind CommandKind `json:"kind,omitzero"`
-	// True when an ad-hoc agent's turn waits for an idle harness; else left out.
+	// True when an ad-hoc agent's turn waits for an idle harness, or a turn without a `messageId`
+	// for the harness to start; else left out.
 	Held  *bool             `json:"held,omitempty"`
 	State AgentMessageState `json:"state,omitzero"`
 	// When the session took the message. With `TAKEN` only.
 	TakenAt json.RawMessage `json:"takenAt,omitempty"`
-	// Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
-	// person can answer; a person has unsent text in the terminal; other text is being typed.
-	// `WORKING`: a tool call runs that may open a dialog unannounced, such as one of an MCP tool;
-	// an ad-hoc agent also while it works at all, on the turns before this one too. For an ad-hoc
-	// agent only: the person pressed a key at the prompt that may have opened a menu; something
-	// in the background may open a dialog unannounced, or the harness did not say what runs
-	// there.
+	// Why the message is `HELD`: no hook of the harness has come yet, so it is still starting or
+	// shows a sign-in or trust dialog of its start, however long that takes (Antigravity sends
+	// its first hook only with its first turn); it shows a dialog that only a person can answer;
+	// a person has unsent text in the terminal; other text is being typed. `WORKING`: a tool call
+	// runs that may open a dialog unannounced, such as one of an MCP tool; an ad-hoc agent also
+	// while it works at all, on the turns before this one too. For an ad-hoc agent only: the
+	// person pressed a key at the prompt that may have opened a menu; something in the background
+	// may open a dialog unannounced, or the harness did not say what runs there.
 	Reason AgentTurnResultReason `json:"reason,omitzero"`
 }
 

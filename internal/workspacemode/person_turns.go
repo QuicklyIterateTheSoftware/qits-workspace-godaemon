@@ -164,12 +164,15 @@ func (r *AgentRuntime) dialogsEndedLocked(agent *runtimeAgent, commandID string)
 	})
 }
 
-// dialogLocked is why nothing may be typed into commandID, whoever's terminal it is: a dialog is open,
-// or a call runs that may open one unannounced. "" when neither.
+// dialogLocked is why nothing may be typed into commandID, whoever's terminal it is: no hook has come
+// yet, so the harness may show a sign-in or trust dialog of its start, however long that takes
+// (qits-5269); a dialog is open; or a call runs that may open one unannounced. "" when none of these.
 func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) string {
 	r.interruptedLocked(agent, commandID)
 	p := &agent.person
 	switch {
+	case !r.terminalTurns.IsStarted(commandID):
+		return apigen.AgentTurnResultReasonStarting.String()
 	case p.hooked != commandID:
 		return ""
 	case p.dialogOpen(), time.Since(p.closed) < codingagents.SubmitPause: // an ESC and a character at once are another key

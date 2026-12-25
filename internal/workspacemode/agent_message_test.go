@@ -285,11 +285,13 @@ func TestAMessageWaitsForTheHarnessToStart(t *testing.T) {
 	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
 	s.entered("do it")
 
-	// Without the hook the start's time is up at some point.
+	// Without the hook it waits on, however long the start takes.
 	s.rt.agents["one"].hooks = nil
 	s.rt.terminalTurns.Forget(s.id)
 	s.say("m2", "next", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonStarting.String())
 	s.rt.terminalTurns.timeout = time.Nanosecond
+	s.say("m2", "next", apigen.AgentMessageStateHeld.String(), apigen.AgentTurnResultReasonStarting.String())
+	s.hook("SessionStart", `"source":"resume"`)
 	s.say("m2", "next", apigen.AgentMessageStateTyped.String(), "")
 }
 

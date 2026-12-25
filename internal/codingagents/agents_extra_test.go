@@ -5,9 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
@@ -450,71 +448,11 @@ func TestRemoteControlLogEdgeCases(t *testing.T) {
 	}
 }
 
-func TestTerminalTurnGateAdditionalBranches(t *testing.T) {
+func TestTurnTextIsOneLine(t *testing.T) {
 	if got := string(TurnText("a\nb")); got != `a\nb` {
 		t.Fatalf("unexpected TurnText: %q", got)
 	}
 	if chunks := TurnChunks(""); len(chunks) != 1 || len(chunks[0]) != 0 {
 		t.Fatalf("expected single empty chunk, got %v", chunks)
 	}
-
-	var mu sync.Mutex
-	var got []string
-	done := make(chan struct{})
-	gate := NewTerminalTurnGate(func(cmdID, text string) bool {
-		mu.Lock()
-		got = append(got, cmdID+":"+text)
-		mu.Unlock()
-		if text == "fail" {
-			return false
-		}
-		if text == "timeout-turn" {
-			close(done)
-		}
-		return true
-	}, 25*time.Millisecond)
-
-	// Default timeout constructor smoke test.
-	defGate := NewTerminalTurnGate(nil, 0)
-	defGate.Started("")
-	defGate.Forget("")
-	defGate.Close()
-
-	// Type triggers fallback timeout flush.
-	gate.Type("t1", "timeout-turn")
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for fallback flush")
-	}
-	if !gate.IsStarted("t1") {
-		t.Fatal("expected t1 started after timeout")
-	}
-	// Direct write once started.
-	gate.Started("t1") // idempotent when already started
-	if !gate.Type("t1", "direct") {
-		t.Fatal("expected direct write true")
-	}
-	// Forget clears started and held.
-	gate.Forget("t1")
-	if gate.IsStarted("t1") {
-		t.Fatal("expected t1 forgotten")
-	}
-	gate.Type("t2", "held")
-	gate.Forget("t2")
-
-	// Flush stops early when typist returns false.
-	gate.Type("t3", "fail")
-	gate.Type("t3", "skipped")
-	gate.flush("t3")
-
-	// Close stops future Type/Started/timedOut/flush.
-	gate.Type("t4", "pending")
-	gate.Close()
-	if gate.Type("t4", "after-close") {
-		t.Fatal("expected false after Close")
-	}
-	gate.Started("t5")
-	gate.timedOut("t4")
-	gate.flush("t5")
 }

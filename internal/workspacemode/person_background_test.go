@@ -254,7 +254,8 @@ func TestADialogEndsWithItsHarness(t *testing.T) {
 
 // Antigravity starts a turn with PreInvocation and sends no background_tasks/session_crons on Stop,
 // so Stop returns the terminal to its prompt and delivers held turns; without an opening prompt,
-// watchAgyReady synthesizes SessionStart once PTY output settles so the agent leaves STARTING.
+// watchAgyReady synthesizes SessionStart once PTY output settles so the agent is no longer shown as
+// STARTING.
 func TestAntigravityWorksFromPreInvocationAndDeliversOnStop(t *testing.T) {
 	t.Run("agy startup readiness and stop delivery", func(t *testing.T) {
 		s := &personSession{t: t}
@@ -309,7 +310,13 @@ func TestAntigravityWorksFromPreInvocationAndDeliversOnStop(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 
-		// PreInvocation puts the terminal in WORKING, holding a new message; Stop releases and types it.
+		// Only what is shown has changed: a sign-in dialog may be open (qits-5269).
+		s.says("m1", apigen.AgentTurnResultReasonStarting.String())
+		s.rt.typeHeld(s.rt.agents["one"])
+		if s.queue() != 1 {
+			t.Fatal("the message was typed after a synthetic SessionStart")
+		}
+		// PreInvocation puts the terminal in WORKING, holding the message; Stop releases and types it.
 		s.hook("PreInvocation", `"lastUserInput":"hello"`)
 		s.says("m1", apigen.AgentTurnResultReasonWorking.String())
 		s.hook("Stop", ``)

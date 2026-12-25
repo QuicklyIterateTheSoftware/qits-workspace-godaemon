@@ -1018,20 +1018,12 @@ func TestCovARTerminalTurnGate(t *testing.T) {
 	if gate.IsStarted("c2") {
 		t.Fatal("expected c2 forgotten")
 	}
-	// Timeout flush path.
 	shortGate := NewTerminalTurnGate(func(cmdID, text string) commands.GuardedInput {
-		mu.Lock()
-		defer mu.Unlock()
-		typed = append(typed, "t:"+cmdID+":"+text)
 		return commands.GuardedInputNotRunning // stops flushing remaining held turns
-	}, 10*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	defer shortGate.Close()
+	}, time.Hour, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	shortGate.Type("c3", "one")
 	shortGate.Type("c3", "two")
-	deadline = time.Now().Add(time.Second)
-	for !shortGate.IsStarted("c3") && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	shortGate.flush("c3")
 	// timedOut on closed gate / wrong held pointer is ignored.
 	shortGate.Close()
 	shortGate.timedOut("c3", &heldTurns{})

@@ -671,7 +671,9 @@ paths:
 
         **A terminal gets one text at a time.** The text waits while another one, such as a rename,
         has the input line. After 20 s nothing is typed and the answer is a `503`; send it again.
-        While the harness is still starting, the text is held in memory until its `SessionStart`.
+        While the harness is still starting, the text is held in memory until its first hook
+        (`held: true`), and never typed before: the terminal may show a sign-in or trust dialog. A
+        harness without a hook after 60 s gets no more such texts: the answer is a `503`.
         Without a `messageId`, `delivered` means that the text was accepted for a live session,
         never that a prompt consumed it. Beside an open dialog nothing is typed, and the answer is
         a `503` at once.
@@ -1690,7 +1692,7 @@ components:
           type: boolean
           description: |
             Whether the bytes were accepted for a live session. **Not** whether a prompt consumed
-            them: text for a harness that is still starting is held until it has a prompt. With a
+            them: text for a harness that is still starting is held (`held`) until its first hook. With a
             `messageId` it is false exactly while `state` is `HELD`.
         restarted:
           type: boolean
@@ -1707,7 +1709,9 @@ components:
             prompt, and the two fail differently.
         held:
           type: boolean
-          description: True when an ad-hoc agent's turn waits for an idle harness; else left out.
+          description: |
+            True when an ad-hoc agent's turn waits for an idle harness, or a turn without a `messageId`
+            for the harness to start; else left out.
         state:
           $ref: "#/components/schemas/AgentMessageState"
         takenAt:
@@ -1720,7 +1724,9 @@ components:
           type: string
           enum: [STARTING, DIALOG, DRAFT, LINE_BUSY, WORKING, MENU, BACKGROUND_WORK]
           description: |
-            Why the message is `HELD`: the harness is still starting; it shows a dialog that only a
+            Why the message is `HELD`: no hook of the harness has come yet, so it is still starting or
+            shows a sign-in or trust dialog of its start, however long that takes (Antigravity sends
+            its first hook only with its first turn); it shows a dialog that only a
             person can answer; a person has unsent text in the terminal; other text is being typed.
             `WORKING`: a tool call runs that may open a dialog unannounced, such as one of an MCP tool;
             an ad-hoc agent also while it works at all, on the turns before this one too.

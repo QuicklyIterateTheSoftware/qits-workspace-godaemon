@@ -138,7 +138,7 @@ func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *
 		Registry:     reg,
 		Commands:     fakeCmds,
 		ClaudeMount:  claudeMount,
-		ReadyTimeout: 50 * time.Millisecond,
+		ReadyTimeout: time.Minute,
 		Configs:      cfgCheckout,
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {

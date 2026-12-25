@@ -167,9 +167,19 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
 - A dialog that opens between a text and its Enter gets no Enter. The text left in the input line is erased
   before the next one is typed.
 - Kimi and Antigravity tell of a dialog by its `Notification` only. It ends with the turn there.
+- A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
+  before the first hook of the harness, however long that takes (qits-5269). The daemon does not read the
+  screen: there is no recorded screen of any harness to recognise its prompt by.
+  - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
+  - Kimi sends `SessionStart` once it has a session, which it does not get without a sign-in.
+  - Antigravity sends its first hook with its first turn. The `SessionStart` that the daemon makes up for it
+    2 seconds after the first output (`watchAgyReady`) changes only the state that is shown. A message for an
+    Antigravity terminal that was opened without a first prompt waits until a person has sent one there.
 
 A work agent gets a message also while it works: Claude Code queues it. A message with an id that a dialog holds
 is typed at a later call, a `/rename` soon after the dialog, and a turn without an id is refused with a `503`.
+While the harness starts, a turn without an id is held (`held: true`); after 60 seconds without a hook
+(`QITS_WORKSPACE_DAEMON_AGENT_READY_TIMEOUT`) further ones are refused with a `503`.
 
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:

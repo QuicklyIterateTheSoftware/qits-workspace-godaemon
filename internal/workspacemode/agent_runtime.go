@@ -88,7 +88,7 @@ type AgentTurnResult struct {
 	CommandID string
 	Kind      string
 	Restarted bool
-	// Held: the turn waits until the person's input line is free; only an ad-hoc agent holds one.
+	// Held: the turn waits until an ad-hoc agent's input line is free, or for the harness to start.
 	Held bool
 
 	// For a message with an id only.
@@ -230,21 +230,21 @@ type agentMetadata struct {
 //
 // 1:1 port of Java's AgentRuntime.
 type AgentRuntime struct {
-	worktrees     *AgentWorktrees
-	readOnly      bool
-	store         *commands.CommandStore
-	registry      *commands.CommandRegistry
-	commands      codingagents.AgentCommands
-	factory       LaunchServiceFactory
-	claudeMount   string
-	sessionFiles  *SessionFiles
-	images        *AgentImages
-	terminalTurns *TerminalTurnGate
-	configs       *AgentConfigCheckout
-	plugins       PluginCache
-	inFlight      func(commandID string) bool
-	logger        *slog.Logger
-	spans         *telemetry.Spans
+	worktrees      *AgentWorktrees
+	readOnly       bool
+	store          *commands.CommandStore
+	registry       *commands.CommandRegistry
+	commands       codingagents.AgentCommands
+	factory        LaunchServiceFactory
+	claudeMount    string
+	sessionFiles   *SessionFiles
+	images         *AgentImages
+	terminalTurns  *TerminalTurnGate
+	configs        *AgentConfigCheckout
+	plugins        PluginCache
+	inFlight       func(commandID string) bool
+	logger         *slog.Logger
+	spans          *telemetry.Spans
 	heldTurnRetry  time.Duration
 	onAgyReady     func(commandID, sessionID string)
 	agyReadySettle time.Duration
@@ -270,7 +270,9 @@ type AgentRuntimeConfig struct {
 	Factory     LaunchServiceFactory
 	ClaudeMount string
 	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
-	ImagesDir    string
+	ImagesDir string
+	// ReadyTimeout is how long a harness may take to its first hook. After that a turn without an id
+	// is refused. Nothing is ever typed before the hook.
 	ReadyTimeout time.Duration
 	InFlight     func(commandID string) bool
 	Configs      *AgentConfigCheckout
@@ -280,7 +282,8 @@ type AgentRuntimeConfig struct {
 	// HeldTurnRetry is how often a turn held for a person is tried again.
 	HeldTurnRetry time.Duration
 	// OnAgyReady is called once an interactive Antigravity terminal launched without an opening
-	// prompt has produced PTY output and settled, so a synthetic SessionStart can clear STARTING.
+	// prompt has produced PTY output and settled, so a synthetic SessionStart can clear the shown
+	// STARTING.
 	OnAgyReady func(commandID, sessionID string)
 	// AgyReadySettle overrides DefaultAgyReadySettle when positive.
 	AgyReadySettle time.Duration
@@ -683,6 +686,11 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		if cmd.Kind == apigen.CommandKindChat {
 			delivered = r.registry.ChatSend(cmd.ID, text)
 		} else {
+			if !r.terminalTurns.IsStarted(cmd.ID) && time.Since(cmd.LaunchedAt) >= r.terminalTurns.timeout {
+				r.logger.Warn("a turn was not typed: the harness has sent no hook yet", "reason", daemonlog.Timeout, "agentId", agentID, "commandId", cmd.ID)
+				return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,
+					"The text was not typed: the agent's harness has not started yet. Its terminal may show a sign-in or trust dialog that a person has to answer. Send it again after that.")
+			}
 			// The text may wait for the input line. Hooks and the other agents need r.mu meanwhile.
 			r.mu.Unlock()
 			typed := r.terminalTurns.Type(cmd.ID, text)
@@ -700,6 +708,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 				CommandID: cmd.ID,
 				Kind:      cmd.Kind.String(),
 				Restarted: false,
+				Held:      r.terminalTurns.Holds(cmd.ID),
 			}, nil
 		}
 	}
@@ -1020,7 +1029,7 @@ func (r *AgentRuntime) Environment(agentID string) (map[string]string, bool) {
 }
 
 // Tag attaches agentId to an AgentActivity frame, releases held terminal turns on
-// SessionStart, forgets them on ENDED, and keeps the agent's sessionId current.
+// the first hook, forgets them on ENDED, and keeps the agent's sessionId current.
 func (r *AgentRuntime) Tag(msg Message) Message {
 	activity, ok := msg.(AgentActivity)
 	if !ok || activity.AgentID != nil {
@@ -1035,13 +1044,15 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 	}
 	switch V(activity.HookEvent) {
 	case "SessionStart", "UserPromptSubmit", "PreInvocation", "Stop", "StopFailure":
-		r.terminalTurns.Started(commandID)
+		if !activity.Synthetic {
+			r.terminalTurns.Started(commandID)
+		}
 	}
 	if V(activity.State) == StateEnded {
 		r.terminalTurns.Forget(commandID)
 	}
 	agent := r.agents[agentID]
-	fresh := agent != nil && agent.observeHook(commandID, activity)
+	fresh := agent != nil && !activity.Synthetic && agent.observeHook(commandID, activity)
 	if fresh {
 		r.heardLocked(agent, commandID, activity)
 	}
@@ -1196,6 +1207,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	agent.carriedName = carried
 	r.writeMetadata(agent)
 	if said != nil {
+		said.gated = r.terminalTurns.Holds(cmd.ID)
 		r.givenLocked(agent, said, cmd.ID)
 	}
 	r.retryHeldLocked(agent)
@@ -1215,8 +1227,9 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 }
 
 // watchAgyReady waits for an interactive Antigravity terminal launched without an opening prompt
-// to render its TUI and then emits a synthetic SessionStart so the UI leaves STARTING and held
-// platform turns can be typed. No-op if the command exits or a real hook arrives first.
+// to render its TUI and then emits a synthetic SessionStart so the UI leaves STARTING. Held turns wait
+// on for a real hook: what was rendered may be a dialog. No-op if the command exits or a real hook
+// arrives first.
 func (r *AgentRuntime) watchAgyReady(agent *runtimeAgent, commandID, sessionID string) {
 	if r.registry == nil || !r.registry.AwaitOutput(commandID, 0, r.terminalTurns.timeout) {
 		return
@@ -1235,16 +1248,6 @@ func (r *AgentRuntime) watchAgyReady(agent *runtimeAgent, commandID, sessionID s
 		return
 	}
 	r.onAgyReady(commandID, sessionID)
-
-	r.mu.Lock()
-	hasHeld := !r.closed && r.agents[agent.agentID] == agent && agent.commandID == commandID && len(agent.person.held) > 0
-	if hasHeld {
-		r.retryHeldLocked(agent)
-	}
-	r.mu.Unlock()
-	if hasHeld {
-		r.typeHeld(agent)
-	}
 }
 
 // restored makes the span of a session's restore, from the first question to the host until the start
@@ -1526,12 +1529,14 @@ func optStrPtr(s string) *string {
 // --- TerminalTurnGate ---
 
 type heldTurns struct {
-	turns    []string
-	fallback *time.Timer
+	turns   []string
+	overdue *time.Timer
 }
 
-// TerminalTurnGate holds typed turns for an interactive harness until its first
-// SessionStart hook (or timeout), then types them in order on a background goroutine.
+// TerminalTurnGate holds typed turns for an interactive harness until its first hook, then types them
+// in order on a background goroutine. Without a hook they wait on: Claude Code and Kimi send their
+// SessionStart once the sign-in and trust dialogs of a start are over, and an Enter could answer one.
+// Antigravity sends its first hook with its first turn.
 type TerminalTurnGate struct {
 	typist  func(commandID, text string) commands.GuardedInput
 	timeout time.Duration
@@ -1577,7 +1582,7 @@ func (g *TerminalTurnGate) Type(commandID, text string) commands.GuardedInput {
 		h = &heldTurns{}
 		g.held[commandID] = h
 		d := max(time.Millisecond, g.timeout)
-		h.fallback = time.AfterFunc(d, func() { g.timedOut(commandID, h) })
+		h.overdue = time.AfterFunc(d, func() { g.timedOut(commandID, h) })
 	}
 	h.turns = append(h.turns, text)
 	g.mu.Unlock()
@@ -1612,15 +1617,22 @@ func (g *TerminalTurnGate) Forget(commandID string) {
 	delete(g.held, commandID)
 	g.mu.Unlock()
 	if h != nil {
-		if h.fallback != nil {
-			h.fallback.Stop()
+		if h.overdue != nil {
+			h.overdue.Stop()
 		}
 		g.logger.Warn("command ended before harness started; dropped held turns", "reason", daemonlog.CommandEnded,
 			"commandId", commandID, "count", len(h.turns))
 	}
 }
 
-// IsStarted reports whether commandID has seen SessionStart (or timed out).
+// Holds reports whether turns wait for commandID's first hook.
+func (g *TerminalTurnGate) Holds(commandID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held[commandID] != nil
+}
+
+// IsStarted reports whether a hook of commandID's harness has come.
 func (g *TerminalTurnGate) IsStarted(commandID string) bool {
 	g.mu.Lock()
 	_, ok := g.started[commandID]
@@ -1628,13 +1640,13 @@ func (g *TerminalTurnGate) IsStarted(commandID string) bool {
 	return ok
 }
 
-// Close cancels all fallback timers.
+// Close cancels all timers.
 func (g *TerminalTurnGate) Close() {
 	g.mu.Lock()
 	g.closed = true
 	for id, h := range g.held {
-		if h.fallback != nil {
-			h.fallback.Stop()
+		if h.overdue != nil {
+			h.overdue.Stop()
 		}
 		delete(g.held, id)
 	}
@@ -1649,9 +1661,8 @@ func (g *TerminalTurnGate) timedOut(commandID string, expected *heldTurns) {
 	}
 	count := len(expected.turns)
 	g.mu.Unlock()
-	g.logger.Warn("no SessionStart received within timeout; typing held turns anyway", "reason", daemonlog.Timeout,
+	g.logger.Warn("no hook from the harness yet; its turns stay held until one comes", "reason", daemonlog.Timeout,
 		"commandId", commandID, "timeout", g.timeout, "count", count)
-	g.flush(commandID)
 }
 
 func (g *TerminalTurnGate) flush(commandID string) {
@@ -1665,8 +1676,8 @@ func (g *TerminalTurnGate) flush(commandID string) {
 	delete(g.held, commandID)
 	typist := g.typist
 	g.mu.Unlock()
-	if h.fallback != nil {
-		h.fallback.Stop()
+	if h.overdue != nil {
+		h.overdue.Stop()
 	}
 	for _, text := range h.turns {
 		typed, warned := typist(commandID, text), false

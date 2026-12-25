@@ -23,6 +23,7 @@ type ptyHarness struct {
 	entered  string
 	launches int
 	script   string // of the last launch
+	first    string // shell code that runs before the prompt
 }
 
 func (p *ptyHarness) LaunchAgent(
@@ -31,7 +32,7 @@ func (p *ptyHarness) LaunchAgent(
 ) (commands.Command, error) {
 	p.launches++
 	p.script = asked
-	script := `echo READY; while IFS= read -r l; do printf '%s\n' "$l" >> '` + p.entered + `'; done`
+	script := p.first + `echo READY; while IFS= read -r l; do printf '%s\n' "$l" >> '` + p.entered + `'; done`
 	return p.CommandsAgentCommands.LaunchAgent(name, script, interactive, environment, commandID, session, onExit, agent)
 }
 
@@ -44,6 +45,23 @@ func (p *ptyHarness) lines() []string {
 
 // workAgent is a started work agent in a PTY. send hears its frames, as the control socket does.
 func workAgent(t *testing.T, send func(rt *AgentRuntime, activity AgentActivity)) (*AgentRuntime, *HookWebhook, *ptyHarness, string) {
+	t.Helper()
+	rt, hooks, pty := ptyRuntime(t, send)
+	started, err := rt.Start(AgentStartRequest{AgentID: "one", WorkID: "qits-1", EntityID: "qits-1", WrapperBranch: "ticket/qits-1",
+		Surface: apigen.AgentSurfaceWorkspaceChat, Mode: apigen.AgentLaunchModeInteractive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.registry.AwaitOutput(started.CommandID, 0, 5*time.Second)
+	hooks.Handle("SessionStart", mustRawMap(t, `{"source":"startup"}`), started.CommandID)
+	for !rt.terminalTurns.IsStarted(started.CommandID) {
+		time.Sleep(time.Millisecond)
+	}
+	return rt, hooks, pty, started.CommandID
+}
+
+// ptyRuntime is a runtime whose interactive agents run in a PTY. send hears their frames.
+func ptyRuntime(t *testing.T, send func(rt *AgentRuntime, activity AgentActivity)) (*AgentRuntime, *HookWebhook, *ptyHarness) {
 	t.Helper()
 	fx := covARSetupRepo(t)
 	rt, store, reg, _, _ := covARNewHarness(t, fx, nil, nil, false)
@@ -59,17 +77,7 @@ func workAgent(t *testing.T, send func(rt *AgentRuntime, activity AgentActivity)
 		OnActivity: rt.OnActivity,
 	})
 	t.Cleanup(hooks.Close)
-	started, err := rt.Start(AgentStartRequest{AgentID: "one", WorkID: "qits-1", EntityID: "qits-1", WrapperBranch: "ticket/qits-1",
-		Surface: apigen.AgentSurfaceWorkspaceChat, Mode: apigen.AgentLaunchModeInteractive})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg.AwaitOutput(started.CommandID, 0, 5*time.Second)
-	hooks.Handle("SessionStart", mustRawMap(t, `{"source":"startup"}`), started.CommandID)
-	for !rt.terminalTurns.IsStarted(started.CommandID) {
-		time.Sleep(time.Millisecond)
-	}
-	return rt, hooks, pty, started.CommandID
+	return rt, hooks, pty
 }
 
 // A turn's end releases a pending /rename and the platform's message at the same time. Each has to

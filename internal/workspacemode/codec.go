@@ -163,6 +163,8 @@ type AgentActivity struct {
 	Seq          uint64
 	Prompt       string
 	Notification string
+	// Synthetic: no hook of the harness, only what is shown of it (HookWebhook.SyntheticSessionStart).
+	Synthetic bool
 }
 
 // AgentBranchPushed reports a branch pushed for an agent.

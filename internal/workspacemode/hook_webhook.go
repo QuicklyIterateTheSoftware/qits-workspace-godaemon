@@ -70,7 +70,7 @@ type HookWebhookOptions struct {
 	// field style decides (camelCase hookEventName/conversationId indicates Antigravity).
 	IsClaude func(commandID string) bool
 	Now      func() time.Time
-	Logger               *slog.Logger
+	Logger   *slog.Logger
 	// Launches serves the registration of programs for telemetry; none when nil.
 	Launches http.HandlerFunc
 }
@@ -224,7 +224,9 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 
 // SyntheticSessionStart emits an IDLE SessionStart frame for commandID only if no hook has been
 // seen for commandID yet. Used for harnesses like Antigravity whose SessionStart does not fire
-// until the first model invocation (or at all on --conversation resume).
+// until the first model invocation (or at all on --conversation resume). It changes only the state
+// that is shown: the harness may show a sign-in dialog, so it allows no typing and OnHook does not
+// hear it (qits-5269).
 func (h *HookWebhook) SyntheticSessionStart(commandID, sessionID string) bool {
 	body := map[string]json.RawMessage{
 		"source": json.RawMessage(`"startup"`),
@@ -237,7 +239,7 @@ func (h *HookWebhook) SyntheticSessionStart(commandID, sessionID string) bool {
 	return h.handle("SessionStart", body, commandID, true)
 }
 
-func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, onlyIfUnseen bool) bool {
+func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, synthetic bool) bool {
 	if isJavaBlank(commandID) {
 		return false
 	}
@@ -246,7 +248,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		h.mu.Unlock()
 		return false
 	}
-	if onlyIfUnseen {
+	if synthetic {
 		if _, seen := h.seenCommands[commandID]; seen {
 			h.mu.Unlock()
 			return false
@@ -258,7 +260,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	h.mu.Unlock()
 
 	claude := h.isClaudeCommand(commandID, body)
-	if h.onHook != nil {
+	if h.onHook != nil && !synthetic {
 		h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
 	}
 	state := mapHookState(hookEvent)
@@ -341,6 +343,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		At:             h.now().UnixMilli(),
 		AwaitingInput:  awaiting,
 		BackgroundWork: boolPtr(bg),
+		Synthetic:      synthetic,
 	}
 	if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" {
 		activity.Prompt = rawJSONString(body, "prompt")
