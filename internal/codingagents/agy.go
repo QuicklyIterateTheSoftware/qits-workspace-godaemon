@@ -135,7 +135,7 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 		cmd.WriteString(" --remote-control")
 	}
 	a.appendCommonFlags(&cmd)
-	a.appendSettings(&cmd)
+	a.appendSettings(&cmd, true)
 	if strings.TrimSpace(a.initialContext) != "" {
 		cmd.WriteString(" -i ")
 		cmd.WriteString(shellQuote(a.initialContext))
@@ -162,7 +162,7 @@ func (a *AgyCodeAgent) Run(prompt string) (LaunchSpec, error) {
 		cmd.WriteString(" --output-format stream-json")
 	}
 	a.appendCommonFlags(&cmd)
-	a.appendSettings(&cmd)
+	a.appendSettings(&cmd, false)
 	cmd.WriteString(" -p=")
 	cmd.WriteString(shellQuote(prompt))
 	script.WriteByte('\n')
@@ -186,7 +186,7 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 	}
 	cmd.WriteString(" --input-format stream-json --output-format stream-json")
 	a.appendCommonFlags(&cmd)
-	a.appendSettings(&cmd)
+	a.appendSettings(&cmd, false)
 	cmd.WriteString(" -p=''")
 	script.WriteByte('\n')
 	script.WriteString(cmd.String())
