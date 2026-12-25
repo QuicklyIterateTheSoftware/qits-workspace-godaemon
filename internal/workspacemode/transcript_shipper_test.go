@@ -119,3 +119,61 @@ func TestTranscriptShipperRejectsOutsideRoot(t *testing.T) {
 		t.Fatal("expected transcript outside roots to be ignored")
 	}
 }
+
+func TestTranscriptShipperResolvesAgyPerLaunchSymlink(t *testing.T) {
+	sharedHome := t.TempDir()
+	realAgyDir := filepath.Join(sharedHome, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(realAgyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	perLaunchHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(perLaunchHome, ".gemini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realAgyDir, filepath.Join(perLaunchHome, ".gemini", "antigravity-cli")); err != nil {
+		t.Fatal(err)
+	}
+
+	const sid = "44444444-5555-6666-7777-888888888888"
+	symlinkedTranscript := filepath.Join(perLaunchHome, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+	realTranscript := filepath.Join(realAgyDir, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+
+	var chunks []TranscriptChunk
+	shipper := NewTranscriptShipper(
+		func(c TranscriptChunk) bool {
+			chunks = append(chunks, c)
+			return true
+		},
+		nil,
+		[]string{sharedHome},
+	)
+
+	// SessionStart may fire before the transcript file exists on disk; parent symlink still resolves under sharedHome.
+	shipper.Observe(AgentActivity{
+		AgentID:        S("agent-agy"),
+		CommandID:      S("cmd-agy"),
+		SessionID:      S(sid),
+		State:          S(StateIdle),
+		HookEvent:      S("SessionStart"),
+		TranscriptPath: S(symlinkedTranscript),
+	})
+	if shipper.SessionCount() != 1 {
+		t.Fatalf("expected symlinked AGY transcript under sharedHome accepted, got %d sessions", shipper.SessionCount())
+	}
+
+	// Write transcript to the real shared volume and delete the per-launch temp home (simulating agy EXIT trap).
+	if err := os.MkdirAll(filepath.Dir(realTranscript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realTranscript, []byte("{\"step_index\":1,\"type\":\"USER_INPUT\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(perLaunchHome); err != nil {
+		t.Fatal(err)
+	}
+
+	shipper.Poll()
+	if len(chunks) != 1 || V(chunks[0].SessionID) != sid || chunks[0].Data != "{\"step_index\":1,\"type\":\"USER_INPUT\"}\n" {
+		t.Fatalf("expected AGY transcript shipped from resolved sharedHome path after temp home removal, got %+v", chunks)
+	}
+}

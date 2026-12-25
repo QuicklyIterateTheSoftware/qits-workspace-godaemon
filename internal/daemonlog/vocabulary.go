@@ -56,5 +56,5 @@ var ExportedKeys = []string{
 // LocalKeys are the attributes that stay in the container's own log.
 var LocalKeys = []string{
 	"addr", "base", "claudeMount", "configKeys", "directory", "err", "file", "library", "localAddr",
-	"nonce", "panic", "path", "plugin", "remoteArchive", "remoteSession", "stack", "target",
+	"nonce", "panic", "path", "plugin", "remoteArchive", "remoteSession", "resolved", "stack", "target",
 }

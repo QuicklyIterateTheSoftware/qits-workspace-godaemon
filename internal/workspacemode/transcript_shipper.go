@@ -184,7 +184,7 @@ func NewTranscriptShipperWithLimits(
 		if err != nil {
 			continue
 		}
-		normRoots = append(normRoots, filepath.Clean(abs))
+		normRoots = append(normRoots, resolveExistingPath(filepath.Clean(abs)))
 	}
 	return &TranscriptShipper{
 		send:            send,
@@ -510,13 +510,40 @@ func (ts *TranscriptShipper) validateTranscriptPath(reported string) string {
 	if !strings.HasSuffix(filepath.Base(cleaned), ".jsonl") {
 		return ""
 	}
+	resolved := resolveExistingPath(cleaned)
 	for _, root := range ts.roots {
-		if cleaned != root && strings.HasPrefix(cleaned, root+string(filepath.Separator)) {
-			return cleaned
+		if resolved != root && strings.HasPrefix(resolved, root+string(filepath.Separator)) {
+			return resolved
 		}
 	}
-	ts.logger.Debug("transcript path outside harness config directories; not shipped", "path", cleaned)
+	ts.logger.Debug("transcript path outside harness config directories; not shipped", "path", cleaned, "resolved", resolved)
 	return ""
+}
+
+// resolveExistingPath resolves symlinks in path, walking up to the deepest existing ancestor when
+// the target file itself does not yet exist (e.g. SessionStart reported before first write).
+func resolveExistingPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	cur := path
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+	}
 }
 
 func transcriptSizeOf(path string) int64 {

@@ -188,7 +188,9 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		p.idle, p.interrupts = false, r.registry.Interrupts(commandID)
 	}
 	r.interruptedLocked(agent, commandID) // it came before this hook
-	if cmd, _ := r.store.Find(commandID); !isClaude(cmd) {
+	cmd, _ := r.store.Find(commandID)
+	claude := isClaude(cmd)
+	if !claude {
 		// Another harness sends no hook that tells more of a dialog's end.
 		switch hook.Event {
 		case "UserPromptSubmit", "PreInvocation", "Stop", "StopFailure":
@@ -248,7 +250,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 			}
 			r.unnamedEndedLocked(p, commandID)
 		}
-		if away = ""; hook.Unwatched {
+		if away = ""; claude && hook.Unwatched {
 			away = apigen.AgentTurnResultReasonBackgroundWork.String()
 		}
 	case "SessionEnd":
