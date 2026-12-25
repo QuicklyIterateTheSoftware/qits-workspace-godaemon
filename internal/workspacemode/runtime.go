@@ -78,6 +78,7 @@ type Runtime struct {
 	checkout         *follower.CheckoutFollower
 	otherProjects    *OtherProjects
 	agentConfigs     *AgentConfigCheckout
+	commandsStore    *commands.CommandStore
 	commandsRegistry *commands.CommandRegistry
 	agents           *AgentRuntime
 	transcriptTail   *codingagents.AgentTranscriptTailService
@@ -257,6 +258,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		BackgroundShellGrace: r.cfg.BackgroundShellGrace,
 		BackgroundWorkGrace:  r.cfg.BackgroundWorkGrace,
 		StoppedByDaemon:      r.harnessStoppedByDaemon,
+		IsClaude:             r.commandIsClaude,
 		Logger:               r.logger,
 	})
 	if err := r.hooks.Start(); err != nil {
@@ -560,6 +562,7 @@ func (r *Runtime) wireCommands(worktrees *AgentWorktrees) {
 	cmdSvc := commands.NewCommandService(store, cmdReg, lifecycle, logs, wsCtx, noActions{})
 
 	r.mu.Lock()
+	r.commandsStore = store
 	r.commandsRegistry = cmdReg
 	r.mu.Unlock()
 
@@ -611,6 +614,7 @@ func (r *Runtime) wireAgents(
 		ClaudeMount:  r.cfg.ClaudeMount,
 		ReadyTimeout: r.cfg.AgentReadyTimeout,
 		InFlight:     r.harnessInFlight,
+		OnAgyReady:   r.synthesizeAgySessionStart,
 		Configs:      agentConfigs,
 		Plugins:      pluginServiceCache{svc: plugins},
 		Logger:       r.logger,
@@ -773,6 +777,26 @@ func (r *Runtime) harnessStoppedByDaemon(commandID string) bool {
 	ag := r.agents
 	r.mu.RUnlock()
 	return ag != nil && ag.StoppedByDaemon(commandID)
+}
+
+func (r *Runtime) commandIsClaude(commandID string) bool {
+	r.mu.RLock()
+	store := r.commandsStore
+	r.mu.RUnlock()
+	if store == nil {
+		return true
+	}
+	cmd, ok := store.Find(commandID)
+	if !ok {
+		return true
+	}
+	return isClaude(cmd)
+}
+
+func (r *Runtime) synthesizeAgySessionStart(commandID, sessionID string) {
+	if r.hooks != nil {
+		r.hooks.SyntheticSessionStart(commandID, sessionID)
+	}
 }
 
 func (r *Runtime) harnessInFlight(commandID string) bool {

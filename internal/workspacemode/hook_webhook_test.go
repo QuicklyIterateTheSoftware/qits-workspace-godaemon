@@ -285,10 +285,43 @@ func TestHookWebhookAntigravityCamelCasePayloads(t *testing.T) {
 		!strings.HasSuffix(V(sent[0].TranscriptPath), "transcript.jsonl") {
 		t.Fatalf("unexpected SessionStart frame: %+v", sent[0])
 	}
-	if V(sent[1].State) != StateBusy || sent[1].Prompt != "Fix the tests" {
+	if V(sent[1].State) != StateBusy || sent[1].Prompt != "Fix the tests" ||
+		sent[1].AwaitingInput == nil || *sent[1].AwaitingInput {
 		t.Fatalf("unexpected PreInvocation frame: %+v", sent[1])
 	}
-	if V(sent[2].State) != StateIdle {
+	if V(sent[2].State) != StateIdle || sent[2].AwaitingInput == nil || !*sent[2].AwaitingInput ||
+		sent[2].BackgroundWork == nil || *sent[2].BackgroundWork {
 		t.Fatalf("unexpected Stop frame: %+v", sent[2])
+	}
+}
+
+func TestHookWebhookSyntheticSessionStartOnlyWhenUnseen(t *testing.T) {
+	var sent []AgentActivity
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send:     func(m Message) { sent = append(sent, m.(AgentActivity)) },
+		IsClaude: func(string) bool { return false },
+		Now:      func() time.Time { return time.UnixMilli(12000) },
+	})
+	defer hw.Close()
+
+	// Unseen command -> emits IDLE SessionStart with resumed sessionId.
+	if !hw.SyntheticSessionStart("cmd-fresh", "22222222-3333-4444-5555-666666666666") {
+		t.Fatal("expected SyntheticSessionStart to fire for unseen command")
+	}
+	if len(sent) != 1 || V(sent[0].State) != StateIdle || V(sent[0].HookEvent) != "SessionStart" ||
+		V(sent[0].SessionID) != "22222222-3333-4444-5555-666666666666" {
+		t.Fatalf("unexpected synthetic SessionStart frame: %+v", sent)
+	}
+	// Second synthetic call for same command is a no-op.
+	if hw.SyntheticSessionStart("cmd-fresh", "22222222-3333-4444-5555-666666666666") {
+		t.Fatal("expected second SyntheticSessionStart to be ignored")
+	}
+	// Command that already fired PreInvocation -> synthetic SessionStart must not overwrite BUSY.
+	hw.HandleRaw("cmd-busy", []byte(`{"hookEventName":"PreInvocation","conversationId":"33333333-4444-5555-6666-777777777777","lastUserInput":"hi"}`))
+	if hw.SyntheticSessionStart("cmd-busy", "33333333-4444-5555-6666-777777777777") {
+		t.Fatal("expected SyntheticSessionStart to be ignored after PreInvocation")
+	}
+	if len(sent) != 2 || V(sent[1].State) != StateBusy {
+		t.Fatalf("unexpected frames: %+v", sent)
 	}
 }

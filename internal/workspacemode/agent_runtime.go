@@ -37,7 +37,10 @@ const (
 	WorktreeWrapperEnvVar  = "QITS_WORKTREE_WRAPPER"
 	// WorktreeCommandsEnvVar switches the `qits worktree` commands off when "false".
 	WorktreeCommandsEnvVar = "QITS_WORKTREE_COMMANDS"
-	runCommandBufSize      = 4096
+	// DefaultAgyReadySettle is how long after an interactive Antigravity terminal's first PTY output
+	// the daemon waits before synthesizing an IDLE SessionStart when no hook has arrived yet.
+	DefaultAgyReadySettle = 2 * time.Second
+	runCommandBufSize     = 4096
 )
 
 var runtimeSessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -242,7 +245,9 @@ type AgentRuntime struct {
 	inFlight      func(commandID string) bool
 	logger        *slog.Logger
 	spans         *telemetry.Spans
-	heldTurnRetry time.Duration
+	heldTurnRetry  time.Duration
+	onAgyReady     func(commandID, sessionID string)
+	agyReadySettle time.Duration
 
 	messagePatience time.Duration
 
@@ -274,6 +279,11 @@ type AgentRuntimeConfig struct {
 	Spans        *telemetry.Spans
 	// HeldTurnRetry is how often a turn held for a person is tried again.
 	HeldTurnRetry time.Duration
+	// OnAgyReady is called once an interactive Antigravity terminal launched without an opening
+	// prompt has produced PTY output and settled, so a synthetic SessionStart can clear STARTING.
+	OnAgyReady func(commandID, sessionID string)
+	// AgyReadySettle overrides DefaultAgyReadySettle when positive.
+	AgyReadySettle time.Duration
 }
 
 // NewAgentRuntime constructs an AgentRuntime.
@@ -294,23 +304,29 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	agyReadySettle := cfg.AgyReadySettle
+	if agyReadySettle <= 0 {
+		agyReadySettle = DefaultAgyReadySettle
+	}
 	r := &AgentRuntime{
-		worktrees:     cfg.Worktrees,
-		readOnly:      cfg.ReadOnly,
-		store:         cfg.Store,
-		registry:      cfg.Registry,
-		commands:      cfg.Commands,
-		factory:       cfg.Factory,
-		claudeMount:   cfg.ClaudeMount,
-		sessionFiles:  NewSessionFiles(cfg.ClaudeMount),
-		images:        NewAgentImages(cfg.ImagesDir),
-		terminalTurns: NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
-		configs:       cfg.Configs,
-		plugins:       cfg.Plugins,
-		inFlight:      inFlight,
-		logger:        logger,
-		spans:         cfg.Spans,
-		heldTurnRetry: heldTurnRetry,
+		worktrees:      cfg.Worktrees,
+		readOnly:       cfg.ReadOnly,
+		store:          cfg.Store,
+		registry:       cfg.Registry,
+		commands:       cfg.Commands,
+		factory:        cfg.Factory,
+		claudeMount:    cfg.ClaudeMount,
+		sessionFiles:   NewSessionFiles(cfg.ClaudeMount),
+		images:         NewAgentImages(cfg.ImagesDir),
+		terminalTurns:  NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
+		configs:        cfg.Configs,
+		plugins:        cfg.Plugins,
+		inFlight:       inFlight,
+		logger:         logger,
+		spans:          cfg.Spans,
+		heldTurnRetry:  heldTurnRetry,
+		onAgyReady:     cfg.OnAgyReady,
+		agyReadySettle: agyReadySettle,
 
 		messagePatience: DefaultMessagePatience,
 
@@ -1017,9 +1033,11 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.mu.Unlock()
 		return msg
 	}
-	if V(activity.HookEvent) == "SessionStart" {
+	switch V(activity.HookEvent) {
+	case "SessionStart", "UserPromptSubmit", "PreInvocation", "Stop", "StopFailure":
 		r.terminalTurns.Started(commandID)
-	} else if V(activity.State) == StateEnded {
+	}
+	if V(activity.State) == StateEnded {
 		r.terminalTurns.Forget(commandID)
 	}
 	agent := r.agents[agentID]
@@ -1181,6 +1199,9 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		r.givenLocked(agent, said, cmd.ID)
 	}
 	r.retryHeldLocked(agent)
+	if agent.harness == apigen.AgentTypeAgy && cmd.Kind == apigen.CommandKindTerminal && isJavaBlank(opening) && r.onAgyReady != nil {
+		go r.watchAgyReady(agent, cmd.ID, agent.sessionID)
+	}
 	span.Set("harness", agent.harness.String(), "commandId", cmd.ID, "sessionId", agent.sessionID)
 	span.Succeed()
 	return AgentStarted{
@@ -1191,6 +1212,39 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		Resumed:   resume,
 		SessionID: optStrPtr(agent.sessionID),
 	}, nil
+}
+
+// watchAgyReady waits for an interactive Antigravity terminal launched without an opening prompt
+// to render its TUI and then emits a synthetic SessionStart so the UI leaves STARTING and held
+// platform turns can be typed. No-op if the command exits or a real hook arrives first.
+func (r *AgentRuntime) watchAgyReady(agent *runtimeAgent, commandID, sessionID string) {
+	if r.registry == nil || !r.registry.AwaitOutput(commandID, 0, r.terminalTurns.timeout) {
+		return
+	}
+	timer := time.NewTimer(r.agyReadySettle)
+	defer timer.Stop()
+	<-timer.C
+
+	r.mu.Lock()
+	alive := !r.closed && r.agents[agent.agentID] == agent && agent.commandID == commandID && r.runningLocked(agent) != nil
+	if alive && sessionID == "" {
+		sessionID = agent.sessionID
+	}
+	r.mu.Unlock()
+	if !alive {
+		return
+	}
+	r.onAgyReady(commandID, sessionID)
+
+	r.mu.Lock()
+	hasHeld := !r.closed && r.agents[agent.agentID] == agent && agent.commandID == commandID && len(agent.person.held) > 0
+	if hasHeld {
+		r.retryHeldLocked(agent)
+	}
+	r.mu.Unlock()
+	if hasHeld {
+		r.typeHeld(agent)
+	}
 }
 
 // restored makes the span of a session's restore, from the first question to the host until the start

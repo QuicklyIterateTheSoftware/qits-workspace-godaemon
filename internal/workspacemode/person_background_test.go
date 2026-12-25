@@ -1,10 +1,12 @@
 package workspacemode
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
 // stops ends a turn beside background work of these types.
@@ -250,13 +252,77 @@ func TestADialogEndsWithItsHarness(t *testing.T) {
 	s.submitted("second")
 }
 
-// Antigravity starts a turn with PreInvocation, and says nothing of background work when it ends.
-func TestAntigravityWorksFromPreInvocation(t *testing.T) {
-	s := newPersonSession(t)
-	s.starts()
-	s.hook("PreInvocation", `"lastUserInput":"hello"`)
-	s.says("m1", apigen.AgentTurnResultReasonWorking.String())
-	s.hook("Stop", ``)
-	s.says("m1", apigen.AgentTurnResultReasonBackgroundWork.String())
-	s.submitted()
+// Antigravity starts a turn with PreInvocation and sends no background_tasks/session_crons on Stop,
+// so Stop returns the terminal to its prompt and delivers held turns; without an opening prompt,
+// watchAgyReady synthesizes SessionStart once PTY output settles so the agent leaves STARTING.
+func TestAntigravityWorksFromPreInvocationAndDeliversOnStop(t *testing.T) {
+	t.Run("agy startup readiness and stop delivery", func(t *testing.T) {
+		s := &personSession{t: t}
+		s.rt, s.fake, _ = adhocRuntime(t)
+		s.rt.agyReadySettle = 20 * time.Millisecond
+		var mu sync.Mutex
+		var activities []AgentActivity
+		s.hooks = NewHookWebhook(HookWebhookOptions{
+			Send: func(m Message) {
+				tagged := s.rt.Tag(m)
+				if act, ok := tagged.(AgentActivity); ok {
+					mu.Lock()
+					activities = append(activities, act)
+					mu.Unlock()
+				}
+			},
+			OnHook:               s.rt.ObserveHook,
+			BackgroundShellGrace: 200 * time.Millisecond,
+			IsClaude: func(id string) bool {
+				cmd, ok := s.rt.store.Find(id)
+				return !ok || isClaude(cmd)
+			},
+		})
+		s.rt.onAgyReady = func(commandID, sessionID string) {
+			s.hooks.SyntheticSessionStart(commandID, sessionID)
+		}
+		t.Cleanup(s.hooks.Close)
+		t.Cleanup(s.rt.registry.TerminateAll)
+		t.Cleanup(s.rt.Close)
+
+		s.fake.onLaunch = func(cmd commands.Command) {
+			s.terminal(cmd.ID)
+		}
+		req := adhocStart("one")
+		req.Harness = apigen.AgentTypeAgy
+		if _, err := s.rt.Start(req); err != nil {
+			t.Fatal(err)
+		}
+
+		// Wait for synthetic SessionStart (IDLE) to fire after PTY output settles.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mu.Lock()
+			gotIdle := len(activities) > 0 && V(activities[0].State) == StateIdle && V(activities[0].HookEvent) == "SessionStart"
+			mu.Unlock()
+			if gotIdle {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for synthetic AGY SessionStart IDLE frame")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// PreInvocation puts the terminal in WORKING, holding a new message; Stop releases and types it.
+		s.hook("PreInvocation", `"lastUserInput":"hello"`)
+		s.says("m1", apigen.AgentTurnResultReasonWorking.String())
+		s.hook("Stop", ``)
+		s.submitted("text m1")
+	})
+
+	t.Run("claude Stop without background_tasks still holds as BACKGROUND_WORK", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.starts()
+		s.works()
+		s.says("m1", apigen.AgentTurnResultReasonWorking.String())
+		s.hook("Stop", ``)
+		s.says("m1", apigen.AgentTurnResultReasonBackgroundWork.String())
+		s.submitted()
+	})
 }

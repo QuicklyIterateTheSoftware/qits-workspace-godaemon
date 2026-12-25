@@ -40,12 +40,14 @@ type HookWebhook struct {
 	backgroundShellGrace time.Duration
 	backgroundWorkGrace  time.Duration
 	stoppedByDaemon      func(commandID string) bool
+	isClaude             func(commandID string) bool
 	now                  func() time.Time
 	logger               *slog.Logger
 	launches             http.HandlerFunc
 
 	mu                  sync.Mutex
 	lastByCommand       map[string]AgentActivity
+	seenCommands        map[string]struct{}
 	graceTimers         map[string]*graceEntry
 	backgroundByCommand map[string]struct{}
 	closed              bool
@@ -64,7 +66,10 @@ type HookWebhookOptions struct {
 	BackgroundShellGrace time.Duration
 	BackgroundWorkGrace  time.Duration
 	StoppedByDaemon      func(commandID string) bool
-	Now                  func() time.Time
+	// IsClaude reports whether commandID is a Claude Code harness. When nil, the hook payload's
+	// field style decides (camelCase hookEventName/conversationId indicates Antigravity).
+	IsClaude func(commandID string) bool
+	Now      func() time.Time
 	Logger               *slog.Logger
 	// Launches serves the registration of programs for telemetry; none when nil.
 	Launches http.HandlerFunc
@@ -81,7 +86,28 @@ type HarnessHook struct {
 	Subagents, Unwatched bool
 }
 
-func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage) HarnessHook {
+func (h *HookWebhook) isClaudeCommand(commandID string, body map[string]json.RawMessage) bool {
+	if h.isClaude != nil {
+		return h.isClaude(commandID)
+	}
+	return !isAgyPayload(body)
+}
+
+func isAgyPayload(body map[string]json.RawMessage) bool {
+	if len(body) == 0 {
+		return false
+	}
+	_, hasSnakeEvent := body["hook_event_name"]
+	_, hasSnakeSession := body["session_id"]
+	if hasSnakeEvent || hasSnakeSession {
+		return false
+	}
+	_, hasCamelEvent := body["hookEventName"]
+	_, hasCamelConv := body["conversationId"]
+	return hasCamelEvent || hasCamelConv
+}
+
+func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage, claude bool) HarnessHook {
 	return HarnessHook{
 		Event:        event,
 		AgentID:      rawJSONString(body, "agent_id"),
@@ -89,8 +115,8 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage)
 		Notification: rawJSONString(body, "notification_type"),
 		Prompt:       cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
 		At:           h.now(),
-		Subagents:    mayHaveBackgroundAgent(body),
-		Unwatched:    unwatchedBackground(body),
+		Subagents:    claude && mayHaveBackgroundAgent(body),
+		Unwatched:    claude && unwatchedBackground(body),
 	}
 }
 
@@ -132,10 +158,12 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		backgroundShellGrace: shellGrace,
 		backgroundWorkGrace:  workGrace,
 		stoppedByDaemon:      stopped,
+		isClaude:             opts.IsClaude,
 		now:                  now,
 		logger:               logger,
 		launches:             opts.Launches,
 		lastByCommand:        make(map[string]AgentActivity),
+		seenCommands:         make(map[string]struct{}),
 		graceTimers:          make(map[string]*graceEntry),
 		backgroundByCommand:  make(map[string]struct{}),
 	}
@@ -191,15 +219,51 @@ func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
 
 // Handle maps one hook event payload to an AgentActivity frame and relays it.
 func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) {
-	if isJavaBlank(commandID) {
-		return
+	h.handle(hookEvent, body, commandID, false)
+}
+
+// SyntheticSessionStart emits an IDLE SessionStart frame for commandID only if no hook has been
+// seen for commandID yet. Used for harnesses like Antigravity whose SessionStart does not fire
+// until the first model invocation (or at all on --conversation resume).
+func (h *HookWebhook) SyntheticSessionStart(commandID, sessionID string) bool {
+	body := map[string]json.RawMessage{
+		"source": json.RawMessage(`"startup"`),
 	}
+	if !isJavaBlank(sessionID) {
+		if raw, err := json.Marshal(sessionID); err == nil {
+			body["session_id"] = raw
+		}
+	}
+	return h.handle("SessionStart", body, commandID, true)
+}
+
+func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, onlyIfUnseen bool) bool {
+	if isJavaBlank(commandID) {
+		return false
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return false
+	}
+	if onlyIfUnseen {
+		if _, seen := h.seenCommands[commandID]; seen {
+			h.mu.Unlock()
+			return false
+		}
+	}
+	if hookEvent != "" {
+		h.seenCommands[commandID] = struct{}{}
+	}
+	h.mu.Unlock()
+
+	claude := h.isClaudeCommand(commandID, body)
 	if h.onHook != nil {
-		h.onHook(commandID, h.harnessHook(hookEvent, body))
+		h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
 	}
 	state := mapHookState(hookEvent)
 	if state == "" {
-		return
+		return true
 	}
 
 	var toSend *AgentActivity
@@ -208,7 +272,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return
+		return false
 	}
 	if hookEvent != "Notification" {
 		h.cancelGraceLocked(commandID)
@@ -217,7 +281,9 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	failed := hookEvent == "StopFailure"
 	isStop := hookEvent == "Stop" || failed
 	var verdict stopVerdict
-	if failed {
+	if failed || (isStop && !claude) {
+		// Non-Claude harnesses (Antigravity, Kimi) do not report background_tasks/session_crons
+		// on Stop; when Stop fires their execution loop has ended and the prompt awaits input.
 		verdict.awaitingNow = boolPtr(true)
 		delete(h.backgroundByCommand, commandID)
 	} else if isStop {
@@ -236,7 +302,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	// dialog can be open after the main turn ended (qits-4736). An idle_prompt Notification
 	// carries nil awaitingInput and must NOT hold a subsequent Stop (qits-1511).
 	current, hasCurrent := h.lastByCommand[commandID]
-	if isStop && hasCurrent && mayHaveBackgroundAgent(body) &&
+	if isStop && hasCurrent && claude && mayHaveBackgroundAgent(body) &&
 		V(current.State) == StateWaiting &&
 		current.AwaitingInput != nil && *current.AwaitingInput {
 		forwardState = V(current.State)
@@ -245,7 +311,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 		}
 		h.mu.Unlock()
 		h.forward(commandID, forwardState)
-		return
+		return true
 	}
 
 	var awaiting *bool
@@ -287,6 +353,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 	}
 	if state == StateEnded {
 		delete(h.lastByCommand, commandID)
+		delete(h.seenCommands, commandID)
 	} else {
 		h.lastByCommand[commandID] = activity
 	}
@@ -299,6 +366,7 @@ func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, 
 
 	h.send(*toSend)
 	h.forward(commandID, forwardState)
+	return true
 }
 
 // Killed relays the terminal end of an agent that died without firing a hook.
@@ -315,6 +383,7 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	delete(h.backgroundByCommand, commandID)
 	last, hadLast := h.lastByCommand[commandID]
 	delete(h.lastByCommand, commandID)
+	delete(h.seenCommands, commandID)
 	var sessionID, transcriptPath *string
 	if hadLast {
 		sessionID = last.SessionID
@@ -481,7 +550,7 @@ func (h *HookWebhook) awaitingInputFor(hookEvent string, body map[string]json.Ra
 		return h.computeStopVerdict(body).awaitingNow
 	case "Notification":
 		return awaitingInputForNotification(body)
-	case "UserPromptSubmit":
+	case "UserPromptSubmit", "PreInvocation":
 		return boolPtr(false)
 	case "SessionEnd":
 		return h.endVerdict(commandID)
