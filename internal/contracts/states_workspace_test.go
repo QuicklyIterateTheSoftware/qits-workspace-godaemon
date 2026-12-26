@@ -32,6 +32,9 @@ const (
 	wsAgentBusy             = "a workspace daemon with an agent busy in the background"
 	wsAgentWithComponent    = "a workspace daemon with an agent whose worktree holds an Angular component"
 	wsSessionFilesGone      = "a workspace daemon with an agent whose session files are gone"
+	wsMemoryFiles           = "a workspace daemon with memory files"
+	wsMemoryFileSkipped     = "a workspace daemon with a memory file that cannot be copied"
+	wsNoMemoryFiles         = "a workspace daemon without memory files"
 )
 
 // Workspace state constants matching qits-workspace-daemon's ProviderStates.java.
@@ -82,6 +85,9 @@ var workspaceStateNames = map[string]bool{
 	wsAgentBusy:             true,
 	wsAgentWithComponent:    true,
 	wsSessionFilesGone:      true,
+	wsMemoryFiles:           true,
+	wsMemoryFileSkipped:     true,
+	wsNoMemoryFiles:         true,
 }
 
 func isWorkspaceState(name string) bool { return workspaceStateNames[name] }
@@ -161,6 +167,7 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 	api := workspacemode.NewWorkspaceAPI(nil)
 	api.WireWorktrees(wt, nil)
 	api.WireCommands(cmdSvc, reg, wsCtx)
+	api.WireMemoryFiles(workspacemode.NewMemoryFiles(claudeMount, nil))
 	api.WireAgents(
 		rt,
 		launch,
@@ -322,6 +329,17 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 		return wsParamsWithCommand(cmdID)
 	case wsSessionFilesGone:
 		i.refuseRestorableStart(t)
+		return wsBaseParams()
+	case wsMemoryFiles:
+		i.writeMemory(t)
+		return wsBaseParams()
+	case wsMemoryFileSkipped:
+		dir := i.writeMemory(t)
+		if err := os.Symlink("MEMORY.md", filepath.Join(dir, "linked.md")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		return wsBaseParams()
+	case wsNoMemoryFiles:
 		return wsBaseParams()
 	default:
 		t.Fatalf("unknown workspace provider state %q", state)
@@ -657,4 +675,22 @@ func (wsEmptyMCP) PlatformHeaders() map[string]string { return nil }
 // Compile-time guard verifying all state constants match the slug list.
 func _() {
 	_ = fmt.Sprint(wsSignedIn)
+}
+
+// writeMemory writes the memory files of the desk and returns their folder.
+func (i *wsInstance) writeMemory(t testing.TB) string {
+	t.Helper()
+	dir := filepath.Join(i.claudeMount, ".claude", "projects", "-workspace", "memory")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir memory: %v", err)
+	}
+	for name, content := range map[string]string{
+		"MEMORY.md":        "- [Short answers](short-answers.md)\n",
+		"short-answers.md": "Answer in one sentence.\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("write memory: %v", err)
+		}
+	}
+	return dir
 }

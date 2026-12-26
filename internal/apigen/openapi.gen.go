@@ -18,7 +18,8 @@ import (
 // caller already named. An unexpected exception is logged in the container and returns
 // "Internal error".
 type Error struct {
-	// `NO_SUCH_AGENT` or `AGENT_NOT_STARTED`; absent on every other answer.
+	// `NO_SUCH_AGENT`, `AGENT_NOT_STARTED`, `NO_SUCH_MEMORY_FILE` or `MEMORY_FILE_CHANGED`;
+	// absent on every other answer.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 }
@@ -1034,6 +1035,61 @@ type OffsetMismatch struct {
 	Size int64 `json:"size"`
 	// Human-readable, and **not** a contract.
 	Message string `json:"message"`
+}
+
+// MemoryFileList is the document's schema.
+type MemoryFileList struct {
+	// A random id that lies on the volume, made with the first list. A new or emptied volume has
+	// another one, so what it lacks was not deleted there.
+	VolumeID string `json:"volumeId"`
+	// False when there are more than 1000 files, of which the first 1000 by path are looked at,
+	// or when a folder could not be read. A file absent from such a list may well exist.
+	Complete bool `json:"complete"`
+	// Sorted by path.
+	Files []MemoryFile `json:"files"`
+	// Paths that exist but cannot be copied: over 1 MiB, not UTF-8, a symlink or anything else
+	// that is no regular file, or unreadable. They are not deleted. Sorted. A name that can be no
+	// `path` is in neither list.
+	Skipped []string `json:"skipped"`
+}
+
+// MemoryFile is the document's schema.
+type MemoryFile struct {
+	Path string `json:"path"`
+	// Lower-case hex over the text with every platform token masked, as `content` has it.
+	Sha256 string `json:"sha256"`
+	// In bytes.
+	Size int64 `json:"size"`
+	// The file's modified time in UTC, cut to milliseconds.
+	ModifiedAt time.Time `json:"modifiedAt"`
+}
+
+// MemoryFileContent is the document's schema.
+type MemoryFileContent struct {
+	Path string `json:"path"`
+	// Lower-case hex over the text with every platform token masked, as `content` has it.
+	Sha256 string `json:"sha256"`
+	// The file's modified time in UTC, cut to milliseconds.
+	ModifiedAt time.Time `json:"modifiedAt"`
+	// The text, with every platform token masked at its own length.
+	Content string `json:"content"`
+}
+
+// MemoryFileWrite is the document's schema.
+type MemoryFileWrite = json.RawMessage
+
+// MemoryFileWritten is the document's schema.
+type MemoryFileWritten struct {
+	Path string `json:"path"`
+	// Lower-case hex over the text with every platform token masked, as `content` has it.
+	Sha256 string `json:"sha256"`
+	// The file's modified time in UTC, cut to milliseconds.
+	ModifiedAt time.Time `json:"modifiedAt"`
+}
+
+// MemoryFileDeleted is the document's schema.
+type MemoryFileDeleted struct {
+	Path string `json:"path"`
 }
 
 // AvailableAgents is the document's schema.
@@ -2645,6 +2701,228 @@ func ComponentMap503(body Error) ComponentMapAnswer {
 	return ComponentMapAnswer{apicall.JSON(503, body)}
 }
 
+// OpListMemoryFiles is the operation listMemoryFiles.
+var OpListMemoryFiles = apicall.Operation{ID: "listMemoryFiles", Pattern: "GET /workspaces/container/{workspaceId}/memory-files"}
+
+// ListMemoryFilesCall is a call of listMemoryFiles.
+type ListMemoryFilesCall struct{ isListMemoryFilesCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c ListMemoryFilesCall) WorkspaceID() string {
+	return c.isListMemoryFilesCall.Text("path", "workspaceId")
+}
+
+// ListMemoryFilesAnswer is an answer of listMemoryFiles. Only the functions below make one.
+type ListMemoryFilesAnswer struct{ isListMemoryFilesAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ListMemoryFilesAnswer) With(name, value string) ListMemoryFilesAnswer {
+	return ListMemoryFilesAnswer{a.isListMemoryFilesAnswer.With(name, value)}
+}
+
+// ListMemoryFiles200 answers 200. The files, and what is left out.
+func ListMemoryFiles200(body MemoryFileList) ListMemoryFilesAnswer {
+	return ListMemoryFilesAnswer{apicall.JSON(200, body)}
+}
+
+// ListMemoryFiles401 answers 401.
+func ListMemoryFiles401(body Error) ListMemoryFilesAnswer {
+	return ListMemoryFilesAnswer{apicall.JSON(401, body)}
+}
+
+// ListMemoryFiles405 answers 405.
+func ListMemoryFiles405(body Error) ListMemoryFilesAnswer {
+	return ListMemoryFilesAnswer{apicall.JSON(405, body)}
+}
+
+// ListMemoryFiles503 answers 503.
+func ListMemoryFiles503(body Error) ListMemoryFilesAnswer {
+	return ListMemoryFilesAnswer{apicall.JSON(503, body)}
+}
+
+// OpReadMemoryFile is the operation readMemoryFile.
+var OpReadMemoryFile = apicall.Operation{ID: "readMemoryFile", Pattern: "GET /workspaces/container/{workspaceId}/memory-files/content"}
+
+// ReadMemoryFileCall is a call of readMemoryFile.
+type ReadMemoryFileCall struct{ isReadMemoryFileCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c ReadMemoryFileCall) WorkspaceID() string {
+	return c.isReadMemoryFileCall.Text("path", "workspaceId")
+}
+
+// Path is the query parameter path. `<folder>/<file>`, each of `[A-Za-z0-9._-]` and at most
+// 255 bytes. The file ends in `.md` and does not start with a dot.
+func (c ReadMemoryFileCall) Path() string { return c.isReadMemoryFileCall.Text("query", "path") }
+
+// ReadMemoryFileAnswer is an answer of readMemoryFile. Only the functions below make one.
+type ReadMemoryFileAnswer struct{ isReadMemoryFileAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ReadMemoryFileAnswer) With(name, value string) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{a.isReadMemoryFileAnswer.With(name, value)}
+}
+
+// ReadMemoryFile200 answers 200. The file.
+func ReadMemoryFile200(body MemoryFileContent) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(200, body)}
+}
+
+// ReadMemoryFile400 answers 400.
+func ReadMemoryFile400(body Error) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(400, body)}
+}
+
+// ReadMemoryFile404 answers 404.
+func ReadMemoryFile404(body Error) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(404, body)}
+}
+
+// ReadMemoryFile409 answers 409.
+func ReadMemoryFile409(body Error) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(409, body)}
+}
+
+// ReadMemoryFile401 answers 401.
+func ReadMemoryFile401(body Error) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(401, body)}
+}
+
+// ReadMemoryFile405 answers 405.
+func ReadMemoryFile405(body Error) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(405, body)}
+}
+
+// ReadMemoryFile503 answers 503.
+func ReadMemoryFile503(body Error) ReadMemoryFileAnswer {
+	return ReadMemoryFileAnswer{apicall.JSON(503, body)}
+}
+
+// OpWriteMemoryFile is the operation writeMemoryFile.
+var OpWriteMemoryFile = apicall.Operation{ID: "writeMemoryFile", Pattern: "PUT /workspaces/container/{workspaceId}/memory-files/content"}
+
+// WriteMemoryFileCall is a call of writeMemoryFile.
+type WriteMemoryFileCall struct{ isWriteMemoryFileCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c WriteMemoryFileCall) WorkspaceID() string {
+	return c.isWriteMemoryFileCall.Text("path", "workspaceId")
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c WriteMemoryFileCall) Body(limit int64) (MemoryFileWrite, error) {
+	return apicall.Body[MemoryFileWrite](c.isWriteMemoryFileCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c WriteMemoryFileCall) ContentType() string { return c.isWriteMemoryFileCall.ContentType() }
+
+// WriteMemoryFileAnswer is an answer of writeMemoryFile. Only the functions below make one.
+type WriteMemoryFileAnswer struct{ isWriteMemoryFileAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a WriteMemoryFileAnswer) With(name, value string) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{a.isWriteMemoryFileAnswer.With(name, value)}
+}
+
+// WriteMemoryFile200 answers 200. The file is in place.
+func WriteMemoryFile200(body MemoryFileWritten) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{apicall.JSON(200, body)}
+}
+
+// WriteMemoryFile400 answers 400.
+func WriteMemoryFile400(body Error) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{apicall.JSON(400, body)}
+}
+
+// WriteMemoryFile409 answers 409.
+func WriteMemoryFile409(body Error) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{apicall.JSON(409, body)}
+}
+
+// WriteMemoryFile401 answers 401.
+func WriteMemoryFile401(body Error) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{apicall.JSON(401, body)}
+}
+
+// WriteMemoryFile405 answers 405.
+func WriteMemoryFile405(body Error) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{apicall.JSON(405, body)}
+}
+
+// WriteMemoryFile503 answers 503.
+func WriteMemoryFile503(body Error) WriteMemoryFileAnswer {
+	return WriteMemoryFileAnswer{apicall.JSON(503, body)}
+}
+
+// OpDeleteMemoryFile is the operation deleteMemoryFile.
+var OpDeleteMemoryFile = apicall.Operation{ID: "deleteMemoryFile", Pattern: "DELETE /workspaces/container/{workspaceId}/memory-files/content"}
+
+// DeleteMemoryFileCall is a call of deleteMemoryFile.
+type DeleteMemoryFileCall struct{ isDeleteMemoryFileCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c DeleteMemoryFileCall) WorkspaceID() string {
+	return c.isDeleteMemoryFileCall.Text("path", "workspaceId")
+}
+
+// Path is the query parameter path. `<folder>/<file>`, each of `[A-Za-z0-9._-]` and at most
+// 255 bytes. The file ends in `.md` and does not start with a dot.
+func (c DeleteMemoryFileCall) Path() string { return c.isDeleteMemoryFileCall.Text("query", "path") }
+
+// ExpectedSha256 is the query parameter expectedSha256. The `sha256` the file must still
+// have.
+func (c DeleteMemoryFileCall) ExpectedSha256() string {
+	return c.isDeleteMemoryFileCall.Text("query", "expectedSha256")
+}
+
+// DeleteMemoryFileAnswer is an answer of deleteMemoryFile. Only the functions below make one.
+type DeleteMemoryFileAnswer struct{ isDeleteMemoryFileAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a DeleteMemoryFileAnswer) With(name, value string) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{a.isDeleteMemoryFileAnswer.With(name, value)}
+}
+
+// DeleteMemoryFile200 answers 200. The file is gone.
+func DeleteMemoryFile200(body MemoryFileDeleted) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(200, body)}
+}
+
+// DeleteMemoryFile400 answers 400.
+func DeleteMemoryFile400(body Error) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(400, body)}
+}
+
+// DeleteMemoryFile404 answers 404.
+func DeleteMemoryFile404(body Error) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(404, body)}
+}
+
+// DeleteMemoryFile409 answers 409.
+func DeleteMemoryFile409(body Error) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(409, body)}
+}
+
+// DeleteMemoryFile401 answers 401.
+func DeleteMemoryFile401(body Error) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(401, body)}
+}
+
+// DeleteMemoryFile405 answers 405.
+func DeleteMemoryFile405(body Error) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(405, body)}
+}
+
+// DeleteMemoryFile503 answers 503.
+func DeleteMemoryFile503(body Error) DeleteMemoryFileAnswer {
+	return DeleteMemoryFileAnswer{apicall.JSON(503, body)}
+}
+
 // CommandsEndpoints are the operations of the tag commands.
 type CommandsEndpoints interface {
 	// ListCommands answers GET /workspaces/container/{workspaceId}/commands.
@@ -2865,5 +3143,42 @@ func RegisterFiles(mux apicall.Mux, h FilesEndpoints, gate apicall.Gate, fail ap
 	mux.Handle(OpComponentMap.Pattern, gate(OpComponentMap, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.ComponentMap(ctx, ComponentMapCall{c})
 		return a.isComponentMapAnswer, err
+	}, options...)))
+}
+
+// MemoryFilesEndpoints are the operations of the tag memory files.
+type MemoryFilesEndpoints interface {
+	// ListMemoryFiles answers GET /workspaces/container/{workspaceId}/memory-files.
+	// The memory files on this workspace's sessions volume (qits-5408).
+	ListMemoryFiles(ctx context.Context, call ListMemoryFilesCall) (ListMemoryFilesAnswer, error)
+	// ReadMemoryFile answers GET /workspaces/container/{workspaceId}/memory-files/content.
+	// One memory file's text.
+	ReadMemoryFile(ctx context.Context, call ReadMemoryFileCall) (ReadMemoryFileAnswer, error)
+	// WriteMemoryFile answers PUT /workspaces/container/{workspaceId}/memory-files/content.
+	// Write one memory file, if it is still as the caller knows it.
+	WriteMemoryFile(ctx context.Context, call WriteMemoryFileCall) (WriteMemoryFileAnswer, error)
+	// DeleteMemoryFile answers DELETE /workspaces/container/{workspaceId}/memory-files/content.
+	// Delete one memory file, if it is still as the caller knows it.
+	DeleteMemoryFile(ctx context.Context, call DeleteMemoryFileCall) (DeleteMemoryFileAnswer, error)
+}
+
+// RegisterMemoryFiles registers them on mux, each behind gate. fail is the body of a 500.
+// options, one at most, say how calls are read and answers written.
+func RegisterMemoryFiles(mux apicall.Mux, h MemoryFilesEndpoints, gate apicall.Gate, fail apicall.Failure, options ...apicall.Options) {
+	mux.Handle(OpListMemoryFiles.Pattern, gate(OpListMemoryFiles, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ListMemoryFiles(ctx, ListMemoryFilesCall{c})
+		return a.isListMemoryFilesAnswer, err
+	}, options...)))
+	mux.Handle(OpReadMemoryFile.Pattern, gate(OpReadMemoryFile, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ReadMemoryFile(ctx, ReadMemoryFileCall{c})
+		return a.isReadMemoryFileAnswer, err
+	}, options...)))
+	mux.Handle(OpWriteMemoryFile.Pattern, gate(OpWriteMemoryFile, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.WriteMemoryFile(ctx, WriteMemoryFileCall{c})
+		return a.isWriteMemoryFileAnswer, err
+	}, options...)))
+	mux.Handle(OpDeleteMemoryFile.Pattern, gate(OpDeleteMemoryFile, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.DeleteMemoryFile(ctx, DeleteMemoryFileCall{c})
+		return a.isDeleteMemoryFileAnswer, err
 	}, options...)))
 }

@@ -105,6 +105,9 @@ func TestOpenAPI(t *testing.T) {
 					apigen.RegisterAgentWorktrees(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil)
 				},
 				func(m apicall.Mux) { apigen.RegisterFiles(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil) },
+				func(m apicall.Mux) {
+					apigen.RegisterMemoryFiles(m, workspacemode.NewWorkspaceAPI(nil), apicall.Open, nil)
+				},
 			} {
 				op(m)
 			}

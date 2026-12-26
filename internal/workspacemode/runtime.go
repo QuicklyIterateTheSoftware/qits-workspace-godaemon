@@ -64,6 +64,7 @@ type Runtime struct {
 
 	configState      *ConfigHolder
 	api              *WorkspaceAPI
+	memory           *MemoryFiles
 	apiServer        *httpapi.Server
 	controlSocket    *ControlSocket
 	hooks            *HookWebhook
@@ -161,11 +162,13 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 		agentCfgDir:  agentCfgDir,
 		configState:  NewCheckoutConfigHolder(),
 		api:          NewWorkspaceAPI(logger),
+		memory:       NewMemoryFiles(cfg.ClaudeMount, logger),
 		surfaces:     surfaces,
 		sessionStore: codingagents.NewAgentSessionStore(codingagents.DefaultMaxAgentSessions),
 		stopCh:       make(chan struct{}),
 	}
 	r.configState.SetLogger(logger)
+	r.api.WireMemoryFiles(r.memory)
 
 	if strings.TrimSpace(cfg.APIToken) != "" {
 		srv, err := httpapi.NewAPIServer(httpapi.APIConfig{
@@ -243,6 +246,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 		r.bgWG.Add(1)
 		go r.transcriptPollLoop(ctx, interval)
 	}
+	r.bgWG.Add(1)
+	go r.memoryPollLoop(ctx)
 
 	var launches http.HandlerFunc
 	if r.opts.Programs != nil {
@@ -861,6 +866,33 @@ func (r *Runtime) transcriptPollLoop(ctx context.Context, interval time.Duration
 			r.shipTranscripts()
 		}
 	}
+}
+
+// memoryPollLoop tells qits-workspaces when the memory files have changed (qits-5408).
+func (r *Runtime) memoryPollLoop(ctx context.Context) {
+	defer r.bgWG.Done()
+	watch := memoryWatch{stats: r.memory.Stats, nudge: r.nudgeMemory}
+	ticker := time.NewTicker(memoryPollEvery)
+	defer ticker.Stop()
+	for {
+		watch.poll()
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.stopCh:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// nudgeMemory is nudge for a topic whose watch keeps what could not be sent.
+func (r *Runtime) nudgeMemory() bool {
+	r.mu.RLock()
+	cs := r.controlSocket
+	r.mu.RUnlock()
+	return cs != nil && !isJavaBlank(r.cfg.WorkspaceID) &&
+		cs.SendIfConnected(WorkspaceChanged{WorkspaceID: S(r.cfg.WorkspaceID), Topic: S(workspaceChangeTopicMemory)})
 }
 
 var _ = os.Getenv

@@ -74,6 +74,73 @@
       ]
     },
     {
+      "name": "a workspace daemon with a memory file that cannot be copied",
+      "slug": "a-workspace-daemon-with-a-memory-file-that-cannot-be-copied",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "deleteMemoryFile",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "query": {
+            "path": "-workspace/short-answers.md",
+            "expectedSha256": "38030d6fda4509486557e897ecf581dbeb2084422a9e8ced32eae050922232e8"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-a-memory-file-that-cannot-be-copied/deleteMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listMemoryFiles",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files",
+          "status": 200,
+          "file": "a-workspace-daemon-with-a-memory-file-that-cannot-be-copied/listMemoryFiles.json",
+          "frozen": {
+            "ids": [
+              "$.volumeId"
+            ],
+            "instants": [
+              "$.files[*].modifiedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "writeMemoryFile",
+          "method": "PUT",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "body": {
+            "path": "-workspace/MEMORY.md",
+            "content": "- [Short answers](short-answers.md)\n- [No commits](no-commits.md)\n",
+            "modifiedAt": "2026-01-02T03:04:05.678Z",
+            "expectedSha256": "38030d6fda4509486557e897ecf581dbeb2084422a9e8ced32eae050922232e8"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-a-memory-file-that-cannot-be-copied/writeMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a workspace daemon with a signed-in harness",
       "slug": "a-workspace-daemon-with-a-signed-in-harness",
       "params": {
@@ -968,6 +1035,94 @@
       ]
     },
     {
+      "name": "a workspace daemon with memory files",
+      "slug": "a-workspace-daemon-with-memory-files",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "deleteMemoryFile",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "query": {
+            "path": "-workspace/short-answers.md",
+            "expectedSha256": "56b4f2fa90997a380a5e6bf1d2dc37b2975f181f5342bdab05763a4f5e6985ee"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-memory-files/deleteMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listMemoryFiles",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files",
+          "status": 200,
+          "file": "a-workspace-daemon-with-memory-files/listMemoryFiles.json",
+          "frozen": {
+            "ids": [
+              "$.volumeId"
+            ],
+            "instants": [
+              "$.files[*].modifiedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "readMemoryFile",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "query": {
+            "path": "-workspace/MEMORY.md"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-memory-files/readMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.modifiedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "writeMemoryFile",
+          "method": "PUT",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "body": {
+            "path": "-workspace/MEMORY.md",
+            "content": "- [Short answers](short-answers.md)\n- [No commits](no-commits.md)\n",
+            "modifiedAt": "2026-01-02T03:04:05.678Z",
+            "expectedSha256": "58340d3d9e2ac7fe8699c679133d099785d644100b13ce2f8ab0076fff57a2b0"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-memory-files/writeMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.modifiedAt"
+            ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
       "name": "a workspace daemon with plugins installed",
       "slug": "a-workspace-daemon-with-plugins-installed",
       "params": {
@@ -1000,6 +1155,90 @@
           "frozen": {
             "ids": [],
             "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon without memory files",
+      "slug": "a-workspace-daemon-without-memory-files",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "deleteMemoryFile",
+          "method": "DELETE",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "query": {
+            "path": "-workspace/short-answers.md",
+            "expectedSha256": "56b4f2fa90997a380a5e6bf1d2dc37b2975f181f5342bdab05763a4f5e6985ee"
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-without-memory-files/deleteMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "listMemoryFiles",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files",
+          "status": 200,
+          "file": "a-workspace-daemon-without-memory-files/listMemoryFiles.json",
+          "frozen": {
+            "ids": [
+              "$.volumeId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "readMemoryFile",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "query": {
+            "path": "-workspace/MEMORY.md"
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-without-memory-files/readMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "writeMemoryFile",
+          "method": "PUT",
+          "path": "/workspaces/container/{workspaceRowId}/memory-files/content",
+          "body": {
+            "path": "-workspace/MEMORY.md",
+            "content": "- [Short answers](short-answers.md)\n",
+            "modifiedAt": "2026-01-02T03:04:05.678Z",
+            "expectedSha256": null
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-without-memory-files/writeMemoryFile.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.modifiedAt"
+            ],
             "strings": [],
             "numbers": [],
             "listFilteredTo": null

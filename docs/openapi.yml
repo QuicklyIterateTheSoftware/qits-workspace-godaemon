@@ -99,6 +99,8 @@ tags:
     description: The agents this workspace hosts, their harnesses, and what they leave behind.
   - name: files
     description: Reading one agent's worktree.
+  - name: memory files
+    description: Claude Code's memory files on the sessions volume, for qits-workspaces only (qits-5408).
   - name: commands
     description: Launching and inspecting this container's processes.
   - name: coding agents
@@ -1133,6 +1135,111 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/memory-files:
+    get:
+      tags: [memory files]
+      operationId: listMemoryFiles
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: The memory files on this workspace's sessions volume (qits-5408).
+      description: |
+        A memory file is `<credential volume>/.claude/projects/<folder>/memory/<file>`, and its
+        `path` is `<folder>/<file>`. It is a regular `.md` file of at most 1 MiB of valid UTF-8.
+        No symlink is followed below `.claude/projects`. Every workspace of the project on this
+        machine has the same volume, so the files change at any time and at more than one hand.
+
+        qits-workspaces copies them to the project's other machines. It needs no agent here, and
+        asks before the first one starts. The control socket's `workspaceChanged` with the topic
+        `memory` says that the list has changed and then stayed as it was for 2 seconds.
+
+        A daemon from before this operation answers `404` with the message `No such endpoint` and no
+        `code`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      responses:
+        "200":
+          description: The files, and what is left out.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MemoryFileList"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/NoMemoryVolume"}
+  /workspaces/container/{workspaceId}/memory-files/content:
+    get:
+      tags: [memory files]
+      operationId: readMemoryFile
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: One memory file's text.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/MemoryPath"
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MemoryFileContent"}
+        "400": {$ref: "#/components/responses/BadMemoryRequest"}
+        "404": {$ref: "#/components/responses/NoSuchMemoryFile"}
+        "409": {$ref: "#/components/responses/MemoryFileChanged"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/NoMemoryVolume"}
+    put:
+      tags: [memory files]
+      operationId: writeMemoryFile
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Write one memory file, if it is still as the caller knows it.
+      description: |
+        The text is staged beside the file and moved into place by a rename, so a reader sees the
+        old file or the new one. `<folder>/memory` is made when it is missing. A new file has the
+        mode `0600`; one that is replaced keeps its mode.
+
+        The daemon looks at the file again right before the rename. An agent that writes in the
+        moment between the two is not seen.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MemoryFileWrite"}
+      responses:
+        "200":
+          description: The file is in place.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MemoryFileWritten"}
+        "400": {$ref: "#/components/responses/BadMemoryRequest"}
+        "409": {$ref: "#/components/responses/MemoryFileChanged"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/NoMemoryVolume"}
+    delete:
+      tags: [memory files]
+      operationId: deleteMemoryFile
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Delete one memory file, if it is still as the caller knows it.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/MemoryPath"
+        - name: expectedSha256
+          in: query
+          required: true
+          schema: {type: string}
+          description: The `sha256` the file must still have.
+      responses:
+        "200":
+          description: The file is gone.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MemoryFileDeleted"}
+        "400": {$ref: "#/components/responses/BadMemoryRequest"}
+        "404": {$ref: "#/components/responses/NoSuchMemoryFile"}
+        "409": {$ref: "#/components/responses/MemoryFileChanged"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/NoMemoryVolume"}
 components:
   securitySchemes:
     bearerAuth:
@@ -1159,6 +1266,14 @@ components:
       description: |
         Relative to the agent's wrapper worktree. Absent means the root level. Traversal, absolute paths, symlinks
         (named outright *or* as an intermediate segment) and `.git` are all refused with a `400`.
+    MemoryPath:
+      name: path
+      in: query
+      required: true
+      schema: {type: string}
+      description: |
+        `<folder>/<file>`, each of `[A-Za-z0-9._-]` and at most 255 bytes. The file ends in `.md` and
+        does not start with a dot.
     CommandId:
       name: commandId
       in: path
@@ -1227,6 +1342,30 @@ components:
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
+    BadMemoryRequest:
+      description: |
+        A path that names no memory file, a field missing or mistyped, or a text of more than 1 MiB.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NoSuchMemoryFile:
+      description: The file does not exist. The `code` is `NO_SUCH_MEMORY_FILE`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    MemoryFileChanged:
+      description: |
+        The file is not at the expected `sha256`, exists where none was expected, or is one of those
+        the list has under `skipped`. Nothing was changed. The `code` is `MEMORY_FILE_CHANGED`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NoMemoryVolume:
+      description: |
+        This container has no credential volume, or the volume's id can be neither made nor read.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
     NoSuchAgent:
       description: |
         No worktree for that agent here, or (for a turn, the entity and yield) an agent this process
@@ -1248,7 +1387,7 @@ components:
         "Internal error".
       required: [message]
       properties:
-        code: {type: string, description: "`NO_SUCH_AGENT` or `AGENT_NOT_STARTED`; absent on every other answer."}
+        code: {type: string, description: "`NO_SUCH_AGENT`, `AGENT_NOT_STARTED`, `NO_SUCH_MEMORY_FILE` or `MEMORY_FILE_CHANGED`; absent on every other answer."}
         message: {type: string}
     # --- an agent's files ------------------------------------------------------------------------
     FileListing:
@@ -1918,6 +2057,103 @@ components:
         message:
           type: string
           description: Human-readable, and **not** a contract.
+    # --- memory files ----------------------------------------------------------------------------
+    MemoryFileList:
+      type: object
+      required: [volumeId, complete, files, skipped]
+      properties:
+        volumeId:
+          type: string
+          format: uuid
+          description: |
+            A random id that lies on the volume, made with the first list. A new or emptied volume
+            has another one, so what it lacks was not deleted there.
+        complete:
+          type: boolean
+          description: |
+            False when there are more than 1000 files, of which the first 1000 by path are looked at,
+            or when a folder could not be read. A file absent from such a list may well exist.
+        files:
+          type: array
+          items: {$ref: "#/components/schemas/MemoryFile"}
+          description: Sorted by path.
+        skipped:
+          type: array
+          items: {type: string}
+          description: |
+            Paths that exist but cannot be copied: over 1 MiB, not UTF-8, a symlink or anything else
+            that is no regular file, or unreadable. They are not deleted. Sorted. A name that can be
+            no `path` is in neither list.
+    MemoryFile:
+      type: object
+      required: [path, sha256, size, modifiedAt]
+      properties:
+        path: {type: string}
+        sha256:
+          type: string
+          description: |
+            Lower-case hex over the text with every platform token masked, as `content` has it.
+        size:
+          type: integer
+          format: int64
+          description: In bytes.
+        modifiedAt:
+          type: string
+          format: date-time
+          description: The file's modified time in UTC, cut to milliseconds.
+    MemoryFileContent:
+      type: object
+      required: [path, sha256, modifiedAt, content]
+      properties:
+        path: {type: string}
+        sha256:
+          type: string
+          description: |
+            Lower-case hex over the text with every platform token masked, as `content` has it.
+        modifiedAt:
+          type: string
+          format: date-time
+          description: The file's modified time in UTC, cut to milliseconds.
+        content:
+          type: string
+          description: The text, with every platform token masked at its own length.
+    MemoryFileWrite:
+      # Checked in its own words.
+      x-qits-raw: true
+      type: object
+      required: [path, content, modifiedAt]
+      properties:
+        path:
+          type: string
+          description: As the list has it.
+        content:
+          type: string
+          description: The whole text, at most 1 MiB. A platform token in it is masked.
+        modifiedAt:
+          type: string
+          format: date-time
+          description: The modified time the file gets, cut to milliseconds.
+        expectedSha256:
+          type: [string, "null"]
+          description: The `sha256` the file must still have. Null or absent when there must be no such file.
+    MemoryFileWritten:
+      type: object
+      required: [path, sha256, modifiedAt]
+      properties:
+        path: {type: string}
+        sha256:
+          type: string
+          description: |
+            Lower-case hex over the text with every platform token masked, as `content` has it.
+        modifiedAt:
+          type: string
+          format: date-time
+          description: The file's modified time in UTC, cut to milliseconds.
+    MemoryFileDeleted:
+      type: object
+      required: [path]
+      properties:
+        path: {type: string}
     AvailableAgents:
       type: object
       required: [agents, defaultAgent, imageVersion, reportedBy, capabilities]
