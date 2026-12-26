@@ -134,17 +134,21 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
   stands at the recorded commit goes to the new one. Anything else is somebody's work and stays. So a restart
   does the same and loses nothing. The desk's checkouts go to the newest release instead, as everywhere.
 - A submodule the mirror lacked is cloned from the git host.
-- What cannot be fetched is a warning, and stays as it was filled.
+- What cannot be fetched is a warning, and stays as it was filled. All of it has 2 minutes: then the workspace is
+  ready, and submodules that are still being cloned come later.
+- When the wrapper was renamed since, or somebody edited its origin, the checkout is found by its project or its
+  directory, and the origin is set right.
 - The agents' worktrees are in `/workspace/agents` as before. `qits worktree` makes its own beside the
   checkout, so in `/workspace/base/worktrees`.
 - Claude Code names its folder of sessions and memory after the path, which was `/workspace/base` (`/workspace`
   for the desk). Before each launch in the filled checkout the daemon takes over what the former folder holds
-  (`former_folder.go`), and never changes or moves that one, as workspaces with the old layout still use it:
+  (`former_folder.go`), and moves or deletes nothing there, as workspaces with the old layout still use it:
   - The session that is resumed is hard-linked, so its size costs no time. It is one file under both paths,
     and what is written later is in both.
   - The memory is copied, once. Later changes on either side stay there. The desk and the project's agents
     now have one folder, so the memory of both comes together: a file of the same name and another text gets the
-    former folder's name added, and `MEMORY.md` the lines it lacks. `qits-taken-over<former folder>.md` in the
+    former folder's name added, and so does the second `MEMORY.md`, to which the first gets a link in its first
+    line. A file that cannot be read is logged and left out. `qits-taken-over<former folder>.md` in the
     memory folder says that it was done, on the project's other machines too.
   - An agent below `/workspace/agents` keeps its path. Antigravity names nothing by path. Kimi refuses a
     session of another directory, so its agent starts a new one.

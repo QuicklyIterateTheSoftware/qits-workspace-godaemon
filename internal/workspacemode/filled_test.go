@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
@@ -211,6 +212,52 @@ func TestOneRepositoryThatCannotBeFetchedStopsNothing(t *testing.T) {
 	x.start(true)
 	if x.head(x.path("whole")) != whole || len(x.warnings()) != 1 || !strings.Contains(x.warnings()[0], x.path("other")) {
 		t.Fatalf("%v", x.warnings())
+	}
+}
+
+// A git host that takes the connection and never answers.
+func TestAGitHostThatHangsDoesNotHoldTheWorkspaceUp(t *testing.T) {
+	x := newFilledWorkspace(t)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file:http")
+	release := make(chan struct{})
+	host := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(host.Close)
+	t.Cleanup(func() { close(release) })
+	for slug, wrapper := range map[string]string{"whole": "p-1/whole-whole", "other": "p-2/other-other"} {
+		runTestGit(t, x.path(slug), "remote", "set-url", "origin", host.URL+"/"+wrapper)
+	}
+	before := filledUpdateTime
+	filledUpdateTime = time.Second
+	t.Cleanup(func() { filledUpdateTime = before })
+	env := x.env()
+	env.GitBaseURL = host.URL
+	began := time.Now()
+	if !provisionFilled(context.Background(), nil, x.path("whole"), true, env, func(m Message) { x.messages = append(x.messages, m) }) {
+		t.Fatalf("not provisioned: %+v", x.messages)
+	}
+	if took := time.Since(began); took > 20*time.Second {
+		t.Fatalf("it took %s", took)
+	}
+	if !strings.Contains(strings.Join(x.warnings(), "\n"), x.path("whole")+" stays as it was filled") {
+		t.Fatalf("%v", x.warnings())
+	}
+}
+
+func TestAnOriginThatIsNotRightIsSetRight(t *testing.T) {
+	for name, origin := range map[string]string{"renamed": "p-1/older-older", "edited": ""} {
+		t.Run(name, func(t *testing.T) {
+			x := newFilledWorkspace(t)
+			url := "https://example.org/fork"
+			if origin != "" {
+				url = x.url(origin)
+			}
+			runTestGit(t, x.path("whole"), "remote", "set-url", "origin", url)
+			head := x.push("p-1/whole-whole", newFile(t))
+			x.start(true)
+			if got := repoOriginURL(x.path("whole")); got != x.url("p-1/whole-whole") || x.head(x.path("whole")) != head {
+				t.Fatalf("its origin is %s: %v", got, x.warnings())
+			}
+		})
 	}
 }
 

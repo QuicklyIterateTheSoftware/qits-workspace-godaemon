@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
@@ -20,14 +21,35 @@ import (
 // filledFetches is how many repositories are fetched at once.
 const filledFetches = 8
 
-// filledCheckout returns the checkout of env's own wrapper below base, or "" when nothing filled base.
+// filledUpdateTime is how long the workspace may wait for the git host before it is ready as it was
+// filled. The whole provisioning has 15 minutes, and a host that hangs would use them all.
+var filledUpdateTime = 2 * time.Minute
+
+// filledCheckout returns the checkout of env's own wrapper below base, or "" when nothing filled base. Its
+// origin tells which one it is. One whose wrapper was renamed since still has the project in it, and one
+// whose origin somebody edited has the project's name; provisionFilled sets both right.
 func filledCheckout(base string, env ProvisionEnv) string {
 	if !NameAddressed(env) || isJavaBlank(env.GitBaseURL) || hasGit(base) {
 		return ""
 	}
-	own := RootURL(TrimTrailingSlash(strings.TrimSpace(env.GitBaseURL)), env)
-	for _, dir := range filledCheckouts(base) {
+	gitBase := TrimTrailingSlash(strings.TrimSpace(env.GitBaseURL))
+	own, dirs := RootURL(gitBase, env), filledCheckouts(base)
+	for _, dir := range dirs {
 		if repoOriginURL(dir) == own {
+			return dir
+		}
+	}
+	slug := env.RepoName[:len(env.RepoName)/2]
+	if env.RepoName != slug+"-"+slug {
+		return "" // no wrapper, and only those are filled
+	}
+	for _, dir := range dirs {
+		if strings.HasPrefix(repoOriginURL(dir), gitBase+"/"+env.ProjectID+"/") {
+			return dir
+		}
+	}
+	for _, dir := range dirs {
+		if filepath.Base(dir) == slug && !strings.HasPrefix(repoOriginURL(dir), gitBase+"/") {
 			return dir
 		}
 	}
@@ -59,13 +81,21 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 		if captureGit(HeadCommitArgv(own)).exit != 0 {
 			return UnusableCheckoutPrefix + own + " is not a usable checkout: it has no HEAD commit"
 		}
+		if origin := repoOriginURL(own); origin != RootURL(gitBase, env) {
+			if tampered := GitConfigViolationsUnder(filepath.Join(own, ".git")); len(tampered) > 0 {
+				emit(DaemonLog{Level: S("WARN"), Message: S(fmt.Sprintf("the origin of %s is not set right, as its git config carries settings the daemon never writes: %v", own, tampered))})
+			} else if !AlignExistingCheckoutOrigin(own, gitBase, env, emit) {
+				return "could not align the existing checkout with its project-scoped origin"
+			}
+		}
 		updateFilled(filepath.Dir(own), gitBase, move, env, emit)
 		return ""
 	})
 }
 
 // updateFilled fetches every repository below base, then moves the checkouts. What fails is a warning:
-// the checkout stays usable as it was filled.
+// the checkout stays usable as it was filled. It returns after filledUpdateTime and the moves, which are
+// local; submodules that are still being cloned then come later.
 func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(Message)) {
 	warn := func(format string, args ...any) {
 		emit(DaemonLog{Level: S("WARN"), Message: S(RedactURLUserInfo(fmt.Sprintf(format, args...)))})
@@ -89,6 +119,7 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 		repos = append(repos, checkoutsIn(dir, 0)...)
 	}
 
+	deadline := time.Now().Add(filledUpdateTime)
 	failures := make([]string, len(repos))
 	slots := make(chan struct{}, filledFetches)
 	var wg sync.WaitGroup
@@ -103,7 +134,7 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 				<-slots
 				wg.Done()
 			}()
-			failures[i] = fetchPastNode(repo, gitBase)
+			failures[i] = fetchPastNode(repo, gitBase, time.Until(deadline))
 		}()
 	}
 	wg.Wait()
@@ -114,6 +145,10 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 			warn("%s stays as it was filled: %s", repo, failures[i])
 		}
 	}
+	var lacking []func()
+	missing := func(repo string, its ProvisionEnv) {
+		lacking = append(lacking, func() { MaterializeMissingSubmodules(gitBase, its, repo, emit) })
+	}
 	for _, w := range wrappers {
 		if !usable[w.dir] {
 			continue
@@ -123,9 +158,28 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 			if why := toDefaultBranch(w.dir); why != "" {
 				emit(DaemonLog{Level: S("INFO"), Message: S(w.dir + " is not moved: " + why)})
 			}
-			settleSubmodules(w.dir, gitBase, w.env, before, usable, true, 0, emit)
+			settleSubmodules(w.dir, w.env, before, usable, true, 0, missing, emit)
 		} else {
-			settleSubmodules(w.dir, gitBase, w.env, nil, usable, false, 0, emit)
+			settleSubmodules(w.dir, w.env, nil, usable, false, 0, missing, emit)
+		}
+	}
+	added := make(chan struct{})
+	go func() {
+		defer close(added)
+		defer func() {
+			if r := recover(); r != nil {
+				warn("submodules could not be added: %s", daemonlog.Panic(r))
+			}
+		}()
+		for _, add := range lacking {
+			add()
+		}
+	}()
+	select {
+	case <-added:
+	case <-time.After(time.Until(deadline)):
+		if len(lacking) > 0 {
+			warn("submodules that the mirror lacked are still being cloned; the workspace is ready without them")
 		}
 	}
 	emit(DaemonLog{Level: S("INFO"), Message: S(fmt.Sprintf(
@@ -148,7 +202,10 @@ func checkoutsIn(dir string, depth int) []string {
 
 // fetchPastNode fetches repo from the git host itself: the node's mirror, which git is routed to, is
 // what the checkout was filled from and may be behind. It returns why it failed.
-func fetchPastNode(repo, gitBase string) string {
+func fetchPastNode(repo, gitBase string, timeout time.Duration) string {
+	if timeout <= 0 {
+		return "there was no time left to fetch it"
+	}
 	origin := repoOriginURL(repo)
 	if !strings.HasPrefix(origin, gitBase+"/") {
 		return "its origin is not at the git host"
@@ -157,7 +214,7 @@ func fetchPastNode(repo, gitBase string) string {
 		return fmt.Sprintf("its git config carries settings the daemon never writes: %v", gitConfigKeyNames(tampered))
 	}
 	// The longest url.<x>.insteadOf wins, so one with the whole address beats the node's routing.
-	fetched := GitNetwork(repo, WorkspaceCredential(), "-c", "url."+origin+".insteadOf="+origin,
+	fetched := GitNetworkTimeout(repo, WorkspaceCredential(), timeout, "-c", "url."+origin+".insteadOf="+origin,
 		"fetch", "--prune", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", OriginTagsRefspec)
 	if !fetched.OK() {
 		return "git fetch: " + gitsWord(fetched.Message())
@@ -207,9 +264,9 @@ func toDefaultBranch(repo string) string {
 }
 
 // settleSubmodules moves the submodules of repo that nobody touched to the commits repo now records,
-// and adds those that have no checkout, at every depth. before are the commits it recorded until now:
+// and hands to missing each repository in which some have no checkout, at every depth. before are the commits it recorded until now:
 // a submodule at another one, or on a branch, is somebody's work and stays. Without move none moves.
-func settleSubmodules(repo, gitBase string, env ProvisionEnv, before map[string]string, usable map[string]bool, move bool, depth int, emit func(Message)) {
+func settleSubmodules(repo string, env ProvisionEnv, before map[string]string, usable map[string]bool, move bool, depth int, missing func(string, ProvisionEnv), emit func(Message)) {
 	if depth >= MaxSubmoduleDepth {
 		return
 	}
@@ -221,7 +278,7 @@ func settleSubmodules(repo, gitBase string, env ProvisionEnv, before map[string]
 		}
 	}
 	if len(present) < len(now) {
-		MaterializeMissingSubmodules(gitBase, env, repo, emit)
+		missing(repo, env)
 	}
 	for _, path := range present {
 		sub := filepath.Join(repo, path)
@@ -238,6 +295,6 @@ func settleSubmodules(repo, gitBase string, env ProvisionEnv, before map[string]
 				emit(DaemonLog{Level: S("WARN"), Message: S(sub + " is not moved to " + now[path] + ": " + gitsWord(moved.Message()))})
 			}
 		}
-		settleSubmodules(sub, gitBase, env, links, usable, free, depth+1, emit)
+		settleSubmodules(sub, env, links, usable, free, depth+1, missing, emit)
 	}
 }

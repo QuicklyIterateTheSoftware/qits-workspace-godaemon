@@ -145,9 +145,38 @@ func TestTheMemoryOfTheDeskAndTheAgentsComesTogether(t *testing.T) {
 	x.has(x.fx.base, "style.md", "of the agents")
 	x.has(x.fx.base, "style-workspace.md", "of the desk")
 	x.has(x.fx.base, "desk.md", "desk")
-	x.has(x.fx.base, "MEMORY.md", "# Memory\n- [Style](style.md)\n- [Same](same.md)\n- [Style](style-workspace.md)\n- [Desk](desk.md)")
+	x.has(x.fx.base, "MEMORY.md", "- [More memory](MEMORY-workspace.md): the index of what was remembered in the folder -workspace\n"+
+		"# Memory\n- [Style](style.md)\n- [Same](same.md)\n")
+	x.has(x.fx.base, "MEMORY-workspace.md", "# Memory\n- [Style](style-workspace.md)\n- [Same](same.md)\n- [Desk](desk.md)")
 	if there(x.file(x.fx.base, "memory", "same-workspace.md")) {
 		t.Error("a file that both had is there twice")
+	}
+}
+
+// One file that is no text stops nothing: were the takeover not noted, what an agent deleted would come back.
+func TestAnUnreadableMemoryFileIsLeftOut(t *testing.T) {
+	x := newMovedAgents(t)
+	const broken = "\xff\xfe"
+	for name, text := range map[string]string{"MEMORY.md": "- [Style](style.md)\n", "bad.md": broken, "style.md": "short", "tests.md": "first"} {
+		writeTestFile(t, x.file("/workspace/base", "memory", name), text)
+	}
+	for _, name := range []string{"MEMORY.md", "style.md"} {
+		writeTestFile(t, x.file(x.fx.base, "memory", name), broken)
+	}
+	x.start(AgentStartRequest{AgentID: "desk", Standing: true})
+	x.has(x.fx.base, "tests.md", "first")
+	x.has(x.fx.base, "style.md", broken)
+	x.has(x.fx.base, "style-workspace-base.md", "short")
+	x.has(x.fx.base, "MEMORY-workspace-base.md", "- [Style](style-workspace-base.md)\n")
+	if there(x.file(x.fx.base, "memory", "bad.md")) {
+		t.Error("a file that is no text was taken over")
+	}
+	if err := os.Remove(x.file(x.fx.base, "memory", "tests.md")); err != nil {
+		t.Fatal(err)
+	}
+	x.start(AgentStartRequest{AgentID: "other", Standing: true})
+	if there(x.file(x.fx.base, "memory", "tests.md")) {
+		t.Error("a deleted memory came back")
 	}
 }
 

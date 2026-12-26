@@ -17,7 +17,8 @@ import (
 // Claude Code names its folder of sessions and memory after the working directory. In a filled
 // workspace (filled.go) that is /workspace/base/<slug> and no longer /workspace/base, or /workspace for the
 // desk, so an agent there takes over what the former folder holds. The volume is shared with workspaces
-// that still use the former one: it is only read, and nothing in it is moved.
+// that still use the former one, so nothing there is moved or deleted. Its memory is only read. A session is
+// hard-linked: what the agent goes on to write is in the former folder too.
 
 const (
 	memoryIndexFile = "MEMORY.md"
@@ -127,7 +128,7 @@ func linkOnce(source, target string) error {
 
 // takeOver copies the memory of the folder from into the folder to, once. The folder to may have some
 // already: the desk and the project's agents had a folder each, and now have the same. So a file of
-// another text gets the former folder's name added, and the index gets the lines it lacks.
+// another text gets the former folder's name added, and so does the index.
 func (m *MemoryFiles) takeOver(from, to string) error {
 	taken := to + "/" + memoryTaken + from + ".md"
 	if _, err := m.Read(taken); err == nil {
@@ -166,23 +167,20 @@ func (m *MemoryFiles) takeOver(from, to string) error {
 			continue
 		}
 		_, err = m.Write(to+"/"+name, file.raw, file.modifiedAt, nil)
-		if errors.Is(err, errMemoryFileChanged) {
-			held, readErr := m.Read(to + "/" + name)
-			if readErr == nil && held.Sha256 == file.sha256 {
+		if errors.Is(err, errMemoryFileChanged) || errors.Is(err, errMemoryFileSkipped) { // there is one already
+			if held, readErr := m.Read(to + "/" + name); readErr == nil && held.Sha256 == file.sha256 {
 				continue
 			}
 			other := strings.TrimSuffix(name, ".md") + from + ".md"
 			renamed = append(renamed, "]("+name, "]("+other)
 			_, err = m.Write(to+"/"+other, file.raw, file.modifiedAt, nil)
-			if errors.Is(err, errMemoryFileChanged) { // an earlier attempt that did not end
-				err = nil
-			}
 		}
-		if err != nil {
+		if err = m.passOver(from+"/"+name, err); err != nil {
 			return err
 		}
 	}
-	if err := m.addToIndex(to, strings.NewReplacer(renamed...).Replace(index)); err != nil {
+	err = m.addIndex(from, to, strings.NewReplacer(renamed...).Replace(index))
+	if err = m.passOver(from+"/"+memoryIndexFile, err); err != nil {
 		return err
 	}
 	_, err = m.Write(taken, "The platform keeps this file: the memory of the folder "+from+" was taken over into this one. "+
@@ -193,26 +191,46 @@ func (m *MemoryFiles) takeOver(from, to string) error {
 	return err
 }
 
-// addToIndex adds the lines of index to the folder's own index that it lacks.
-func (m *MemoryFiles) addToIndex(folder, index string) error {
+// passOver logs a refusal of one file and goes on without it: else each launch would begin again, and bring
+// back what an agent has deleted since. Any other error, such as a full disk, ends this attempt.
+func (m *MemoryFiles) passOver(path string, err error) error {
+	var refused *MemoryFileError
+	switch {
+	case errors.Is(err, errMemoryFileChanged): // an earlier attempt, or another workspace, wrote it
+		return nil
+	case errors.As(err, &refused) && !errors.Is(err, errNoMemoryVolume):
+		m.logger.Warn("a memory file of the former path is not taken over", "reason", daemonlog.InvalidInput, "path", path, "err", err)
+		return nil
+	}
+	return err
+}
+
+// addIndex gives the folder to the index of the folder from. When it has one already, the other becomes a
+// file of its own and the index one line that links to it, the first, as Claude Code loads only about the
+// first 200.
+func (m *MemoryFiles) addIndex(from, to, index string) error {
 	if index == "" {
 		return nil
 	}
-	path := folder + "/" + memoryIndexFile
-	var err error
+	path := to + "/" + memoryIndexFile
+	_, err := m.Write(path, index, time.Now(), nil)
+	if !errors.Is(err, errMemoryFileChanged) && !errors.Is(err, errMemoryFileSkipped) {
+		return err
+	}
+	other := strings.TrimSuffix(memoryIndexFile, ".md") + from + ".md"
+	link := "- [More memory](" + other + "): the index of what was remembered in the folder " + from + "\n"
 	for range 3 { // an agent may write it meanwhile
-		var held *memoryFile
-		held, err = m.held(folder, memoryIndexFile)
-		if errors.Is(err, fs.ErrNotExist) {
-			_, err = m.Write(path, index, time.Now(), nil)
-		} else if err == nil {
-			merged := withLines(held.raw, index)
-			if merged == held.raw {
-				return nil
-			}
-			_, err = m.Write(path, merged, time.Now(), &held.sha256)
+		held, readErr := m.held(to, memoryIndexFile)
+		if readErr == nil && (held.raw == index || strings.Contains(held.raw, "]("+other+")")) {
+			return nil
 		}
-		if !errors.Is(err, errMemoryFileChanged) {
+		if _, err = m.Write(to+"/"+other, index, time.Now(), nil); err != nil && !errors.Is(err, errMemoryFileChanged) {
+			return err
+		}
+		if readErr != nil {
+			return readErr
+		}
+		if _, err = m.Write(path, link+held.raw, time.Now(), &held.sha256); !errors.Is(err, errMemoryFileChanged) {
 			return err
 		}
 	}
@@ -227,22 +245,4 @@ func (m *MemoryFiles) held(folder, name string) (*memoryFile, error) {
 	}
 	defer dir.Close()
 	return readMemoryFile(dir, name)
-}
-
-// withLines is text and at its end the lines of other that it lacks.
-func withLines(text, other string) string {
-	has := map[string]bool{"": true}
-	for line := range strings.Lines(text) {
-		has[strings.TrimSpace(line)] = true
-	}
-	for line := range strings.Lines(other) {
-		if has[strings.TrimSpace(line)] {
-			continue
-		}
-		if text != "" && !strings.HasSuffix(text, "\n") {
-			text += "\n"
-		}
-		text += line
-	}
-	return text
 }
