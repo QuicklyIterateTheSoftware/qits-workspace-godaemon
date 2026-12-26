@@ -148,6 +148,20 @@ func (r *AgentRuntime) PromptBlock(commandID string) string {
 	return ""
 }
 
+// DialogOpen is commands.TerminalWatch's. A call that may open a dialog unannounced does not count: the
+// person may type while the harness works.
+func (r *AgentRuntime) DialogOpen(commandID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	agent := r.agents[r.commandAgents[commandID]]
+	if agent == nil {
+		return false
+	}
+	r.interruptedLocked(agent, commandID)
+	p := &agent.person
+	return !r.terminalTurns.IsStarted(commandID) || p.hooked == commandID && p.dialogOpen()
+}
+
 // FreePrompt is commands.TerminalWatch's. It says nothing of an open dialog: that still holds a turn.
 func (r *AgentRuntime) FreePrompt(commandID string) {
 	r.mu.Lock()

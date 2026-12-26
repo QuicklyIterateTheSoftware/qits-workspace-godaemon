@@ -2668,9 +2668,10 @@ x-websockets:
         Raw PTY text, not JSON. Write it straight into the emulator. Each frame is valid UTF-8.
 
         A viewer that sent watchPrompt also gets binary frames, one at once and one at each change:
-        `{"type":"prompt","blocked":"DRAFT"}`. blocked says why no message is typed into the prompt
+        `{"type":"prompt","blocked":"DRAFT","dialog":false}`. blocked says why no message is typed into the prompt
         because of what the person did there: DRAFT, their unsent text or a key that may have changed
-        the line; MENU, a key that may have opened a menu; or empty.
+        the line; MENU, a key that may have opened a menu; or empty. dialog says whether an Enter could
+        answer a dialog: one is open, or the harness is still starting.
       gone: |
         A command that is no longer running is told so as literal bytes the terminal renders as its
         familiar yellow line — `\r\n\u001b[33mThis command is no longer running.\u001b[0m\r\n` —

@@ -7,11 +7,12 @@ import (
 	"github.com/coder/websocket"
 )
 
-type promptWatch struct{ blocked atomic.Bool }
+type promptWatch struct{ blocked, dialog atomic.Bool }
 
 func (w *promptWatch) UnlessDialog(_ string, write func()) bool { write(); return true }
 func (w *promptWatch) Interrupted(string)                       {}
 func (w *promptWatch) FreePrompt(string)                        { w.blocked.Store(false) }
+func (w *promptWatch) DialogOpen(string) bool                   { return w.dialog.Load() }
 func (w *promptWatch) PromptBlock(string) string {
 	if w.blocked.Load() {
 		return "DRAFT"
@@ -39,7 +40,7 @@ func TestAViewerHearsWhatBlocksThePrompt(t *testing.T) {
 	send(t, conn, `{"type":"watchPrompt"}`)
 	send(t, conn, `{"type":"watchPrompt"}`) // counts once
 	for _, blocked := range []string{"", "DRAFT", ""} {
-		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"`+blocked+`","type":"prompt"}`; got != want {
+		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"`+blocked+`","dialog":false,"type":"prompt"}`; got != want {
 			t.Fatalf("%s, want %s", got, want)
 		}
 		if blocked == "" {
@@ -47,6 +48,11 @@ func TestAViewerHearsWhatBlocksThePrompt(t *testing.T) {
 		} else {
 			send(t, conn, `{"type":"freePrompt"}`)
 		}
+	}
+	next(conn, websocket.MessageBinary) // blocked again
+	watch.dialog.Store(true)
+	if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"type":"prompt"}`; got != want {
+		t.Fatalf("%s, want %s", got, want)
 	}
 	// A viewer that did not ask gets text only.
 	other := attach()

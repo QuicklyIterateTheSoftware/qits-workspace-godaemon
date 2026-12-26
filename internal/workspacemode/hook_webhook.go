@@ -273,6 +273,11 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	if state == "" {
 		return true
 	}
+	// A compaction also happens in the middle of a turn, and no other hook of that turn says BUSY
+	// again: read as IDLE, the agent's container is replaced while it works (qits-5433).
+	if hookEvent == "SessionStart" && rawJSONString(body, "source") == "compact" {
+		return true
+	}
 
 	var toSend *AgentActivity
 	var forwardState string

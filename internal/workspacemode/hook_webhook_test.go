@@ -325,3 +325,41 @@ func TestHookWebhookSyntheticSessionStartOnlyWhenUnseen(t *testing.T) {
 		t.Fatalf("unexpected frames: %+v", sent)
 	}
 }
+
+// A compaction leaves the state as it was, whatever that was (qits-5433).
+func TestHookWebhookCompactionKeepsTheState(t *testing.T) {
+	const compact = `{"hook_event_name":"SessionStart","session_id":"s","source":"compact"}`
+	for name, c := range map[string]struct {
+		event, body, state string
+		inFlight           bool
+	}{
+		"in a turn":            {"UserPromptSubmit", `{"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"go"}`, StateBusy, true},
+		"idle":                 {"Stop", `{"hook_event_name":"Stop","session_id":"s","background_tasks":[],"session_crons":[]}`, StateIdle, false},
+		"with background work": {"Stop", `{"hook_event_name":"Stop","session_id":"s","background_tasks":[{"type":"subagent"}],"session_crons":[]}`, StateIdle, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent []AgentActivity
+			var forwarded []string
+			hw := NewHookWebhook(HookWebhookOptions{
+				Send:       func(m Message) { sent = append(sent, m.(AgentActivity)) },
+				OnActivity: func(_, state string) { forwarded = append(forwarded, state) },
+			})
+			defer hw.Close()
+			hw.Handle(c.event, mustRawMap(t, c.body), "cmd")
+			grace := len(hw.graceTimers)
+
+			hw.Handle("SessionStart", mustRawMap(t, compact), "cmd")
+
+			if len(sent) != 1 || len(forwarded) != 1 {
+				t.Fatalf("the compaction told a state: %+v, %v", sent, forwarded)
+			}
+			if hw.InFlight("cmd") != c.inFlight || len(hw.graceTimers) != grace {
+				t.Fatalf("the compaction changed the work in flight: %v, %d timers", hw.InFlight("cmd"), len(hw.graceTimers))
+			}
+			hw.ReportCurrent()
+			if len(sent) != 2 || V(sent[1].State) != c.state {
+				t.Fatalf("expected %s in the replay, got %+v", c.state, sent)
+			}
+		})
+	}
+}
