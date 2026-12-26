@@ -417,6 +417,9 @@ func (a *WorkspaceAPI) DeliverAgentTurn(_ context.Context, call apigen.DeliverAg
 	if res.Held {
 		out.Held = &res.Held
 	}
+	if res.Dropped {
+		out.Dropped = &res.Dropped
+	}
 	return apigen.DeliverAgentTurn200(out), nil
 }
 

@@ -830,6 +830,9 @@ type AgentTurnResult struct {
 	// person pressed a key at the prompt that may have opened a menu; something in the background
 	// may open a dialog unannounced, or the harness did not say what runs there.
 	Reason AgentTurnResultReason `json:"reason,omitzero"`
+	// True for a goal that is `HELD`: it was not typed and never will be, unless it is sent
+	// again. Else left out.
+	Dropped *bool `json:"dropped,omitempty"`
 }
 
 // AgentBlockedRequest: Whether this container's entity is BLOCKED, whole. Required and must

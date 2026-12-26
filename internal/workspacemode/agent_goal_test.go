@@ -82,8 +82,8 @@ func TestWhichHarnessGetsAGoalCommand(t *testing.T) {
 	}
 }
 
-// An ad-hoc agent's goal waits for the person like any message. A harness that has to be started gets
-// the plain text.
+// An ad-hoc agent's goal does not wait for the person: it is dropped, and a later one is typed. A harness
+// that has to be started gets the plain text.
 func TestAnAdhocAgentsGoal(t *testing.T) {
 	s := newPersonSession(t)
 	say := func(id, state string) AgentTurnResult {
@@ -96,10 +96,15 @@ func TestAnAdhocAgentsGoal(t *testing.T) {
 	}
 	s.starts()
 	s.types("half")
-	say("g1", apigen.AgentMessageStateHeld.String())
+	if res := say("g0", apigen.AgentMessageStateHeld.String()); !res.Dropped || res.Held || res.Delivered {
+		t.Fatalf("%+v", res)
+	}
 	s.types(" done\r")
 	s.works()
 	s.idles()
+	time.Sleep(3 * s.rt.heldTurnRetry)
+	s.submitted("half done")
+	say("g1", apigen.AgentMessageStateTyped.String())
 	s.submitted("half done", "/goal do them")
 	s.hook("UserPromptSubmit", `"prompt":"/goal do them"`)
 	say("g1", apigen.AgentMessageStateTaken.String())
@@ -143,5 +148,38 @@ func TestAnAntigravityGoal(t *testing.T) {
 	}
 	if goals != 1 {
 		t.Fatalf("entered %q, want %q once", s.pty.lines(), line)
+	}
+}
+
+// A person's own goal is not replaced: ours is an ordinary message until the harness ends. Our own goal,
+// reported again later, is none of the person's.
+func TestAPersonsGoalIsKept(t *testing.T) {
+	line := codingagents.TurnOneLine(goalText)
+	for _, theirs := range []string{"/goal finish my essay", "Goal set: finish my essay"} {
+		s := newTold(t)
+		s.sayGoal("g1", apigen.AgentMessageStateTyped.String())
+		s.prompt("/goal " + line)
+		s.sayGoal("g1", apigen.AgentMessageStateTaken.String())
+		s.say("m1", "notice", apigen.AgentMessageStateTyped.String(), "")
+		s.prompt("notice")
+		s.prompt("/goal " + line)
+		s.sayGoal("g2", apigen.AgentMessageStateTyped.String())
+		s.prompt("/goal " + line)
+		s.prompt(theirs)
+		s.sayGoal("g3", apigen.AgentMessageStateTyped.String())
+		s.entered("/goal "+line, "notice", "/goal "+line, line)
+	}
+}
+
+// With a dialog open a work agent's goal is dropped too, and the next message is not held up by it.
+func TestAHeldGoalIsDropped(t *testing.T) {
+	s := newTold(t)
+	s.types("a draft")
+	res, err := s.rt.SayGoal("one", "g1", goalText)
+	if err != nil || res.State != apigen.AgentMessageStateHeld.String() || !res.Dropped {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if s.rt.agents["one"].message != nil {
+		t.Fatal("the goal is kept")
 	}
 }

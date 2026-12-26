@@ -211,6 +211,10 @@ goal that is typed in the middle of a turn, and the session file has the text be
 counts as taken by its text without the command. Antigravity 1.6.4 joins a goal and a message that both wait for the
 end of a turn into one broken prompt: send a goal only to an agent that is idle and has heard everything else.
 
+A goal is outdated soon, so one that cannot be typed at once is not kept: the answer is `HELD` with `dropped: true`,
+and the caller sends a new one later. A person's own `/goal` is not replaced: after the prompt hook reported one, ours
+are ordinary messages until that harness ends. No hook tells that a goal was met or cleared.
+
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:
 

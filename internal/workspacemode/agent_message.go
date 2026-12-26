@@ -117,14 +117,52 @@ func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
 }
 
 // SayGoal is Say for a text that a running session gets as its goal. A harness without goals, one that
-// has to be started for it, and a chat get the text as an ordinary message.
+// has to be started for it, and a chat get the text as an ordinary message. So does a session whose
+// person set a goal of their own, which a /goal would replace.
+//
+// A goal that cannot be typed now is not kept, since it is outdated soon: Dropped tells the caller to
+// send one again, with what holds then.
 func (r *AgentRuntime) SayGoal(agentID, id, text string) (AgentTurnResult, error) {
-	return r.sayMessage(agentID, id, text, true)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	res, err := r.sayLocked(agentID, id, text, true)
+	if err != nil || res.State != apigen.AgentMessageStateHeld.String() {
+		return res, err
+	}
+	agent := r.agents[agentID]
+	if agent == nil {
+		return res, nil
+	}
+	if m := agent.message; m != nil && m.id == id {
+		if m.giving {
+			return res, nil // another call types it
+		}
+		r.dropLocked(agent, m)
+	}
+	res.Dropped, res.Held = true, false
+	return res, nil
+}
+
+// dropLocked forgets the agent's message m, which waits. What an attempt left of it in a person's input
+// line is noted as a rename's rest is: the next text takes its place.
+func (r *AgentRuntime) dropLocked(agent *runtimeAgent, m *agentMessage) {
+	p := &agent.person
+	if t := m.turn; t != nil {
+		p.held = slices.DeleteFunc(p.held, func(h *heldTurn) bool { return h == t })
+		if t.typed != "" {
+			p.rename = heldTurn{typed: t.typed, typedIn: t.typedIn, keys: t.keys}
+		}
+	}
+	agent.message = nil
 }
 
 func (r *AgentRuntime) sayMessage(agentID, id, text string, goal bool) (AgentTurnResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.sayLocked(agentID, id, text, goal)
+}
+
+func (r *AgentRuntime) sayLocked(agentID, id, text string, goal bool) (AgentTurnResult, error) {
 	agent, err := r.knownLocked(agentID)
 	if err != nil {
 		return AgentTurnResult{}, err
@@ -134,7 +172,13 @@ func (r *AgentRuntime) sayMessage(agentID, id, text string, goal bool) (AgentTur
 		// Another one is being typed.
 		return r.toldLocked(agent, &agentMessage{state: apigen.AgentMessageStateHeld.String()}, givingReason(agent.message)), nil
 	}
-	m.goal = goal
+	if m.typings == 0 { // typed again, it is the same line
+		cmd := r.runningLocked(agent)
+		m.goal = goal && (cmd == nil || agent.personGoal != cmd.ID)
+	}
+	if m.goal {
+		agent.lastGoal = text
+	}
 	if m.state == apigen.AgentMessageStateTaken.String() {
 		return r.toldLocked(agent, m, ""), nil
 	}
@@ -322,6 +366,22 @@ func (r *AgentRuntime) takenLocked(agent *runtimeAgent, m *agentMessage, at time
 	}
 }
 
+// personGoalLocked notes that the person set a goal, as the prompt hook tells it. No hook tells when a
+// goal is met or cleared, so it holds until the harness ends: an ordinary message in place of a goal does
+// no harm.
+func (r *AgentRuntime) personGoalLocked(agent *runtimeAgent, commandID string, activity AgentActivity) {
+	if e := V(activity.HookEvent); e != "UserPromptSubmit" && e != "PreInvocation" {
+		return
+	}
+	prompt := strings.TrimSpace(activity.Prompt)
+	if !strings.HasPrefix(prompt, goalCommand) && !strings.HasPrefix(prompt, goalSet) {
+		return
+	}
+	if agent.lastGoal == "" || !transcript.ContainsText(prompt, agent.lastGoal) {
+		agent.personGoal = commandID
+	}
+}
+
 // heardLocked looks whether a UserPromptSubmit (or Antigravity PreInvocation) is the agent's message.
 func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activity AgentActivity) {
 	m := agent.message
@@ -410,8 +470,12 @@ func (r *AgentRuntime) obstacleLocked(agent *runtimeAgent, cmd commands.Command)
 	return ""
 }
 
-// goalCommand sets the text behind it as the goal of a Claude Code or Antigravity session (qits-5415).
-const goalCommand = "/goal "
+const (
+	// goalCommand sets the text behind it as the goal of a Claude Code or Antigravity session (qits-5415).
+	goalCommand = "/goal "
+	// goalSet is how Claude Code reports a goal that is set in the middle of a turn.
+	goalSet = "Goal set: "
+)
 
 // lineOf is what is typed of m into cmd. Everything else reads m.text: a harness reports a goal as
 // "/goal <text>", in the middle of a turn as "Goal set: <text>", and its session file has the text

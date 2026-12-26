@@ -95,6 +95,8 @@ type AgentTurnResult struct {
 	State   string
 	TakenAt string
 	Reason  string
+	// Dropped: a goal that was not typed, and is not kept.
+	Dropped bool
 }
 
 // AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
@@ -208,7 +210,9 @@ type runtimeAgent struct {
 	message       *agentMessage
 	lastTaken     string // the id of the last message that a session took, also on disk
 	lastTakenAt   string
-	unconfirmed   bool // it was logged that nothing confirms this harness's messages
+	unconfirmed   bool   // it was logged that nothing confirms this harness's messages
+	lastGoal      string // the platform's last one, to tell it from a person's
+	personGoal    string // the command in which the person set a goal
 	// sessionName is what an ad-hoc agent's session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
@@ -1058,6 +1062,7 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 	agent := r.agents[agentID]
 	fresh := agent != nil && !activity.Synthetic && agent.observeHook(commandID, activity)
 	if fresh {
+		r.personGoalLocked(agent, commandID, activity)
 		r.heardLocked(agent, commandID, activity)
 	}
 	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&

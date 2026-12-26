@@ -1827,8 +1827,9 @@ components:
           description: |
             The text is a goal (qits-5415). Together with a `messageId`, a running Claude Code or
             Antigravity terminal gets it as its `/goal` command, which replaces the session's goal.
-            Any other harness, a chat and a harness that has to be started get it as an ordinary
-            message. Anything but `true` is the same as leaving it out.
+            Any other harness, a chat, a harness that has to be started and a session whose person set
+            a goal get it as an ordinary message. A goal that cannot be typed now is not kept
+            (`dropped`). Anything but `true` is the same as leaving it out.
     AgentTurnResult:
       type: object
       description: |
@@ -1881,6 +1882,11 @@ components:
             For an ad-hoc agent only: the person pressed a key at the prompt that may have opened a
             menu; something in the background may open a dialog unannounced, or the harness did not
             say what runs there.
+        dropped:
+          type: boolean
+          description: |
+            True for a goal that is `HELD`: it was not typed and never will be, unless it is sent again.
+            Else left out.
     AgentBlockedRequest:
       # Checked in its own words.
       x-qits-raw: true
