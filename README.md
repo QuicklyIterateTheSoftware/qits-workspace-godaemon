@@ -219,6 +219,17 @@ is typed at a later call, a `/rename` soon after the dialog, and a turn without 
 While the harness starts, a turn without an id is held (`held: true`); after 60 seconds without a hook
 (`QITS_WORKSPACE_DAEMON_AGENT_READY_TIMEOUT`) further ones are refused with a `503`.
 
+**A goal** (qits-5415). `POST …/turn` with `goal: true` and a `messageId` types the text behind `/goal ` into a
+running Claude Code or Antigravity terminal. Kimi, a chat and a harness that has to be started get the text as an
+ordinary message. Seen with Claude Code 2.1.356: the prompt hook reports `/goal <text>`, but `Goal set: <text>` for a
+goal that is typed in the middle of a turn, and the session file has the text between `<command-args>` tags. So a goal
+counts as taken by its text without the command. Antigravity 1.6.4 joins a goal and a message that both wait for the
+end of a turn into one broken prompt: send a goal only to an agent that is idle and has heard everything else.
+
+A goal is outdated soon, so one that cannot be typed at once is not kept: the answer is `HELD` with `dropped: true`,
+and the caller sends a new one later. A person's own `/goal` is not replaced: after the prompt hook reported one, ours
+are ordinary messages until that harness ends. No hook tells that a goal was met or cleared.
+
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:
 
