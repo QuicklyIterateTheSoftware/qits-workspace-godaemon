@@ -8,7 +8,8 @@ info:
 
     ## A workspace hosts agents (qits-1152)
 
-    A workspace keeps one base clone of its wrapper (`/workspace/base`) and never works in it. Each
+    A workspace keeps one base clone of its wrapper (`/workspace/base`, or `/workspace/base/<slug>`
+    where all projects were filled in before the start, qits-5400) and never works in it. Each
     agent gets an **agent worktree** at `/workspace/agents/{agentId}/{wrapper}`: the wrapper on the
     agent's wrapper branch, each submodule detached at its `origin/main`. `POST /agent-worktrees`
     makes it and starts the agent's harness there; everything about one agent sits below

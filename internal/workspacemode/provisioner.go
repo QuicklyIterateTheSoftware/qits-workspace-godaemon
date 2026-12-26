@@ -72,6 +72,13 @@ func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok
 
 // provisionDir is ProvisionDir with a span for the whole and for each large step.
 func provisionDir(ctx context.Context, spans *telemetry.Spans, workspaceDir string, env ProvisionEnv, emit func(Message)) (ok bool) {
+	return provisionWith(ctx, spans, workspaceDir, env, emit, func(ctx context.Context, gitBase string) string {
+		return provisionRoot(ctx, spans, workspaceDir, gitBase, env, emit)
+	})
+}
+
+// provisionWith reports what provision made of workspaceDir. provision returns why it failed.
+func provisionWith(ctx context.Context, spans *telemetry.Spans, workspaceDir string, env ProvisionEnv, emit func(Message), provision func(ctx context.Context, gitBase string) string) (ok bool) {
 	ctx, span := spans.Start(ctx, telemetry.Provision, "repository", env.RepoName)
 	defer span.End()
 	defer func() {
@@ -93,7 +100,7 @@ func provisionDir(ctx context.Context, spans *telemetry.Spans, workspaceDir stri
 		})
 		return false
 	}
-	if failure := provisionRoot(ctx, spans, workspaceDir, gitBase, env, emit); failure != "" {
+	if failure := provision(ctx, gitBase); failure != "" {
 		span.Fail(daemonlog.GitFailed)
 		emit(ProvisionFailed{
 			WorkspaceID: S(env.WorkspaceID),

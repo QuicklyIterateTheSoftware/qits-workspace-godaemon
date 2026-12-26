@@ -1,0 +1,293 @@
+package workspacemode
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// filledWorkspace is a git host with the project "whole" (a wrapper, a submodule and one nested in
+// it) and the project "other", and a workspace laid out as the filling container leaves it.
+type filledWorkspace struct {
+	t        *testing.T
+	git, ws  string
+	messages []Message
+}
+
+func newFilledWorkspace(t *testing.T) *filledWorkspace {
+	t.Helper()
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	tmp := t.TempDir()
+	x := &filledWorkspace{t: t, git: filepath.Join(tmp, "git"), ws: filepath.Join(tmp, "workspace")}
+	for _, repo := range []string{"p-1/whole-whole", "p-1/part", "p-1/nested", "p-2/other-other"} {
+		initBareRepoWithCommit(t, filepath.Join(x.git, repo))
+	}
+	x.push("p-1/part", func(w string) { x.addSubmodule(w, "nested", "webui") })
+	x.push("p-1/whole-whole", func(w string) { x.addSubmodule(w, "part", "components/part") })
+	for slug, wrapper := range map[string]string{"whole": "p-1/whole-whole", "other": "p-2/other-other"} {
+		runTestGit(t, "", "-c", "protocol.file.allow=always", "clone", "--quiet", "--recurse-submodules", x.url(wrapper), x.path(slug))
+	}
+	return x
+}
+
+func (x *filledWorkspace) url(repo string) string { return "file://" + filepath.Join(x.git, repo) }
+
+func (x *filledWorkspace) path(parts ...string) string {
+	return filepath.Join(append([]string{x.ws, "base"}, parts...)...)
+}
+
+func (x *filledWorkspace) addSubmodule(w, name, path string) {
+	runTestGit(x.t, w, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", "--name", name, "../"+name, path)
+}
+
+// push commits what change does to a clone of repo and answers the new head.
+func (x *filledWorkspace) push(repo string, change func(clone string)) string {
+	x.t.Helper()
+	w := filepath.Join(x.t.TempDir(), "w")
+	runTestGit(x.t, "", "clone", "--quiet", x.url(repo), w)
+	change(w)
+	runTestGit(x.t, w, "add", "-A")
+	runTestGit(x.t, w, "commit", "--quiet", "-m", "change")
+	runTestGit(x.t, w, "push", "--quiet", "origin", "main")
+	return x.head(w)
+}
+
+// bump moves the gitlink of a submodule on the git host.
+func (x *filledWorkspace) bump(repo, path, to string) string {
+	return x.push(repo, func(w string) {
+		runTestGit(x.t, w, "update-index", "--cacheinfo", "160000,"+to+","+path)
+		// add -A would record the missing checkout as a removal.
+		if err := os.MkdirAll(filepath.Join(w, path), 0o755); err != nil {
+			x.t.Fatal(err)
+		}
+	})
+}
+
+func (x *filledWorkspace) head(dir string) string {
+	x.t.Helper()
+	return strings.TrimSpace(runTestGit(x.t, dir, "rev-parse", "HEAD"))
+}
+
+func (x *filledWorkspace) env() ProvisionEnv {
+	return ProvisionEnv{WorkspaceID: "7", ProjectID: "p-1", RepoName: "whole-whole", GitBaseURL: "file://" + x.git}
+}
+
+func (x *filledWorkspace) start(move bool) {
+	x.t.Helper()
+	own := filledCheckout(x.path(), x.env())
+	if own != x.path("whole") {
+		x.t.Fatalf("the workspace's own checkout is %q", own)
+	}
+	if !provisionFilled(context.Background(), nil, own, move, x.env(), func(m Message) { x.messages = append(x.messages, m) }) {
+		x.t.Fatalf("not provisioned: %+v", x.messages)
+	}
+}
+
+func (x *filledWorkspace) warnings() (out []string) {
+	for _, m := range x.messages {
+		if l, ok := m.(DaemonLog); ok && V(l.Level) == "WARN" {
+			out = append(out, V(l.Message))
+		}
+	}
+	return out
+}
+
+func newFile(t *testing.T) func(string) {
+	return func(w string) { writeTestFile(t, filepath.Join(w, "new.txt"), "new\n") }
+}
+
+func TestAFilledWorkspaceIsBroughtUpToDateAndNotCloned(t *testing.T) {
+	x := newFilledWorkspace(t)
+	nested := x.push("p-1/nested", newFile(t))
+	part := x.bump("p-1/part", "webui", nested)
+	whole := x.bump("p-1/whole-whole", "components/part", part)
+	other := x.push("p-2/other-other", newFile(t))
+	// Git is routed to the node's mirror, which is not there: the fetch must go past it.
+	routing := filepath.Join(t.TempDir(), "gitconfig")
+	writeTestFile(t, routing, "[url \"file:///no-mirror/\"]\n\tinsteadOf = file://"+x.git+"/\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", routing)
+	inode := func() os.FileInfo {
+		info, err := os.Stat(x.path("whole", ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	before := inode()
+
+	x.start(true)
+
+	for dir, want := range map[string]string{x.path("whole"): whole, x.path("other"): other,
+		x.path("whole", "components/part"): part, x.path("whole", "components/part/webui"): nested} {
+		if got := x.head(dir); got != want {
+			t.Errorf("%s is at %s, want %s", dir, got, want)
+		}
+	}
+	if w := x.warnings(); len(w) > 0 || !os.SameFile(before, inode()) {
+		t.Fatalf("cloned again, or warned: %v", w)
+	}
+	last, ok := x.messages[len(x.messages)-1].(Provisioned)
+	if !ok || V(last.Head) != whole {
+		t.Fatalf("the last message is %+v", x.messages[len(x.messages)-1])
+	}
+	for _, m := range x.messages {
+		if c, ok := m.(CommandChunk); ok && strings.Contains(V(c.Text), "Cloning") {
+			t.Fatalf("something was cloned: %s", V(c.Text))
+		}
+	}
+	if out := runTestGit(t, x.path("whole"), "status", "--porcelain", "--ignore-submodules=none"); out != "" {
+		t.Fatalf("not clean: %s", out)
+	}
+}
+
+func TestWorkInAFilledWorkspaceStaysAsItIs(t *testing.T) {
+	x := newFilledWorkspace(t)
+	old := x.head(x.path("other"))
+	writeTestFile(t, x.path("other", "README.md"), "my edit\n")
+	sub := x.path("whole", "components/part")
+	runTestGit(t, sub, "commit", "--quiet", "--allow-empty", "-m", "mine")
+	mine := x.head(sub)
+	nestedDir := filepath.Join(sub, "webui")
+	writeTestFile(t, filepath.Join(nestedDir, "README.md"), "my edit\n")
+
+	part := x.bump("p-1/part", "webui", x.push("p-1/nested", newFile(t)))
+	whole := x.bump("p-1/whole-whole", "components/part", part)
+	x.push("p-2/other-other", newFile(t))
+	x.start(true)
+
+	if x.head(x.path("whole")) != whole || x.head(sub) != mine || x.head(x.path("other")) != old {
+		t.Fatalf("a commit or an edited checkout was moved, or the clean wrapper was not: %+v", x.messages)
+	}
+	for _, file := range []string{x.path("other", "README.md"), filepath.Join(nestedDir, "README.md")} {
+		if raw, _ := os.ReadFile(file); string(raw) != "my edit\n" {
+			t.Errorf("%s lost its edit: %s", file, raw)
+		}
+	}
+}
+
+func TestAFilledWorkspaceGetsTheSubmodulesTheMirrorLacked(t *testing.T) {
+	for _, path := range []string{"components/part", "components/part/webui"} {
+		t.Run(path, func(t *testing.T) {
+			x := newFilledWorkspace(t)
+			dir := x.path("whole", path)
+			gitDir := strings.TrimSpace(runTestGit(t, dir, "rev-parse", "--path-format=absolute", "--git-dir"))
+			for _, gone := range []string{dir, gitDir} {
+				if err := os.RemoveAll(gone); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			x.start(true)
+			if !there(x.path("whole", "components/part/webui/README.md")) {
+				t.Fatalf("not added: %v", x.warnings())
+			}
+			if origin := repoOriginURL(dir); !strings.HasPrefix(origin, x.url("p-1/")) {
+				t.Fatalf("its origin is %s", origin)
+			}
+		})
+	}
+}
+
+func TestOneRepositoryThatCannotBeFetchedStopsNothing(t *testing.T) {
+	x := newFilledWorkspace(t)
+	whole := x.push("p-1/whole-whole", newFile(t))
+	if err := os.RemoveAll(filepath.Join(x.git, "p-2")); err != nil {
+		t.Fatal(err)
+	}
+	x.start(true)
+	if x.head(x.path("whole")) != whole || len(x.warnings()) != 1 || !strings.Contains(x.warnings()[0], x.path("other")) {
+		t.Fatalf("%v", x.warnings())
+	}
+}
+
+func TestWhatIsNoFilledWorkspace(t *testing.T) {
+	x := newFilledWorkspace(t)
+	stranger := x.env()
+	stranger.RepoName = "part"
+	if got := filledCheckout(x.path(), stranger); got != "" {
+		t.Errorf("another repository's workspace took %s", got)
+	}
+	if got := filledCheckout(filepath.Join(x.ws, "none"), x.env()); got != "" {
+		t.Errorf("an empty workspace took %s", got)
+	}
+	// The layout of the workspaces that exist: one checkout in base itself.
+	runTestGit(t, "", "init", "--quiet", x.path())
+	if got := filledCheckout(x.path(), x.env()); got != "" {
+		t.Errorf("a workspace with a checkout in base took %s", got)
+	}
+}
+
+func (x *filledWorkspace) runtime(checkout string, binary string) *Runtime {
+	x.t.Helper()
+	cfg := LoadConfig(func(key string) string {
+		return map[string]string{EnvCheckout: checkout, EnvWorkspaceID: "ws-7", EnvRepoName: "whole-whole", EnvProjectID: "p-1",
+			EnvClaudeMount: filepath.Join(x.t.TempDir(), "claude"), EnvGitBaseURL: "file://" + x.git, EnvTermGraceMS: "200"}[key]
+	})
+	rt, err := NewRuntime(cfg, RuntimeOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), WorkspaceDir: x.ws,
+		Processes: covRTProcessRunner{}, SkipProvision: true, CheckoutBinary: binary})
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	x.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = rt.Close(ctx)
+	})
+	return rt
+}
+
+func TestTheAgentsOfAFilledWorkspaceWorkInItsOwnWrapper(t *testing.T) {
+	x := newFilledWorkspace(t)
+	rt := x.runtime("", "")
+	if !rt.filled || rt.baseDir != x.path("whole") || rt.agentsDir != filepath.Join(x.ws, "agents") {
+		t.Fatalf("filled %v, base %s, agents %s", rt.filled, rt.baseDir, rt.agentsDir)
+	}
+	worktrees := NewAgentWorktrees(rt.baseDir, rt.agentsDir, rt.wrapperName())
+	dir, err := worktrees.Ensure("agent-1", "work/agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != filepath.Join(x.ws, "agents", "agent-1", "whole-whole") || !there(filepath.Join(dir, "components/part/README.md")) {
+		t.Fatalf("the agent's worktree is %s", dir)
+	}
+	// A repository of the project's own configuration is read from there too.
+	writeTestFile(t, x.path("whole", DefaultConfigRelPath), "version: 1\nframeworks:\n  - kind: go\n")
+	rt.configState.Reload()
+	if len(rt.configState.Config().Frameworks) != 1 {
+		t.Fatalf("the configuration is %+v", rt.configState.State())
+	}
+}
+
+// The desk's checkouts are moved by the followers of the releases alone.
+func TestTheDesksFilledCheckoutsAreFollowed(t *testing.T) {
+	x := newFilledWorkspace(t)
+	old := x.head(x.path("whole"))
+	x.push("p-1/whole-whole", newFile(t))
+	x.start(false)
+	if x.head(x.path("whole")) != old {
+		t.Fatal("the desk's checkout was moved to the head of main")
+	}
+	if rt := x.runtime(CheckoutRelease, ""); rt.baseDir != x.path("whole") {
+		t.Fatalf("the desk works in %s", rt.baseDir)
+	}
+
+	o := newOthers(t)
+	o.o.cfg.Dir, o.o.cfg.GitBaseURL, o.o.cfg.OwnProjectID = x.path(), "file://"+x.git, "p-own"
+	o.projects(project("p-1", "whole"), project("p-2", "other"))
+	o.o.pass()
+	o.follows(x.path("other"), 1)
+	// Gone or another project's: a checkout that was not made here is never deleted.
+	o.projects(project("p-9", "other"))
+	o.o.pass()
+	if !there(x.path("other", "README.md")) || !there(x.path("whole", "README.md")) {
+		t.Fatal("a checkout was deleted")
+	}
+}

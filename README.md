@@ -120,6 +120,24 @@ images are in `/var/tmp/qits-agent-images/<agentId>/`, on the container's own di
 hold one. One image is at most 20 MB. An agent keeps its 50 newest, and removing the agent removes
 them.
 
+## A workspace that is filled before the start
+
+qits-workspaces can link the checkouts of all projects from the node's mirror before the container starts
+(qits-5400, `internal/workspacemode/filled.go`): `/workspace/base/<slug>` is the wrapper of each project with
+its submodules. The daemon recognises that at its start: `/workspace/base` is no checkout itself, and one
+below it has this workspace's own repository as its origin. That one is then the base clone. In any other
+workspace the base clone is `/workspace/base` (`/workspace` for the desk), and the daemon clones it as before.
+
+- Nothing is cloned. Every repository is fetched, 8 at once and past the node's git routing, since the mirror
+  it was filled from may be behind.
+- A wrapper that is clean and on its default branch goes to that branch's head. A submodule that is clean and
+  stands at the recorded commit goes to the new one. Anything else is somebody's work and stays. So a restart
+  does the same and loses nothing. The desk's checkouts go to the newest release instead, as everywhere.
+- A submodule the mirror lacked is cloned from the git host.
+- What cannot be fetched is a warning, and stays as it was filled.
+- The agents' worktrees are in `/workspace/agents` as before. `qits worktree` makes its own beside the
+  checkout, so in `/workspace/base/worktrees`.
+
 ## Checkouts of the other projects
 
 The platform has one delivery desk, that of the project `qits`, and it serves every project
@@ -133,6 +151,8 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
   wrapper without a release stays at the head of `main`.
 - They are on the container's own disk, outside `/workspace`, so they never make that checkout dirty.
   A new container clones them again.
+- In a workspace that was filled before the start they are `/workspace/base/<slug>` instead. Those are
+  followed the same way, and never deleted.
 - A failure is logged and tried again at the next pass; it stops neither the desk nor `/workspace`.
 - Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
   A list that cannot be read, or that lacks this container's own project, deletes nothing.
