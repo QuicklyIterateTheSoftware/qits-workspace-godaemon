@@ -32,7 +32,8 @@ func (p *ptyHarness) LaunchAgent(
 ) (commands.Command, error) {
 	p.launches++
 	p.script = asked
-	script := p.first + `echo READY; while IFS= read -r l; do printf '%s\n' "$l" >> '` + p.entered + `'; done`
+	cd, _, _ := strings.Cut(asked, "\n") // into the agent's directory
+	script := cd + "\n" + p.first + `echo READY; while IFS= read -r l; do printf '%s\n' "$l" >> '` + p.entered + `'; done`
 	return p.CommandsAgentCommands.LaunchAgent(name, script, interactive, environment, commandID, session, onExit, agent)
 }
 

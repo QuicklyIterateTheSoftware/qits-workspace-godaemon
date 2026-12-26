@@ -396,6 +396,9 @@ func (a *WorkspaceAPI) DeliverAgentTurn(_ context.Context, call apigen.DeliverAg
 			return AgentTurnResult{}, badRequest("messageId must be a string")
 		}
 		if id := V(messageID); !isJavaBlank(id) {
+			if string(obj["goal"]) == "true" {
+				return a.runtime().SayGoal(call.AgentID(), id, text)
+			}
 			return a.runtime().Say(call.AgentID(), id, text)
 		}
 		return a.runtime().Turn(call.AgentID(), text)
@@ -413,6 +416,9 @@ func (a *WorkspaceAPI) DeliverAgentTurn(_ context.Context, call apigen.DeliverAg
 		Reason: enum.Of(apigen.ParseAgentTurnResultReason, res.Reason), Kind: enum.Of(apigen.ParseCommandKind, res.Kind)}
 	if res.Held {
 		out.Held = &res.Held
+	}
+	if res.Dropped {
+		out.Dropped = &res.Dropped
 	}
 	return apigen.DeliverAgentTurn200(out), nil
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/termscreen"
 )
 
 const (
@@ -40,6 +41,9 @@ type CommandSession struct {
 	outputReads int64
 	readerDone  bool
 	alive       bool
+	cols, rows  int
+	resized     bool
+	screen      *termscreen.Screen // while someone looks at it
 
 	logSeq  atomic.Int64
 	outLine strings.Builder // reader goroutine only
@@ -126,6 +130,9 @@ func (s *CommandSession) readLoop() {
 			s.appendToRingLocked(chunk)
 			s.broadcastLocked(text)
 			s.outputReads++
+			if s.screen != nil {
+				s.screen.Write(chunk)
+			}
 			s.cond.Broadcast()
 			s.mu.Unlock()
 
@@ -153,6 +160,35 @@ func (s *CommandSession) OutputMark() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.outputReads
+}
+
+// DrawScreen keeps the terminal's screen for LookAtScreen until end is called. One caller at a time.
+func (s *CommandSession) DrawScreen() (end func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.screen = termscreen.New(s.cols, s.rows)
+	for _, chunk := range s.ring {
+		s.screen.Write(chunk)
+	}
+	if s.resized || int64(len(s.ring)) != s.outputReads { // the output so far was for another size, or is cut
+		s.screen.Doubt()
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.screen = nil
+	}
+}
+
+// LookAtScreen runs look on the screen as it is now, if it is drawn. The terminal's output waits.
+func (s *CommandSession) LookAtScreen(look func(*termscreen.Screen)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.screen == nil {
+		return false
+	}
+	look(s.screen)
+	return true
 }
 
 // AwaitOutputAfter blocks until the terminal produces output after mark, the
@@ -318,6 +354,15 @@ func (s *CommandSession) writeLocked(data []byte) error {
 
 // Resize sets the PTY window size (raising SIGWINCH in the foreground group).
 func (s *CommandSession) Resize(cols, rows int) {
+	if cols > 0 && rows > 0 {
+		s.mu.Lock()
+		s.resized = s.resized || cols != s.cols || rows != s.rows
+		s.cols, s.rows = cols, rows
+		if s.screen != nil {
+			s.screen.Resize(cols, rows)
+		}
+		s.mu.Unlock()
+	}
 	s.pty.Resize(cols, rows)
 }
 

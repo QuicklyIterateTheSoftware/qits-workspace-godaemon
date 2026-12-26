@@ -739,13 +739,13 @@ type AgentTurnRequest = json.RawMessage
 
 // AgentTurnResultReason: Why the message is `HELD`: no hook of the harness has come yet, so
 // it is still starting or shows a sign-in or trust dialog of its start, however long that
-// takes (Antigravity sends its first hook only with its first turn); it shows a dialog that
-// only a person can answer; a person has unsent text in the terminal; other text is being
-// typed. `WORKING`: a tool call runs that may open a dialog unannounced, such as one of an
-// MCP tool; an ad-hoc agent also while it works at all, on the turns before this one too. For
-// an ad-hoc agent only: the person pressed a key at the prompt that may have opened a menu;
-// something in the background may open a dialog unannounced, or the harness did not say what
-// runs there.
+// takes (Antigravity sends its first hook only with its first turn, so there its empty input
+// line on the screen counts as one); it shows a dialog that only a person can answer; a
+// person has unsent text in the terminal; other text is being typed. `WORKING`: a tool call
+// runs that may open a dialog unannounced, such as one of an MCP tool; an ad-hoc agent also
+// while it works at all, on the turns before this one too. For an ad-hoc agent only: the
+// person pressed a key at the prompt that may have opened a menu; something in the background
+// may open a dialog unannounced, or the harness did not say what runs there.
 type AgentTurnResultReason struct{ isAgentTurnResultReason string }
 
 // The values of AgentTurnResultReason. There are no others: the zero AgentTurnResultReason is no value, and is not written.
@@ -823,13 +823,17 @@ type AgentTurnResult struct {
 	TakenAt json.RawMessage `json:"takenAt,omitempty"`
 	// Why the message is `HELD`: no hook of the harness has come yet, so it is still starting or
 	// shows a sign-in or trust dialog of its start, however long that takes (Antigravity sends
-	// its first hook only with its first turn); it shows a dialog that only a person can answer;
-	// a person has unsent text in the terminal; other text is being typed. `WORKING`: a tool call
-	// runs that may open a dialog unannounced, such as one of an MCP tool; an ad-hoc agent also
-	// while it works at all, on the turns before this one too. For an ad-hoc agent only: the
-	// person pressed a key at the prompt that may have opened a menu; something in the background
-	// may open a dialog unannounced, or the harness did not say what runs there.
+	// its first hook only with its first turn, so there its empty input line on the screen counts
+	// as one); it shows a dialog that only a person can answer; a person has unsent text in the
+	// terminal; other text is being typed. `WORKING`: a tool call runs that may open a dialog
+	// unannounced, such as one of an MCP tool; an ad-hoc agent also while it works at all, on the
+	// turns before this one too. For an ad-hoc agent only: the person pressed a key at the prompt
+	// that may have opened a menu; something in the background may open a dialog unannounced, or
+	// the harness did not say what runs there.
 	Reason AgentTurnResultReason `json:"reason,omitzero"`
+	// True for a goal that is `HELD`: it was not typed and never will be, unless it is sent
+	// again. Else left out.
+	Dropped *bool `json:"dropped,omitempty"`
 }
 
 // AgentBlockedRequest: Whether this container's entity is BLOCKED, whole. Required and must

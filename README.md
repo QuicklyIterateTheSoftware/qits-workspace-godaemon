@@ -237,18 +237,35 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
   dialogs only, never for the turn of the main conversation.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
-  before the first hook of the harness, however long that takes (qits-5269). The daemon does not read the
-  screen: there is no recorded screen of any harness to recognise its prompt by.
+  before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
   - Kimi sends `SessionStart` once it has a session, which it does not get without a sign-in.
   - Antigravity sends its first hook with its first turn. The `SessionStart` that the daemon makes up for it
-    2 seconds after the first output (`watchAgyReady`) changes only the state that is shown. A message for an
-    Antigravity terminal that was opened without a first prompt waits until a person has sent one there.
+    2 seconds after the first output (`watchAgyReady`) changes only the state that is shown.
+  - So for an Antigravity terminal that was opened without a first prompt, its input line on the screen counts
+    as the first hook (`awaitAgyPrompt`). `internal/termscreen` draws the output, and `ReadAgyScreen` has the
+    rule: the banner's four lines with the agent's own directory, below them only an empty input line with the
+    cursor in it, all of that for 2 seconds without a key of the person. Anything else holds: another text, a
+    window too narrow for the banner, a resumed session's old turns, a control that is not drawn.
+  - The rule is made from what a person saw of 1.6.4. The bytes, and the sign-in and trust dialogs, are not
+    recorded. If the line is not seen after 60 seconds, the log names the part that did not fit in `result`,
+    never the screen's text, which has the person's address.
 
 A work agent gets a message also while it works: Claude Code queues it. A message with an id that a dialog holds
 is typed at a later call, a `/rename` soon after the dialog, and a turn without an id is refused with a `503`.
 While the harness starts, a turn without an id is held (`held: true`); after 60 seconds without a hook
 (`QITS_WORKSPACE_DAEMON_AGENT_READY_TIMEOUT`) further ones are refused with a `503`.
+
+**A goal** (qits-5415). `POST …/turn` with `goal: true` and a `messageId` types the text behind `/goal ` into a
+running Claude Code or Antigravity terminal. Kimi, a chat and a harness that has to be started get the text as an
+ordinary message. Seen with Claude Code 2.1.356: the prompt hook reports `/goal <text>`, but `Goal set: <text>` for a
+goal that is typed in the middle of a turn, and the session file has the text between `<command-args>` tags. So a goal
+counts as taken by its text without the command. Antigravity 1.6.4 joins a goal and a message that both wait for the
+end of a turn into one broken prompt: send a goal only to an agent that is idle and has heard everything else.
+
+A goal is outdated soon, so one that cannot be typed at once is not kept: the answer is `HELD` with `dropped: true`,
+and the caller sends a new one later. A person's own `/goal` is not replaced: after the prompt hook reported one, ours
+are ordinary messages until that harness ends. No hook tells that a goal was met or cleared.
 
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:

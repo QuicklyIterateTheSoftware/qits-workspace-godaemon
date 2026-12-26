@@ -95,6 +95,8 @@ type AgentTurnResult struct {
 	State   string
 	TakenAt string
 	Reason  string
+	// Dropped: a goal that was not typed, and is not kept.
+	Dropped bool
 }
 
 // AgentView is one entry of GET /agent-worktrees and GET /agent-worktrees/{agentId}.
@@ -208,7 +210,9 @@ type runtimeAgent struct {
 	message       *agentMessage
 	lastTaken     string // the id of the last message that a session took, also on disk
 	lastTakenAt   string
-	unconfirmed   bool // it was logged that nothing confirms this harness's messages
+	unconfirmed   bool   // it was logged that nothing confirms this harness's messages
+	lastGoal      string // the platform's last one, to tell it from a person's
+	personGoal    string // the command in which the person set a goal
 	// sessionName is what an ad-hoc agent's session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
@@ -282,7 +286,7 @@ type AgentRuntimeConfig struct {
 	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
 	ImagesDir string
 	// ReadyTimeout is how long a harness may take to its first hook. After that a turn without an id
-	// is refused. Nothing is ever typed before the hook.
+	// is refused. Nothing is typed before the hook, or before Antigravity's input line is seen.
 	ReadyTimeout time.Duration
 	InFlight     func(commandID string) bool
 	Configs      *AgentConfigCheckout
@@ -295,7 +299,8 @@ type AgentRuntimeConfig struct {
 	// prompt has produced PTY output and settled, so a synthetic SessionStart can clear the shown
 	// STARTING.
 	OnAgyReady func(commandID, sessionID string)
-	// AgyReadySettle overrides DefaultAgyReadySettle when positive.
+	// AgyReadySettle overrides DefaultAgyReadySettle when positive. It is also how long the input line
+	// has to stay on the screen before text is typed into it.
 	AgyReadySettle time.Duration
 }
 
@@ -1067,6 +1072,7 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 	agent := r.agents[agentID]
 	fresh := agent != nil && !activity.Synthetic && agent.observeHook(commandID, activity)
 	if fresh {
+		r.personGoalLocked(agent, commandID, activity)
 		r.heardLocked(agent, commandID, activity)
 	}
 	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&
@@ -1234,8 +1240,11 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		r.givenLocked(agent, said, cmd.ID)
 	}
 	r.retryHeldLocked(agent)
-	if agent.harness == apigen.AgentTypeAgy && cmd.Kind == apigen.CommandKindTerminal && isJavaBlank(opening) && r.onAgyReady != nil {
-		go r.watchAgyReady(agent, cmd.ID, agent.sessionID)
+	if agent.harness == apigen.AgentTypeAgy && cmd.Kind == apigen.CommandKindTerminal && r.onAgyReady != nil {
+		// An opening that is too long for the command line is held like a turn, and no hook comes before it.
+		if blank := isJavaBlank(opening); blank || r.terminalTurns.Holds(cmd.ID) {
+			go r.watchAgyStart(agent, cmd.ID, agent.sessionID, agent.directory, blank)
+		}
 	}
 	span.Set("harness", agent.harness.String(), "commandId", cmd.ID, "sessionId", agent.sessionID)
 	span.Succeed()
@@ -1251,7 +1260,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 
 // watchAgyReady waits for an interactive Antigravity terminal launched without an opening prompt
 // to render its TUI and then emits a synthetic SessionStart so the UI leaves STARTING. Held turns wait
-// on for a real hook: what was rendered may be a dialog. No-op if the command exits or a real hook
+// on: what was rendered may be a dialog (awaitAgyPrompt). No-op if the command exits or a real hook
 // arrives first.
 func (r *AgentRuntime) watchAgyReady(agent *runtimeAgent, commandID, sessionID string) {
 	if r.registry == nil || !r.registry.AwaitOutput(commandID, 0, r.terminalTurns.timeout) {
@@ -1559,10 +1568,11 @@ type heldTurns struct {
 	overdue *time.Timer
 }
 
-// TerminalTurnGate holds typed turns for an interactive harness until its first hook, then types them
-// in order on a background goroutine. Without a hook they wait on: Claude Code and Kimi send their
-// SessionStart once the sign-in and trust dialogs of a start are over, and an Enter could answer one.
-// Antigravity sends its first hook with its first turn.
+// TerminalTurnGate holds typed turns for an interactive harness until it has started, then types them
+// in order on a background goroutine. Its first hook tells that, and without one they wait on: Claude
+// Code and Kimi send their SessionStart once the sign-in and trust dialogs of a start are over, and an
+// Enter could answer one. Antigravity sends its first hook with its first turn, so there its input line
+// on the screen tells it too (awaitAgyPrompt).
 type TerminalTurnGate struct {
 	typist  func(commandID, text string) commands.GuardedInput
 	timeout time.Duration
@@ -1658,7 +1668,7 @@ func (g *TerminalTurnGate) Holds(commandID string) bool {
 	return g.held[commandID] != nil
 }
 
-// IsStarted reports whether a hook of commandID's harness has come.
+// IsStarted reports whether a hook of commandID's harness has come, or its input line was seen.
 func (g *TerminalTurnGate) IsStarted(commandID string) bool {
 	g.mu.Lock()
 	_, ok := g.started[commandID]

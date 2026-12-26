@@ -33,7 +33,7 @@ type personTurns struct {
 	away     string
 	keys     uint64
 	opening  bool   // the launch gave a first turn that has not begun
-	hooked   string // the last command that sent a hook
+	hooked   string // the last command that sent a hook, or whose input line was seen (agy_prompt.go)
 	warned   string // the last command that was warned about
 
 	// asking has the conversations, by HarnessHook.AgentID, with a tool call that may open a dialog.
@@ -60,6 +60,7 @@ type inputLine struct {
 
 type heldTurn struct {
 	text  string
+	goal  *agentMessage // set when it is typed as a goal
 	since time.Time
 
 	// What an attempt left in typedIn's input line without its Enter, and PersonKeys then.
@@ -68,6 +69,22 @@ type heldTurn struct {
 }
 
 func newHeldTurn(text string) *heldTurn { return &heldTurn{text: text, since: time.Now()} }
+
+func heldTurnOf(m *agentMessage) *heldTurn {
+	t := newHeldTurn(m.text)
+	if m.goal {
+		t.goal = m
+	}
+	return t
+}
+
+// lineIn is what is typed of the turn into cmd.
+func (t *heldTurn) lineIn(cmd commands.Command) string {
+	if t.goal != nil {
+		return lineOf(t.goal, cmd)
+	}
+	return t.text
+}
 
 // ObserveHook takes in a hook of an agent's harness. What it keeps of dialogs holds for every agent
 // (qits-5186), the rest is read for an ad-hoc one only.
@@ -220,7 +237,7 @@ func (r *AgentRuntime) dialogsEndedLocked(agent *runtimeAgent, commandID string)
 	})
 }
 
-// dialogLocked is why nothing may be typed into commandID, whoever's terminal it is: no hook has come
+// dialogLocked is why nothing may be typed into commandID, whoever's terminal it is: it has not started
 // yet, so the harness may show a sign-in or trust dialog of its start, however long that takes
 // (qits-5269); a dialog is open; or a call runs that may open one unannounced. "" when none of these.
 func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) string {
@@ -294,7 +311,9 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		// The person pressed Enter on a turn that was left in the input line.
 		if len(p.held) > 0 {
 			turn := p.held[0]
-			if line := codingagents.TurnOneLine(turn.text); turn.typedIn == commandID && turn.typed == line && strings.Contains(hook.Prompt, line) {
+			cmd, _ := r.store.Find(commandID)
+			if line := codingagents.TurnOneLine(turn.lineIn(cmd)); turn.typedIn == commandID && turn.typed == line &&
+				strings.Contains(hook.Prompt, codingagents.TurnOneLine(turn.text)) {
 				p.held = p.held[1:]
 				if m := agent.messageOfTurn(turn); m != nil {
 					r.takenLocked(agent, m, hook.At)
@@ -510,7 +529,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		turn.typed = ""
 	}
 	attempt := codingagents.PersonTurn{
-		Text:      turn.text,
+		Text:      turn.lineIn(*cmd),
 		Typed:     turn.typed,
 		Untouched: turn.keys == r.registry.PersonKeys(cmd.ID),
 		IfIdle: func(write func() bool) bool {
