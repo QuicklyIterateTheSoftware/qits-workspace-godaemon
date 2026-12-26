@@ -2,13 +2,19 @@ package workspacemode
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-integrations-golib/workspacefill"
 )
 
 // filledWorkspace is a git host with the project "whole" (a wrapper, a submodule and one nested in
@@ -289,5 +295,50 @@ func TestTheDesksFilledCheckoutsAreFollowed(t *testing.T) {
 	o.o.pass()
 	if !there(x.path("other", "README.md")) || !there(x.path("whole", "README.md")) {
 		t.Fatal("a checkout was deleted")
+	}
+}
+
+// The command that qits-workspaces runs on the node, on a mirror of this git host: what it leaves is what
+// this daemon takes for a filled workspace, with nothing to clone and nothing to warn of.
+func TestTheLayoutOfTheFillingCommand(t *testing.T) {
+	x := newFilledWorkspace(t)
+	root := t.TempDir()
+	host := httptest.NewServer(&cgi.Handler{Path: filepath.Join(strings.TrimSpace(runTestGit(t, "", "--exec-path")), "git-http-backend"),
+		Env: []string{"GIT_PROJECT_ROOT=" + x.git, "GIT_HTTP_EXPORT_ALL=1"}})
+	defer host.Close()
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file:http")
+	for _, repo := range []string{"p-1/whole-whole", "p-1/part", "p-1/nested", "p-2/other-other"} {
+		runTestGit(t, "", "clone", "--quiet", "--mirror", x.url(repo), filepath.Join(root, "mirror/githost", repo+".git"))
+	}
+	argv, err := workspacefill.Command("ws-7", host.URL, []workspacefill.Project{
+		{ID: "p-1", Slug: "whole", Wrapper: "whole-whole"}, {ID: "p-2", Slug: "other", Wrapper: "other-other"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill := exec.Command(argv[0], argv[1:]...)
+	fill.Env = append(os.Environ(), "QITS_FILL_ROOT="+root, fmt.Sprintf("QITS_FILL_OWNER=%d:%d", os.Getuid(), os.Getgid()))
+	if out, err := fill.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	part := x.bump("p-1/part", "webui", x.push("p-1/nested", newFile(t)))
+	whole := x.bump("p-1/whole-whole", "components/part", part)
+
+	base := filepath.Join(root, "workspaces/ws-7/base")
+	env := x.env()
+	env.GitBaseURL = host.URL
+	own := filledCheckout(base, env)
+	if own != filepath.Join(base, "whole") {
+		t.Fatalf("the workspace's own checkout is %q", own)
+	}
+	if !provisionFilled(context.Background(), nil, own, true, env, func(m Message) { x.messages = append(x.messages, m) }) || len(x.warnings()) > 0 {
+		t.Fatalf("%+v", x.messages)
+	}
+	if x.head(own) != whole || x.head(filepath.Join(own, "components/part")) != part || !there(filepath.Join(own, "components/part/webui/new.txt")) {
+		t.Fatal("it is not up to date")
+	}
+	// The agents' own worktrees come from there.
+	dir, err := NewAgentWorktrees(own, filepath.Join(root, "workspaces/ws-7/agents"), "whole-whole").Ensure("agent-1", "work/agent-1")
+	if err != nil || !there(filepath.Join(dir, "components/part/README.md")) {
+		t.Fatalf("%s: %v", dir, err)
 	}
 }
