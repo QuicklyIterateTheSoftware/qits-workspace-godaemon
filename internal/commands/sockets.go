@@ -303,15 +303,20 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 	}
 }
 
-// watchPrompt tells the viewer what blocks the prompt (qits-5324): once now, then at each change. The
+// watchPrompt tells the viewer what blocks the prompt (qits-5324), and whether a dialog is open there
+// (qits-5436): once now, then at each change. The
 // frames are binary, so that no viewer takes them for output.
 func (s *CommandSockets) watchPrompt(sink *wsSink, commandID string) {
 	tick := time.NewTicker(promptLook)
 	defer tick.Stop()
-	for told, first := "", true; ; first = false {
-		if blocked := s.registry.PromptBlock(commandID); first || blocked != told {
-			told = blocked
-			frame, _ := json.Marshal(map[string]string{"type": "prompt", "blocked": blocked})
+	type state struct {
+		blocked string
+		dialog  bool
+	}
+	for told, first := (state{}), true; ; first = false {
+		if now := (state{s.registry.PromptBlock(commandID), s.registry.DialogOpen(commandID)}); first || now != told {
+			told = now
+			frame, _ := json.Marshal(map[string]any{"type": "prompt", "blocked": now.blocked, "dialog": now.dialog})
 			sink.push(wsFrame{websocket.MessageBinary, string(frame)})
 		}
 		select {
