@@ -51,6 +51,9 @@ var ExportedKeys = []string{
 	"messageId", "mode", "port", "position", "reason", "repository", "result", "retrySeconds",
 	"sessionId", "size", "status", "stoppedBy", "suppressedSinceLastLog", "timeout", "tooBig",
 	"type", "typings", "version", "workspaceId",
+	// The start of the container (qits-5438); steps is rebuilt from plain names and numbers only.
+	"cpuFullMs", "cpuSomeMs", "entrypointAfterMs", "ioFullMs", "ioSomeMs", "memoryFullMs", "memorySomeMs",
+	"sinceInitMs", "steps",
 }
 
 // LocalKeys are the attributes that stay in the container's own log.
