@@ -225,9 +225,10 @@ func fetchPastNode(repo, gitBase string, timeout time.Duration) string {
 	if tampered := GitConfigViolations(repo, origin); len(tampered) > 0 {
 		return fmt.Sprintf("its git config carries settings the daemon never writes: %v", gitConfigKeyNames(tampered))
 	}
+	// Each submodule has its own fetch: one that git starts from here would go to the mirror and could fail.
 	// The longest url.<x>.insteadOf wins, so one with the whole address beats the node's routing.
 	fetched := GitNetworkTimeout(repo, WorkspaceCredential(), timeout, "-c", "url."+origin+".insteadOf="+origin,
-		"fetch", "--prune", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", OriginTagsRefspec)
+		"fetch", "--no-recurse-submodules", "--prune", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*", OriginTagsRefspec)
 	if !fetched.OK() {
 		return "git fetch: " + gitsWord(fetched.Message())
 	}

@@ -128,6 +128,10 @@ func TestAFilledWorkspaceIsBroughtUpToDateAndNotCloned(t *testing.T) {
 	}
 	before := inode()
 
+	// The wrapper's fetch may come before that of the submodule whose new commit it names.
+	if why := fetchPastNode(x.path("whole"), "file://"+x.git, time.Minute); why != "" {
+		t.Errorf("the wrapper alone cannot be fetched: %s", why)
+	}
 	x.start(true)
 
 	for dir, want := range map[string]string{x.path("whole"): whole, x.path("other"): other,
