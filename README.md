@@ -137,7 +137,8 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
 - What cannot be fetched is a warning, and stays as it was filled. All of it has 2 minutes: then the workspace is
   ready, and submodules that are still being cloned come later.
 - When the wrapper was renamed since, or somebody edited its origin, the checkout is found by its project or its
-  directory, and the origin is set right.
+  directory, and the origin is set right. One that the filling left out, as it had no commit yet, is cloned to
+  `/workspace/base/<slug>`.
 - The agents' worktrees are in `/workspace/agents` as before. `qits worktree` makes its own beside the
   checkout, so in `/workspace/base/worktrees`.
 - Claude Code names its folder of sessions and memory after the path, which was `/workspace/base` (`/workspace`

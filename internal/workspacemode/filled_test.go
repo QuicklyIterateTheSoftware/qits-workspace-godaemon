@@ -261,6 +261,26 @@ func TestAnOriginThatIsNotRightIsSetRight(t *testing.T) {
 	}
 }
 
+// The filling leaves out a wrapper without a commit. base is not empty then, so nothing can be cloned into it.
+func TestAWrapperThatTheFillingLeftOutIsCloned(t *testing.T) {
+	x := newFilledWorkspace(t)
+	if err := os.RemoveAll(x.path("whole")); err != nil {
+		t.Fatal(err)
+	}
+	x.start(true)
+	if !there(x.path("whole", "components/part/webui/README.md")) || !there(x.path("other", "README.md")) || len(x.warnings()) != 0 {
+		t.Fatalf("%+v", x.messages)
+	}
+	// Still without one, it is an empty clone, as in every workspace.
+	runTestGit(t, "", "init", "--quiet", "--bare", "-b", "main", filepath.Join(x.git, "p-3/none-none"))
+	env := x.env()
+	env.ProjectID, env.RepoName = "p-3", "none-none"
+	own := filledCheckout(x.path(), env)
+	if own != x.path("none") || !provisionFilled(context.Background(), nil, own, true, env, func(Message) {}) || !hasGit(own) {
+		t.Fatalf("an empty wrapper at %q was not cloned", own)
+	}
+}
+
 func TestWhatIsNoFilledWorkspace(t *testing.T) {
 	x := newFilledWorkspace(t)
 	stranger := x.env()

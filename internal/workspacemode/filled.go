@@ -53,6 +53,11 @@ func filledCheckout(base string, env ProvisionEnv) string {
 			return dir
 		}
 	}
+	// The filling leaves a wrapper out that has no commit yet. It is cloned beside the others, as base is not
+	// empty.
+	if dir := filepath.Join(base, slug); len(dirs) > 0 && projectSlug.MatchString(slug) && !hasGit(dir) {
+		return dir
+	}
 	return ""
 }
 
@@ -77,7 +82,14 @@ func hasGit(dir string) bool {
 // checkout that nobody changed to the head of its default branch; without it only the refs are
 // fetched, because the followers of the releases move the checkouts.
 func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, move bool, env ProvisionEnv, emit func(Message)) bool {
-	return provisionWith(ctx, spans, own, env, emit, func(_ context.Context, gitBase string) string {
+	return provisionWith(ctx, spans, own, env, emit, func(ctx context.Context, gitBase string) string {
+		if !hasGit(own) {
+			if why := provisionRoot(ctx, spans, own, gitBase, env, emit); why != "" {
+				return why
+			}
+			updateFilled(filepath.Dir(own), gitBase, move, env, emit)
+			return ""
+		}
 		if captureGit(HeadCommitArgv(own)).exit != 0 {
 			return UnusableCheckoutPrefix + own + " is not a usable checkout: it has no HEAD commit"
 		}
