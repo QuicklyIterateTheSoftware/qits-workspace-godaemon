@@ -262,8 +262,34 @@ func unchanged(repo string) bool {
 		Git(repo, "diff", "--cached", "--quiet", "--ignore-submodules=none").OK()
 }
 
+// lacksCommit is a submodule below repo whose checkout lacks the commit that repo records for it at
+// revision, "" when each can follow.
+func lacksCommit(repo, revision string, depth int) string {
+	if depth >= MaxSubmoduleDepth {
+		return ""
+	}
+	now := gitlinks(repo)
+	for _, entry := range strings.Split(Git(repo, "ls-tree", "-r", "-z", revision).Stdout, "\x00") {
+		// <mode> <type> <commit>\t<path>
+		meta, path, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		sub := filepath.Join(repo, path)
+		if len(fields) != 3 || fields[0] != "160000" || fields[2] == now[path] || !IsConfinedSubmodulePath(path) || !hasGit(sub) {
+			continue
+		}
+		if !Git(sub, "cat-file", "-e", fields[2]+"^{commit}").OK() {
+			return sub
+		}
+		if lacking := lacksCommit(sub, fields[2], depth+1); lacking != "" {
+			return lacking
+		}
+	}
+	return ""
+}
+
 // toDefaultBranch moves a wrapper that nobody changed to the fetched head of its default branch, and
-// says why it did not.
+// says why it did not. All or nothing: a submodule left behind by the wrapper would be taken for somebody's
+// work at every later start.
 func toDefaultBranch(repo string) string {
 	branch := DefaultBranchOf(repo)
 	if on := Git(repo, "symbolic-ref", "--quiet", "--short", "HEAD"); on.Line() != branch {
@@ -271,6 +297,9 @@ func toDefaultBranch(repo string) string {
 	}
 	if !unchanged(repo) {
 		return "it has changes"
+	}
+	if lacking := lacksCommit(repo, "origin/"+branch, 0); lacking != "" {
+		return "the commit that it now records for " + lacking + " could not be fetched"
 	}
 	if merged := Git(repo, "merge", "--ff-only", "--quiet", "origin/"+branch); !merged.OK() {
 		return gitsWord(merged.Message())

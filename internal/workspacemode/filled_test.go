@@ -219,6 +219,34 @@ func TestOneRepositoryThatCannotBeFetchedStopsNothing(t *testing.T) {
 	}
 }
 
+// Were the wrapper moved without its submodule, every later start would take that one for somebody's work.
+func TestAWrapperWaitsForTheCommitsOfItsSubmodules(t *testing.T) {
+	for _, away := range []string{"p-1/part", "p-1/nested"} {
+		t.Run(away, func(t *testing.T) {
+			x := newFilledWorkspace(t)
+			old := x.head(x.path("whole"))
+			nested := x.push("p-1/nested", newFile(t))
+			part := x.bump("p-1/part", "webui", nested)
+			whole := x.bump("p-1/whole-whole", "components/part", part)
+			repo := filepath.Join(x.git, away)
+			if err := os.Rename(repo, repo+".away"); err != nil {
+				t.Fatal(err)
+			}
+			x.start(true)
+			if got := x.head(x.path("whole")); got != old {
+				t.Fatalf("the wrapper moved to %s: %v", got, x.warnings())
+			}
+			if err := os.Rename(repo+".away", repo); err != nil {
+				t.Fatal(err)
+			}
+			x.start(true)
+			if x.head(x.path("whole")) != whole || x.head(x.path("whole", "components/part")) != part || x.head(x.path("whole", "components/part/webui")) != nested {
+				t.Fatalf("the next start did not bring it up to date: %v", x.warnings())
+			}
+		})
+	}
+}
+
 // A git host that takes the connection and never answers.
 func TestAGitHostThatHangsDoesNotHoldTheWorkspaceUp(t *testing.T) {
 	x := newFilledWorkspace(t)

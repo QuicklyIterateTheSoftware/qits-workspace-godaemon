@@ -139,7 +139,8 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
 
 - Nothing is cloned. Every repository is fetched, 8 at once and past the node's git routing, since the mirror
   it was filled from may be behind.
-- A wrapper that is clean and on its default branch goes to that branch's head. A submodule that is clean and
+- A wrapper that is clean and on its default branch goes to that branch's head, once the new commit of each
+  changed submodule was fetched too. A submodule that is clean and
   stands at the recorded commit goes to the new one. Anything else is somebody's work and stays. So a restart
   does the same and loses nothing. The desk's checkouts go to the newest release instead, as everywhere.
 - A submodule the mirror lacked is cloned from the git host.
