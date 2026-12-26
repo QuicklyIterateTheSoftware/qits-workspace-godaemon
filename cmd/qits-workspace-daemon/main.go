@@ -16,6 +16,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/editcheck"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/startup"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
@@ -27,6 +28,9 @@ const (
 	shutdownGrace   = 10 * time.Second
 	modeWorkspace   = "workspace"
 )
+
+// startRoot is where the start times are read below; tests have their own.
+var startRoot = "/"
 
 // selectMode answers modeWorkspace, or nothing for a daemon that idles: neither the mode nor the address is
 // set. The project mode is gone (qits-4856), so its name and its variables count as nothing.
@@ -95,6 +99,12 @@ func newLogger(mode string, getenv func(string) string) (*slog.Logger, export) {
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
 	mode := selectMode(getenv)
 	var out export
+	// qits-5438: read and removed before newLogger takes the environment, so nothing started inherits it.
+	var start startup.Times
+	if mode != "" {
+		start = startup.Read(startRoot, getenv(startup.Variable))
+		_ = os.Unsetenv(startup.Variable)
+	}
 	if logger == nil {
 		logger, out = newLogger(mode, getenv)
 		defer out.stop()
@@ -115,6 +125,11 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 
 	logger.Info("starting unified agent daemon",
 		"mode", mode, "version", buildinfo.Version, "buildTime", buildinfo.BuildTime)
+	if start.Known {
+		logger.Info("container start times", "sinceInitMs", start.SinceInit, "entrypointAfterMs", start.EntrypointAfter,
+			"steps", start.Steps, "ioSomeMs", start.IOSome, "ioFullMs", start.IOFull, "cpuSomeMs", start.CPUSome,
+			"cpuFullMs", start.CPUFull, "memorySomeMs", start.MemorySome, "memoryFullMs", start.MemoryFull)
+	}
 
 	cfg := workspacemode.LoadConfigFromEnv()
 	rt, err := workspacemode.NewRuntime(cfg, workspacemode.RuntimeOptions{Logger: logger, Spans: out.spans, Programs: out.programs})

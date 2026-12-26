@@ -38,6 +38,15 @@ value can quote a program, a file, an error or a person is local. `go test ./int
 of this. The logger masks credentials it can tell and cuts long texts, but it cannot tell a prompt: never log
 one, nor an error that holds one.
 
+### The start of the container (qits-5438)
+
+A workspace's daemon writes `container start times` after its first line (`internal/startup`), all in whole
+milliseconds: `sinceInitMs` from the start of process 1 to the daemon, `entrypointAfterMs` to the begin of the
+entrypoint, its `steps`, and the pressure stall totals of the container's cgroup (`ioSomeMs`, `ioFullMs`,
+`cpuSomeMs`, `cpuFullMs`, `memorySomeMs`, `memoryFullMs`). What is not known is left out. The entrypoint
+`qits-trust-init` hands its times over in `QITS_INIT_TIMES`, e.g. `begin=20287871160 anchors=20 keytool=190`,
+where `begin` is an uptime. The daemon takes the variable out of its environment.
+
 ### The export to qits-observability
 
 With `QITS_WORKSPACE_DAEMON_TELEMETRY=true` the daemon of a workspace also sends its log and a few spans to
