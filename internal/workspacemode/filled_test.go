@@ -275,6 +275,19 @@ func TestAWrapperThatTheFillingLeftOutIsCloned(t *testing.T) {
 	if !there(x.path("whole", "components/part/webui/README.md")) || !there(x.path("other", "README.md")) || len(x.warnings()) != 0 {
 		t.Fatalf("%+v", x.messages)
 	}
+	// The same when it left out every wrapper.
+	for _, slug := range []string{"whole", "other"} {
+		if err := os.RemoveAll(x.path(slug)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rt := x.runtime(CheckoutRelease, ""); !rt.filled || rt.baseDir != x.path("whole") {
+		t.Fatalf("filled %v, base %s", rt.filled, rt.baseDir)
+	}
+	x.start(true)
+	if !there(x.path("whole", "components/part/webui/README.md")) || len(x.warnings()) != 0 {
+		t.Fatalf("%+v", x.messages)
+	}
 	// Still without one, it is an empty clone, as in every workspace.
 	runTestGit(t, "", "init", "--quiet", "--bare", "-b", "main", filepath.Join(x.git, "p-3/none-none"))
 	env := x.env()

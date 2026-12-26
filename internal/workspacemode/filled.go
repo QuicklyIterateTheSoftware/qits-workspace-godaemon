@@ -53,9 +53,11 @@ func filledCheckout(base string, env ProvisionEnv) string {
 			return dir
 		}
 	}
-	// The filling leaves a wrapper out that has no commit yet. It is cloned beside the others, as base is not
-	// empty.
-	if dir := filepath.Join(base, slug); len(dirs) > 0 && projectSlug.MatchString(slug) && !hasGit(dir) {
+	// The filling leaves a wrapper out that has no commit yet. It is cloned where the filling would have put
+	// it, also when it left all of them out: an empty base is there only after a filling.
+	entries, err := os.ReadDir(base)
+	filled := len(dirs) > 0 || err == nil && len(entries) == 0
+	if dir := filepath.Join(base, slug); filled && projectSlug.MatchString(slug) && !hasGit(dir) {
 		return dir
 	}
 	return ""
