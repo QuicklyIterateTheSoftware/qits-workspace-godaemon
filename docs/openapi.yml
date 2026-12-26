@@ -1822,6 +1822,13 @@ components:
           description: |
             Names the message, a UUID say, and makes the call repeatable. Send the same `text` with
             it each time; the first one counts. Null or blank is the same as leaving it out.
+        goal:
+          type: boolean
+          description: |
+            The text is a goal (qits-5415). Together with a `messageId`, a running Claude Code or
+            Antigravity terminal gets it as its `/goal` command, which replaces the session's goal.
+            Any other harness, a chat and a harness that has to be started get it as an ordinary
+            message. Anything but `true` is the same as leaving it out.
     AgentTurnResult:
       type: object
       description: |

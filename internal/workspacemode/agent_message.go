@@ -32,6 +32,7 @@ const (
 // asks, or when a hook shows that it was taken.
 type agentMessage struct {
 	id, text string
+	goal     bool // typed as the harness's /goal, where it has one (qits-5415)
 	state    string
 	takenAt  time.Time
 
@@ -112,6 +113,16 @@ func (a *runtimeAgent) hooksOf(commandID string) harnessHooks {
 // Say tells the agent the message id, and answers what became of it. The same id again never types a
 // message twice that its session took: it only asks, and moves a message on that is not taken.
 func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
+	return r.sayMessage(agentID, id, text, false)
+}
+
+// SayGoal is Say for a text that a running session gets as its goal. A harness without goals, one that
+// has to be started for it, and a chat get the text as an ordinary message.
+func (r *AgentRuntime) SayGoal(agentID, id, text string) (AgentTurnResult, error) {
+	return r.sayMessage(agentID, id, text, true)
+}
+
+func (r *AgentRuntime) sayMessage(agentID, id, text string, goal bool) (AgentTurnResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	agent, err := r.knownLocked(agentID)
@@ -123,6 +134,7 @@ func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
 		// Another one is being typed.
 		return r.toldLocked(agent, &agentMessage{state: apigen.AgentMessageStateHeld.String()}, givingReason(agent.message)), nil
 	}
+	m.goal = goal
 	if m.state == apigen.AgentMessageStateTaken.String() {
 		return r.toldLocked(agent, m, ""), nil
 	}
@@ -350,9 +362,10 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 			return false
 		}
 		if m.turn == nil { // it opened the session
-			m.turn = newHeldTurn(m.text)
+			m.turn = heldTurnOf(m)
 		}
-		m.turn.typed, m.turn.typedIn = codingagents.TurnOneLine(m.text), commandID
+		cmd, _ := r.store.Find(commandID)
+		m.turn.typed, m.turn.typedIn = codingagents.TurnOneLine(m.turn.lineIn(cmd)), commandID
 		m.turn.keys = r.registry.PersonKeys(commandID) - 1
 		agent.person.held = slices.Insert(agent.person.held, 0, m.turn)
 		m.state = apigen.AgentMessageStateHeld.String()
@@ -397,6 +410,19 @@ func (r *AgentRuntime) obstacleLocked(agent *runtimeAgent, cmd commands.Command)
 	return ""
 }
 
+// goalCommand sets the text behind it as the goal of a Claude Code or Antigravity session (qits-5415).
+const goalCommand = "/goal "
+
+// lineOf is what is typed of m into cmd. Everything else reads m.text: a harness reports a goal as
+// "/goal <text>", in the middle of a turn as "Goal set: <text>", and its session file has the text
+// between tags.
+func lineOf(m *agentMessage, cmd commands.Command) string {
+	if m.goal && (isClaude(cmd) || cmd.AgentType == apigen.AgentTypeAgy.String()) {
+		return goalCommand + m.text
+	}
+	return m.text
+}
+
 // typeMessageLocked types m into a work agent's terminal, unless something is in the way. It releases
 // r.mu while it types.
 func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, cmd commands.Command) (AgentTurnResult, error) {
@@ -405,13 +431,14 @@ func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, c
 	}
 	r.giveLocked(agent, m, cmd.ID)
 	m.giving = true
+	line := lineOf(m, cmd)
 	var reason string
 	var typed commands.GuardedInput
 	for deadline := time.Now().Add(messageLineWait); ; {
 		r.mu.Unlock()
 		// Held for a draft is also the answer while other text, such as a rename, has the line. A dialog
 		// may be over already.
-		typed = r.commands.SendKeystrokesUnlessDraft(cmd.ID, m.text)
+		typed = r.commands.SendKeystrokesUnlessDraft(cmd.ID, line)
 		held := typed == commands.GuardedInputHeldForDraft || typed == commands.GuardedInputHeldForDialog
 		if held {
 			time.Sleep(messageLineRetry)
@@ -437,7 +464,7 @@ func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, c
 		r.givenLocked(agent, m, cmd.ID)
 		return r.toldLocked(agent, m, ""), nil
 	}
-	m.left = r.registry.Left(cmd.ID) == codingagents.TurnOneLine(m.text)
+	m.left = r.registry.Left(cmd.ID) == codingagents.TurnOneLine(line)
 	if typed != commands.GuardedInputNotRunning {
 		return r.toldLocked(agent, m, reason), nil
 	}
@@ -478,7 +505,7 @@ func (r *AgentRuntime) openWithLocked(agent *runtimeAgent, m *agentMessage) (Age
 // queueLocked puts m behind the turns that wait for the person, unless it waits there already.
 func (r *AgentRuntime) queueLocked(agent *runtimeAgent, m *agentMessage) {
 	if m.turn == nil || !slices.Contains(agent.person.held, m.turn) {
-		m.turn = newHeldTurn(m.text)
+		m.turn = heldTurnOf(m)
 		agent.person.held = append(agent.person.held, m.turn)
 	}
 	r.retryHeldLocked(agent)
