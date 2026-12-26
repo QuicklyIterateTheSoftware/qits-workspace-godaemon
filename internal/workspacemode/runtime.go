@@ -639,6 +639,8 @@ func (r *Runtime) wireAgents(
 		Registry:     cmdReg,
 		Commands:     shared,
 		ClaudeMount:  r.cfg.ClaudeMount,
+		FormerBase:   r.formerBase(),
+		Memory:       r.memory,
 		ReadyTimeout: r.cfg.AgentReadyTimeout,
 		InFlight:     r.harnessInFlight,
 		OnAgyReady:   r.synthesizeAgySessionStart,

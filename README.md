@@ -137,6 +137,17 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
 - What cannot be fetched is a warning, and stays as it was filled.
 - The agents' worktrees are in `/workspace/agents` as before. `qits worktree` makes its own beside the
   checkout, so in `/workspace/base/worktrees`.
+- Claude Code names its folder of sessions and memory after the path, which was `/workspace/base` (`/workspace`
+  for the desk). Before each launch in the filled checkout the daemon takes over what the former folder holds
+  (`former_folder.go`), and never changes or moves that one, as workspaces with the old layout still use it:
+  - The session that is resumed is hard-linked, so its size costs no time. It is one file under both paths,
+    and what is written later is in both.
+  - The memory is copied, once. Later changes on either side stay there. The desk and the project's agents
+    now have one folder, so the memory of both comes together: a file of the same name and another text gets the
+    former folder's name added, and `MEMORY.md` the lines it lacks. `qits-taken-over<former folder>.md` in the
+    memory folder says that it was done, on the project's other machines too.
+  - An agent below `/workspace/agents` keeps its path. Antigravity names nothing by path. Kimi refuses a
+    session of another directory, so its agent starts a new one.
 
 ## Checkouts of the other projects
 
