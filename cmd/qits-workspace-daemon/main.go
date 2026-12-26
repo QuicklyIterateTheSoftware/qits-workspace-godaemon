@@ -14,6 +14,7 @@ import (
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/editcheck"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
@@ -129,6 +130,10 @@ func main() {
 		directory, _ := os.Getwd()
 		os.Exit(withtelemetry.Command{Args: os.Args[1:], Environ: os.Environ(), Directory: directory,
 			Stdout: os.Stdout, Stderr: os.Stderr, Exec: syscall.Exec}.Run())
+	}
+	if filepath.Base(os.Args[0]) == editcheck.Name {
+		// The hook runs in the folder of hooks.json, which is the launch's own.
+		os.Exit(editcheck.Command{Args: os.Args[1:], Dir: ".", Stdin: os.Stdin, Stdout: os.Stdout}.Run(context.Background()))
 	}
 	os.Exit(run(context.Background(), os.Getenv, nil))
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/editcheck"
 )
 
 const agyJSONStringFunction = `qits_mcp_json() { local s="$1" b='\' q='"'; s="${s//"$b"/"$b$b"}"; s="${s//"$q"/"$b$q"}"; s="${s//$'\n'/"${b}n"}"; s="${s//$'\r'/"${b}r"}"; s="${s//$'\t'/"${b}t"}"; printf '"%s"' "$s"; }`
@@ -383,10 +384,33 @@ func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder, interactive
 	} else if a.systemPromptText() != "" {
 		config.set("qits-system-prompt", newOrderedObject().set("SessionStart", []*orderedObject{agyHook(answer, 10)}))
 	}
+	if check := a.agyEditCheck(); check != nil {
+		config.set("qits-edit-check", check)
+	}
 	script.WriteString("\n( umask 077; printf '%s\\n' ")
 	script.WriteString(shellQuote(config.encode()))
 	script.WriteString(" > \"$HOME/.gemini/config/hooks.json\" )")
 	return nil
+}
+
+// agyEditCheck tells the agent the errors in the Go and TypeScript files it edited, right after the
+// edit (qits-5372). A surface turns a language off as it does for Claude Code, by disabling its
+// language server's plugin. nil when both are off.
+func (a *AgyCodeAgent) agyEditCheck() *orderedObject {
+	report := editcheck.Name + " " + editcheck.Report
+	on := false
+	for _, l := range []struct{ plugin, language string }{{"gopls-lsp", editcheck.Go}, {"typescript-lsp", editcheck.TypeScript}} {
+		if !slices.ContainsFunc(a.disabledPlugins, func(id string) bool { return agyPluginName(id) == l.plugin }) {
+			report += " " + l.language
+			on = true
+		}
+	}
+	if !on {
+		return nil
+	}
+	return newOrderedObject().
+		set("PostToolUse", []*orderedObject{agyToolHook("write_file|edit_file", agyHook(editcheck.Name+" "+editcheck.Note, 5))}).
+		set("PostInvocation", []*orderedObject{agyHook(report, 30)})
 }
 
 // agyHook is one handler of hooks.json; timeout is in seconds.

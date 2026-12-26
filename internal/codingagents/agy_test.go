@@ -986,3 +986,26 @@ func TestAnAgyTerminalTrustsItsOwnFolder(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 }
+
+func TestAgyChecksTheFilesItEdits(t *testing.T) {
+	for name, c := range map[string]struct {
+		disabled []string
+		report   string
+	}{
+		"both":     {nil, "qits-edit-check report go typescript"},
+		"go off":   {[]string{"gopls-lsp@claude-plugins-official"}, "qits-edit-check report typescript"},
+		"both off": {[]string{"gopls-lsp@claude-plugins-official", "typescript-lsp@claude-plugins-official"}, ""},
+	} {
+		spec, err := NewAgyCodeAgent().DisabledPlugins(c.disabled).Run("hi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if on := strings.Contains(spec.Script, "qits-edit-check"); on != (c.report != "") {
+			t.Errorf("%s: %s", name, spec.Script)
+		}
+		if c.report != "" && (!strings.Contains(spec.Script, `"command":"`+c.report+`"`) ||
+			!strings.Contains(spec.Script, `"matcher":"write_file|edit_file","hooks":[{"type":"command","command":"qits-edit-check note"`)) {
+			t.Errorf("%s: %s", name, spec.Script)
+		}
+	}
+}
