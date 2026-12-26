@@ -1,0 +1,21 @@
+{
+  "volumeId": "00000000-0000-4000-8000-000000000100",
+  "complete": true,
+  "files": [
+    {
+      "path": "-workspace/MEMORY.md",
+      "sha256": "58340d3d9e2ac7fe8699c679133d099785d644100b13ce2f8ab0076fff57a2b0",
+      "size": 36,
+      "modifiedAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "path": "-workspace/short-answers.md",
+      "sha256": "56b4f2fa90997a380a5e6bf1d2dc37b2975f181f5342bdab05763a4f5e6985ee",
+      "size": 24,
+      "modifiedAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "skipped": [
+    "-workspace/linked.md"
+  ]
+}

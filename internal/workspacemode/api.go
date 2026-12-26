@@ -38,6 +38,7 @@ const (
 	AgentSessionsPath    = "/agent-sessions"
 	AgentPluginsPath     = "/agent-plugins"
 	PromptRefinementsPth = "/prompt-refinements"
+	MemoryFilesPath      = "/memory-files"
 
 	reportedByName = "qits-workspace-daemon"
 )
@@ -72,6 +73,8 @@ type WorkspaceAPI struct {
 	imageVersion        string
 	harnessCapabilities func() []codingagents.HarnessCapabilities
 
+	memory *MemoryFiles
+
 	operations httpapi.Operations
 }
 
@@ -86,12 +89,14 @@ func NewWorkspaceAPI(logger *slog.Logger) *WorkspaceAPI {
 		declaredFrameworks:  func() []detection.DeclaredFramework { return nil },
 		agentFiles:          make(map[string]*agentFilesBundle),
 		harnessCapabilities: func() []codingagents.HarnessCapabilities { return []codingagents.HarnessCapabilities{} },
+		memory:              NewMemoryFiles("", logger),
 		operations:          httpapi.Operations{},
 	}
 	apigen.RegisterCommands(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
 	apigen.RegisterCodingAgents(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
 	apigen.RegisterAgentWorktrees(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
 	apigen.RegisterFiles(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
+	apigen.RegisterMemoryFiles(a.operations, a, apicall.Open, a.failed, httpapi.Wire)
 	return a
 }
 
@@ -161,6 +166,13 @@ func (a *WorkspaceAPI) WireAgents(
 	a.mu.Unlock()
 }
 
+// WireMemoryFiles wires the doors to the memory files. They need no agent and no checkout.
+func (a *WorkspaceAPI) WireMemoryFiles(memory *MemoryFiles) {
+	a.mu.Lock()
+	a.memory = memory
+	a.mu.Unlock()
+}
+
 // CommandsChanged notifies attached WebSocket clients when commands finish.
 func (a *WorkspaceAPI) CommandsChanged() {
 	a.mu.RLock()
@@ -204,6 +216,15 @@ func (a *WorkspaceAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if isAgentPath(path) {
 		a.handleAgent(w, r, path)
+		return
+	}
+	if ops, known := memoryOperations[path]; known {
+		op, allowed := ops[r.Method]
+		if !allowed {
+			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		a.operations.Serve(w, r, op)
 		return
 	}
 	httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
@@ -312,6 +333,13 @@ var worktreeOperations = map[string]map[string]apicall.Operation{
 	ContentPath:      {http.MethodGet: apigen.OpReadFile},
 	DetectionPath:    {http.MethodGet: apigen.OpDetect},
 	ComponentMapPath: {http.MethodGet: apigen.OpComponentMap},
+}
+
+// memoryOperations are the operations of /memory-files, by path and by method.
+var memoryOperations = map[string]map[string]apicall.Operation{
+	MemoryFilesPath: {http.MethodGet: apigen.OpListMemoryFiles},
+	MemoryFilesPath + "/content": {http.MethodGet: apigen.OpReadMemoryFile, http.MethodPut: apigen.OpWriteMemoryFile,
+		http.MethodDelete: apigen.OpDeleteMemoryFile},
 }
 
 // --- /agents*, /agent-sessions, /agent-plugins*, /prompt-refinements ---

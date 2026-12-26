@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
@@ -38,6 +39,7 @@ func refusalOf(err error) (int, apigen.Error) {
 	var worktree *AgentWorktreeError
 	var unknown *UnknownAgentError
 	var file *files.Error
+	var memory *MemoryFileError
 	switch {
 	case err == nil:
 		return 0, apigen.Error{Message: ""}
@@ -49,6 +51,8 @@ func refusalOf(err error) (int, apigen.Error) {
 		return http.StatusNotFound, apigen.Error{Code: unknown.Code(), Message: unknown.Error()}
 	case errors.As(err, &file):
 		return file.Status(), apigen.Error{Message: file.Error()}
+	case errors.As(err, &memory):
+		return memory.Status, apigen.Error{Code: memory.Code, Message: memory.Message}
 	case errors.Is(err, commands.ErrCommandNotFound):
 		return http.StatusNotFound, apigen.Error{Message: err.Error()}
 	case errors.Is(err, commands.ErrInvalidCommandRequest):
@@ -638,4 +642,54 @@ func (a *WorkspaceAPI) ComponentMap(_ context.Context, call apigen.ComponentMapC
 		out.Components = []detection.ComponentMapEntry{}
 	}
 	return apigen.ComponentMap200(out), nil
+}
+
+// --- memory files ---
+
+func (a *WorkspaceAPI) memoryFiles() *MemoryFiles {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.memory
+}
+
+func (a *WorkspaceAPI) ListMemoryFiles(context.Context, apigen.ListMemoryFilesCall) (apigen.ListMemoryFilesAnswer, error) {
+	list, err := a.memoryFiles().List()
+	return refusals[apigen.ListMemoryFilesAnswer]{503: apigen.ListMemoryFiles503}.of(apigen.ListMemoryFiles200(list), err)
+}
+
+func (a *WorkspaceAPI) ReadMemoryFile(_ context.Context, call apigen.ReadMemoryFileCall) (apigen.ReadMemoryFileAnswer, error) {
+	file, err := a.memoryFiles().Read(call.Path())
+	return refusals[apigen.ReadMemoryFileAnswer]{400: apigen.ReadMemoryFile400, 404: apigen.ReadMemoryFile404, 409: apigen.ReadMemoryFile409,
+		503: apigen.ReadMemoryFile503}.of(apigen.ReadMemoryFile200(file), err)
+}
+
+func (a *WorkspaceAPI) WriteMemoryFile(_ context.Context, call apigen.WriteMemoryFileCall) (apigen.WriteMemoryFileAnswer, error) {
+	out, err := func() (none apigen.MemoryFileWritten, _ error) {
+		obj, err := objectOf(func(int64) (json.RawMessage, error) { return call.Body(maxMemoryBodyBytes) })
+		if err != nil {
+			return none, err
+		}
+		path, okP := objRequiredString(obj, "path")
+		content, okC := objRequiredString(obj, "content")
+		modified, okM := objRequiredString(obj, "modifiedAt")
+		modifiedAt, wrongTime := time.Parse(time.RFC3339, modified)
+		expected, okE := objNullableString(obj, "expectedSha256")
+		if !okP || !okC || !okM || wrongTime != nil || !okE || expected != nil && !sha256Pattern.MatchString(*expected) {
+			return none, badRequest("path and content must be strings, modifiedAt a date-time and expectedSha256 a sha256 or null")
+		}
+		return a.memoryFiles().Write(path, content, modifiedAt, expected)
+	}()
+	return refusals[apigen.WriteMemoryFileAnswer]{400: apigen.WriteMemoryFile400, 409: apigen.WriteMemoryFile409,
+		503: apigen.WriteMemoryFile503}.of(apigen.WriteMemoryFile200(out), err)
+}
+
+func (a *WorkspaceAPI) DeleteMemoryFile(_ context.Context, call apigen.DeleteMemoryFileCall) (apigen.DeleteMemoryFileAnswer, error) {
+	err := func() error {
+		if !sha256Pattern.MatchString(call.ExpectedSha256()) {
+			return badRequest("expectedSha256 must be a sha256")
+		}
+		return a.memoryFiles().Delete(call.Path(), call.ExpectedSha256())
+	}()
+	return refusals[apigen.DeleteMemoryFileAnswer]{400: apigen.DeleteMemoryFile400, 404: apigen.DeleteMemoryFile404, 409: apigen.DeleteMemoryFile409,
+		503: apigen.DeleteMemoryFile503}.of(apigen.DeleteMemoryFile200(apigen.MemoryFileDeleted{Path: call.Path()}), err)
 }

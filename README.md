@@ -137,6 +137,24 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
 - Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
   A list that cannot be read, or that lacks this container's own project, deletes nothing.
 
+## Memory files
+
+Claude Code keeps its memory in `<claude mount>/.claude/projects/<folder>/memory/*.md`, on the sessions volume
+of one project on one machine. qits-workspaces carries the files to the project's other machines (qits-5408):
+`GET <base>/memory-files` lists them, and `GET`, `PUT` and `DELETE <base>/memory-files/content` work on one
+(`internal/workspacemode/memory_files.go`). The doors need no agent, as the files must be there before one starts.
+
+- A write or delete names the `sha256` the file must still have, else it is a `409` and nothing changes. The
+  hash is of the text with its platform tokens masked, as it is sent.
+- The volume has a random id in `.claude/projects/.qits-volume-id`, made with the first list. So what a new or
+  emptied volume lacks is never taken for deleted. A broken id is a `503`, and nobody replaces it.
+- What cannot be copied is listed as `skipped`: a file over 1 MiB, not UTF-8, unreadable or no regular file.
+  With more than 1000 files, or a folder that is a symlink or cannot be read, the list is not `complete`.
+- No symlink below `.claude/projects` is followed.
+- Every 2 seconds the daemon compares names, sizes and times. Once a change has been still for 2 seconds, it
+  sends `workspaceChanged` with the topic `memory`; without a connection it sends it later. A change in the last
+  seconds before the daemon stops is not told.
+
 ## Session names
 
 An ad-hoc agent's Claude session shows the work it has (`internal/workspacemode/session_name.go`,
