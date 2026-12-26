@@ -453,3 +453,26 @@ func TestAMenuBlocksThePrompt(t *testing.T) {
 		t.Errorf("blocked by %q", got)
 	}
 }
+
+// qits-5436: the CLI's message box presses no Enter that a dialog would take.
+func TestADialogIsTold(t *testing.T) {
+	s := newPersonSession(t)
+	open := func(when string, want bool) {
+		t.Helper()
+		if got := s.rt.DialogOpen(s.id); got != want {
+			t.Fatalf("%s: a dialog is open: %v", when, got)
+		}
+	}
+	open("before the first hook", true)
+	s.starts()
+	open("at the start", false)
+	s.works()
+	open("in a turn", false)
+	s.asks()
+	open("asked", true)
+	s.types("\x1b")
+	open("after an Esc", false)
+	if s.rt.DialogOpen("unknown") {
+		t.Error("an unknown command has a dialog")
+	}
+}
