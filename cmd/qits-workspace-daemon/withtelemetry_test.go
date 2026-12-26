@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"qits.wohlben.eu/qits-integrations-golib/telemetry"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/startup"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
 )
@@ -35,6 +36,8 @@ func TestMain(m *testing.M) {
 	}
 	switch os.Getenv(testProgram) {
 	case "":
+		startRoot = "/nonexistent" // qits-5438: no line of start times, whose numbers differ from run to run
+		os.Unsetenv(startup.Variable)
 		os.Exit(m.Run())
 	case "service": // telemetry as our Go services have it
 		ctx := context.Background()
