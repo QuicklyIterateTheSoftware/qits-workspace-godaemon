@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/termscreen"
 )
 
 const (
@@ -197,6 +199,7 @@ func (r *CommandRegistry) Start(spec CommandSpec) (*CommandSession, error) {
 		spec.OnActivity,
 		spec.OnChunk,
 	)
+	session.cols, session.rows = cols, rows
 	for _, sink := range spec.InitialSinks {
 		session.addInitialSink(sink)
 	}
@@ -548,6 +551,21 @@ func (r *CommandRegistry) OutputMark(commandID string) int64 {
 func (r *CommandRegistry) AwaitOutput(commandID string, mark int64, timeout time.Duration) bool {
 	s := r.Session(commandID)
 	return s != nil && s.AwaitOutputAfter(mark, timeout)
+}
+
+// DrawScreen is CommandSession.DrawScreen of a running terminal; false without one.
+func (r *CommandRegistry) DrawScreen(commandID string) (end func(), ok bool) {
+	s := r.Session(commandID)
+	if s == nil {
+		return nil, false
+	}
+	return s.DrawScreen(), true
+}
+
+// LookAtScreen is CommandSession.LookAtScreen of a running terminal.
+func (r *CommandRegistry) LookAtScreen(commandID string, look func(*termscreen.Screen)) bool {
+	s := r.Session(commandID)
+	return s != nil && s.LookAtScreen(look)
 }
 
 // Resize resizes a running terminal session.

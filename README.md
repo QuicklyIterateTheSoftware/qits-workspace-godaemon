@@ -200,13 +200,19 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
   dialogs only, never for the turn of the main conversation.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
-  before the first hook of the harness, however long that takes (qits-5269). The daemon does not read the
-  screen: there is no recorded screen of any harness to recognise its prompt by.
+  before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
   - Kimi sends `SessionStart` once it has a session, which it does not get without a sign-in.
   - Antigravity sends its first hook with its first turn. The `SessionStart` that the daemon makes up for it
-    2 seconds after the first output (`watchAgyReady`) changes only the state that is shown. A message for an
-    Antigravity terminal that was opened without a first prompt waits until a person has sent one there.
+    2 seconds after the first output (`watchAgyReady`) changes only the state that is shown.
+  - So for an Antigravity terminal that was opened without a first prompt, its input line on the screen counts
+    as the first hook (`awaitAgyPrompt`). `internal/termscreen` draws the output, and `ReadAgyScreen` has the
+    rule: the banner's four lines with the agent's own directory, below them only an empty input line with the
+    cursor in it, all of that for 2 seconds without a key of the person. Anything else holds: another text, a
+    window too narrow for the banner, a resumed session's old turns, a control that is not drawn.
+  - The rule is made from what a person saw of 1.6.4. The bytes, and the sign-in and trust dialogs, are not
+    recorded. If the line is not seen after 60 seconds, the log names the part that did not fit in `result`,
+    never the screen's text, which has the person's address.
 
 A work agent gets a message also while it works: Claude Code queues it. A message with an id that a dialog holds
 is typed at a later call, a `/rename` soon after the dialog, and a turn without an id is refused with a `503`.

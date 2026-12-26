@@ -33,7 +33,7 @@ type personTurns struct {
 	away     string
 	keys     uint64
 	opening  bool   // the launch gave a first turn that has not begun
-	hooked   string // the last command that sent a hook
+	hooked   string // the last command that sent a hook, or whose input line was seen (agy_prompt.go)
 	warned   string // the last command that was warned about
 
 	// asking has the conversations, by HarnessHook.AgentID, with a tool call that may open a dialog.
@@ -220,7 +220,7 @@ func (r *AgentRuntime) dialogsEndedLocked(agent *runtimeAgent, commandID string)
 	})
 }
 
-// dialogLocked is why nothing may be typed into commandID, whoever's terminal it is: no hook has come
+// dialogLocked is why nothing may be typed into commandID, whoever's terminal it is: it has not started
 // yet, so the harness may show a sign-in or trust dialog of its start, however long that takes
 // (qits-5269); a dialog is open; or a call runs that may open one unannounced. "" when none of these.
 func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) string {
