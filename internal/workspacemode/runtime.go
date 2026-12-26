@@ -59,8 +59,10 @@ type Runtime struct {
 	logger       *slog.Logger
 	workspaceDir string
 	baseDir      string
-	agentsDir    string
-	agentCfgDir  string
+	// filled: the checkouts were made before the start, and baseDir is this project's (filled.go).
+	filled      bool
+	agentsDir   string
+	agentCfgDir string
 
 	configState      *ConfigHolder
 	api              *WorkspaceAPI
@@ -132,6 +134,17 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 			baseDir = wsDir
 		}
 	}
+	// A filled workspace has every wrapper side by side below base (qits-5400), the desk's too.
+	config, filled := NewCheckoutConfigHolder(), ""
+	if opt.BaseDir == "" && !hasGit(wsDir) {
+		filled = filledCheckout(filepath.Join(wsDir, "base"), cfg.ProvisionEnv())
+	}
+	if filled != "" {
+		baseDir = filled
+		config = NewConfigHolder(func() ConfigState {
+			return ReadConfigFiles(filepath.Join(filled, DefaultConfigRelPath), filepath.Join(filled, LegacyConfigRelPath))
+		})
+	}
 	agentsDir := opt.AgentsDir
 	if agentsDir == "" {
 		agentsDir = filepath.Join(wsDir, "agents")
@@ -160,7 +173,8 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 		baseDir:      baseDir,
 		agentsDir:    agentsDir,
 		agentCfgDir:  agentCfgDir,
-		configState:  NewCheckoutConfigHolder(),
+		configState:  config,
+		filled:       filled != "",
 		api:          NewWorkspaceAPI(logger),
 		memory:       NewMemoryFiles(cfg.ClaudeMount, logger),
 		surfaces:     surfaces,
@@ -412,7 +426,12 @@ func (r *Runtime) startProvisioning() {
 	r.bgWG.Add(1)
 	go func() {
 		defer r.bgWG.Done()
-		ok := provisionDir(context.Background(), r.opts.Spans, r.baseDir, r.cfg.ProvisionEnv(), r.sendControl)
+		var ok bool
+		if r.filled {
+			ok = provisionFilled(context.Background(), r.opts.Spans, r.baseDir, !r.cfg.ReleaseCheckout, r.cfg.ProvisionEnv(), r.sendControl)
+		} else {
+			ok = provisionDir(context.Background(), r.opts.Spans, r.baseDir, r.cfg.ProvisionEnv(), r.sendControl)
+		}
 		r.configState.Reload()
 		if ok && !r.closed.Load() {
 			r.startWorkspace()
@@ -479,6 +498,9 @@ func (r *Runtime) checkOutOtherProjects() {
 	dir := r.opts.OtherProjectsDir
 	if dir == "" {
 		dir = OtherProjectsDir
+		if r.filled {
+			dir = filepath.Dir(r.baseDir)
+		}
 	}
 	others := NewOtherProjects(OtherProjectsConfig{
 		Dir: dir, OwnProjectID: r.cfg.ProjectID, GitBaseURL: r.cfg.GitBaseURL, Binary: r.opts.CheckoutBinary,
@@ -617,6 +639,8 @@ func (r *Runtime) wireAgents(
 		Registry:     cmdReg,
 		Commands:     shared,
 		ClaudeMount:  r.cfg.ClaudeMount,
+		FormerBase:   r.formerBase(),
+		Memory:       r.memory,
 		ReadyTimeout: r.cfg.AgentReadyTimeout,
 		InFlight:     r.harnessInFlight,
 		OnAgyReady:   r.synthesizeAgySessionStart,

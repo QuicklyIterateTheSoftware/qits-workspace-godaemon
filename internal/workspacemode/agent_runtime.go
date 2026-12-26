@@ -211,7 +211,7 @@ type runtimeAgent struct {
 	lastTaken     string // the id of the last message that a session took, also on disk
 	lastTakenAt   string
 	unconfirmed   bool   // it was logged that nothing confirms this harness's messages
-	lastGoal      string // the platform's last one, to tell it from a person's
+	lastGoal      string // the platform's last one that was typed, to tell it from a person's
 	personGoal    string // the command in which the person set a goal
 	// sessionName is what an ad-hoc agent's session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
@@ -246,6 +246,8 @@ type AgentRuntime struct {
 	factory        LaunchServiceFactory
 	claudeMount    string
 	sessionFiles   *SessionFiles
+	memory         *MemoryFiles
+	formerBase     string
 	images         *AgentImages
 	terminalTurns  *TerminalTurnGate
 	configs        *AgentConfigCheckout
@@ -277,6 +279,10 @@ type AgentRuntimeConfig struct {
 	Commands    codingagents.AgentCommands
 	Factory     LaunchServiceFactory
 	ClaudeMount string
+	// FormerBase is the path that Base has in a workspace that was not filled, or blank in one that was
+	// not: what Claude Code keeps for it is taken over (former_folder.go), the memory through Memory.
+	FormerBase string
+	Memory     *MemoryFiles
 	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
 	ImagesDir string
 	// ReadyTimeout is how long a harness may take to its first hook. After that a turn without an id
@@ -329,6 +335,8 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		factory:        cfg.Factory,
 		claudeMount:    cfg.ClaudeMount,
 		sessionFiles:   NewSessionFiles(cfg.ClaudeMount),
+		memory:         cfg.Memory,
+		formerBase:     cfg.FormerBase,
 		images:         NewAgentImages(cfg.ImagesDir),
 		terminalTurns:  NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
 		configs:        cfg.Configs,
@@ -508,6 +516,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		agent.configDir = r.ensureConfigDir(agent, req)
 	}
 	r.writeMetadata(agent)
+	r.takeOverFormerFolder(agent) // before the session's file is looked at
 
 	var said *agentMessage
 	if !isJavaBlank(req.InstructionID) && !isJavaBlank(req.Instruction) {
@@ -1105,6 +1114,9 @@ func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, se
 		return codingagents.TranscriptExists(r.claudeMount, apigen.AgentTypeAgy, session)
 	}
 	if harness == apigen.AgentTypeKimi {
+		if r.keptAtFormerBase(directory, session) {
+			return false
+		}
 		sessionsDir := filepath.Join(r.claudeMount, ".kimi-code", "sessions")
 		info, err := os.Stat(sessionsDir)
 		if err != nil || !info.IsDir() {

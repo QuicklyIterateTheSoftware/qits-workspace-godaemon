@@ -129,6 +129,41 @@ images are in `/var/tmp/qits-agent-images/<agentId>/`, on the container's own di
 hold one. One image is at most 20 MB. An agent keeps its 50 newest, and removing the agent removes
 them.
 
+## A workspace that is filled before the start
+
+qits-workspaces can link the checkouts of all projects from the node's mirror before the container starts
+(qits-5400, `internal/workspacemode/filled.go`): `/workspace/base/<slug>` is the wrapper of each project with
+its submodules. The daemon recognises that at its start: `/workspace/base` is no checkout itself, and one
+below it has this workspace's own repository as its origin. That one is then the base clone. In any other
+workspace the base clone is `/workspace/base` (`/workspace` for the desk), and the daemon clones it as before.
+
+- Nothing is cloned. Every repository is fetched, 8 at once and past the node's git routing, since the mirror
+  it was filled from may be behind.
+- A wrapper that is clean and on its default branch goes to that branch's head, once the new commit of each
+  changed submodule was fetched too. A submodule that is clean and
+  stands at the recorded commit goes to the new one. Anything else is somebody's work and stays. So a restart
+  does the same and loses nothing. The desk's checkouts go to the newest release instead, as everywhere.
+- A submodule the mirror lacked is cloned from the git host.
+- What cannot be fetched is a warning, and stays as it was filled. All of it has 2 minutes: then the workspace is
+  ready, and submodules that are still being cloned come later.
+- When the wrapper was renamed since, or somebody edited its origin, the checkout is found by its project or its
+  directory, and the origin is set right. One that the filling left out, as it had no commit yet, is cloned to
+  `/workspace/base/<slug>`.
+- The agents' worktrees are in `/workspace/agents` as before. `qits worktree` makes its own beside the
+  checkout, so in `/workspace/base/worktrees`.
+- Claude Code names its folder of sessions and memory after the path, which was `/workspace/base` (`/workspace`
+  for the desk). Before each launch in the filled checkout the daemon takes over what the former folder holds
+  (`former_folder.go`), and moves or deletes nothing there, as workspaces with the old layout still use it:
+  - The session that is resumed is hard-linked, so its size costs no time. It is one file under both paths,
+    and what is written later is in both.
+  - The memory is copied, once. Later changes on either side stay there. The desk and the project's agents
+    now have one folder, so the memory of both comes together: a file of the same name and another text gets the
+    former folder's name added, and so does the second `MEMORY.md`, to which the first gets a link in its first
+    line. A file that cannot be read is logged and left out. `qits-taken-over<former folder>.md` in the
+    memory folder says that it was done, on the project's other machines too.
+  - An agent below `/workspace/agents` keeps its path. Antigravity names nothing by path. Kimi refuses a
+    session of another directory, so its agent starts a new one.
+
 ## Checkouts of the other projects
 
 The platform has one delivery desk, that of the project `qits`, and it serves every project
@@ -142,6 +177,8 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
   wrapper without a release stays at the head of `main`.
 - They are on the container's own disk, outside `/workspace`, so they never make that checkout dirty.
   A new container clones them again.
+- In a workspace that was filled before the start they are `/workspace/base/<slug>` instead. Those are
+  followed the same way, and never deleted.
 - A failure is logged and tried again at the next pass; it stops neither the desk nor `/workspace`.
 - Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
   A list that cannot be read, or that lacks this container's own project, deletes nothing.

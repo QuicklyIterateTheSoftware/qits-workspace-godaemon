@@ -25,7 +25,8 @@ const (
 	PlatformProject = "qits"
 	// OtherProjectsDir holds one checkout per other project, <dir>/<slug>. It is on the
 	// container's own disk and outside /workspace: anything put there could stop that checkout
-	// from following its releases. The delivery desk's brief in qits-projects names this path.
+	// from following its releases. The delivery desk's brief in qits-projects names this path. In a
+	// workspace that was filled before the start they are beside its own, /workspace/base/<slug>.
 	OtherProjectsDir = "/var/tmp/qits-projects"
 	// OtherProjectsInterval is how soon a project that is new or gone is noticed. The releases of
 	// a known one are followed as they come.
@@ -206,6 +207,14 @@ func madeFor(dir string) string {
 	return strings.TrimSpace(string(raw))
 }
 
+// filledFor tells whether dir is the checkout of env's wrapper that was there before the daemon
+// (filled.go). It is followed like one made here, and never deleted here.
+func filledFor(dir string, env ProvisionEnv) bool {
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && hasGit(dir) &&
+		repoOriginURL(dir) == RootURL(TrimTrailingSlash(strings.TrimSpace(env.GitBaseURL)), env)
+}
+
 // removeGone deletes the checkouts whose project is gone, also when a new one took its slug, and
 // the clones an earlier process did not finish.
 func (o *OtherProjects) removeGone(projects map[string]string) {
@@ -246,7 +255,7 @@ func (o *OtherProjects) keep(slug, id string) error {
 		}
 	} else if err != nil {
 		return err
-	} else if madeFor(dir) != id {
+	} else if madeFor(dir) != id && !filledFor(dir, env) {
 		return fmt.Errorf("%s is there and is not its checkout; it is left alone", dir)
 	}
 

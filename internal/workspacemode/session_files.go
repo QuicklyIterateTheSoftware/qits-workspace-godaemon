@@ -54,8 +54,7 @@ func (s *SessionFiles) MainFile(directory, session string) (string, bool) {
 		!sessionFileSafePattern.MatchString(session) {
 		return "", false
 	}
-	escaped := nonAlnumPattern.ReplaceAllString(directory, "-")
-	return filepath.Join(s.claudeMount, ".claude", "projects", escaped, session+".jsonl"), true
+	return filepath.Join(s.claudeMount, ".claude", "projects", claudeFolder(directory), session+".jsonl"), true
 }
 
 // Write appends one chunk of a session file to <target>.restoring and atomically

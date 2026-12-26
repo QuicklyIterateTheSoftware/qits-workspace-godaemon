@@ -183,3 +183,20 @@ func TestAHeldGoalIsDropped(t *testing.T) {
 		t.Fatal("the goal is kept")
 	}
 }
+
+// Antigravity reports its prompt at every call of the turn. A goal that was only tried meanwhile does not
+// make the one it works on look like the person's.
+func TestAGoalOnlyTriedIsNotTheLastOne(t *testing.T) {
+	s := newTold(t)
+	line := "/goal " + codingagents.TurnOneLine(goalText)
+	s.sayGoal("g1", apigen.AgentMessageStateTyped.String())
+	s.prompt(line)
+	s.types("a draft")
+	if res, err := s.rt.SayGoal("one", "g2", "another goal"); err != nil || !res.Dropped {
+		t.Fatalf("%+v %v", res, err)
+	}
+	s.prompt(line)
+	if got := s.rt.agents["one"].personGoal; got != "" {
+		t.Fatalf("a person's goal in %s", got)
+	}
+}

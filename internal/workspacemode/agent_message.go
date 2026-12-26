@@ -176,9 +176,6 @@ func (r *AgentRuntime) sayLocked(agentID, id, text string, goal bool) (AgentTurn
 		cmd := r.runningLocked(agent)
 		m.goal = goal && (cmd == nil || agent.personGoal != cmd.ID)
 	}
-	if m.goal {
-		agent.lastGoal = text
-	}
 	if m.state == apigen.AgentMessageStateTaken.String() {
 		return r.toldLocked(agent, m, ""), nil
 	}
@@ -320,6 +317,9 @@ func (r *AgentRuntime) giveLocked(agent *runtimeAgent, m *agentMessage, commandI
 // givenLocked notes that commandID has m now.
 func (r *AgentRuntime) givenLocked(agent *runtimeAgent, m *agentMessage, commandID string) {
 	m.commandID = commandID
+	if m.goal {
+		agent.lastGoal = m.text
+	}
 	if m.state == apigen.AgentMessageStateTaken.String() {
 		return // a hook was faster
 	}
@@ -376,6 +376,10 @@ func (r *AgentRuntime) personGoalLocked(agent *runtimeAgent, commandID string, a
 	prompt := strings.TrimSpace(activity.Prompt)
 	if !strings.HasPrefix(prompt, goalCommand) && !strings.HasPrefix(prompt, goalSet) {
 		return
+	}
+	m := agent.message
+	if m != nil && m.goal && (m.giving || m.left || m.typings > 0) && transcript.ContainsText(prompt, m.text) {
+		agent.lastGoal = m.text // its hook may be faster than the typing's end
 	}
 	if agent.lastGoal == "" || !transcript.ContainsText(prompt, agent.lastGoal) {
 		agent.personGoal = commandID
@@ -528,7 +532,9 @@ func (r *AgentRuntime) typeMessageLocked(agent *runtimeAgent, m *agentMessage, c
 		r.givenLocked(agent, m, cmd.ID)
 		return r.toldLocked(agent, m, ""), nil
 	}
-	m.left = r.registry.Left(cmd.ID) == codingagents.TurnOneLine(line)
+	if m.left = r.registry.Left(cmd.ID) == codingagents.TurnOneLine(line); m.left && m.goal {
+		agent.lastGoal = m.text // the person can send it
+	}
 	if typed != commands.GuardedInputNotRunning {
 		return r.toldLocked(agent, m, reason), nil
 	}
