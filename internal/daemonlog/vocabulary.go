@@ -46,7 +46,7 @@ const (
 var ExportedKeys = []string{
 	"actions", "actionsBefore", "agentId", "attempt", "bootstrapSteps", "bootstrapStepsBefore",
 	"branch", "buildTime", "bytes", "commandId", "count", "cycle", "exitCode", "failed", "failures",
-	"frameworks", "frameworksBefore", "harness", "hasLastGood", "held", "hostSize", "imageVersion",
+	"frameworks", "frameworksBefore", "harness", "held", "hostSize", "imageVersion",
 	"keptLastGood", "kind", "line", "localSize", "maxMessageBytes", "maxTunnels", "memoryCapBytes",
 	"messageId", "mode", "port", "position", "reason", "repository", "result", "retrySeconds",
 	"sessionId", "size", "status", "stoppedBy", "suppressedSinceLastLog", "timeout", "tooBig",

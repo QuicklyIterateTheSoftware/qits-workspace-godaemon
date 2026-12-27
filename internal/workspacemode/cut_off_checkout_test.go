@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // cutOffHost is a git host with a wrapper that has one submodule. A git that checks one of the two out
@@ -389,9 +390,9 @@ func remove(t *testing.T, paths ...string) {
 }
 
 func noPauses(t *testing.T) {
-	pauses := submoduleRetryPauses
-	submoduleRetryPauses = nil
-	t.Cleanup(func() { submoduleRetryPauses = pauses })
+	pauses, age := submoduleRetryPauses, staleLockAge
+	submoduleRetryPauses, staleLockAge = nil, 0
+	t.Cleanup(func() { submoduleRetryPauses, staleLockAge = pauses, age })
 }
 
 // contents are all files below dir, with their text.
@@ -532,6 +533,10 @@ func TestASubmoduleKilledDuringItsDownloadIsClonedAgain(t *testing.T) {
 			writeTestFile(t, filepath.Join(gitDir, "HEAD.lock"), "")
 			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" t <t@t> 1 +0000\tclone: from x\n")
 		}},
+		"a log that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "refs", "heads", "main.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), "")
+		}},
 		"a HEAD that moved": {func(sub, gitDir string) {
 			line := strings.Repeat("1", 40) + " " + strings.Repeat("1", 40) + " t <t@t> 1 +0000\tcommit: x\n"
 			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), line)
@@ -551,6 +556,35 @@ func TestASubmoduleKilledDuringItsDownloadIsClonedAgain(t *testing.T) {
 		"a packed branch": {func(sub, gitDir string) {
 			runTestGit(t, sub, "update-ref", "refs/heads/mine", "refs/remotes/origin/main")
 			runTestGit(t, sub, "pack-refs", "--all")
+			noHead(sub, gitDir)
+		}, true},
+		"a link and a pack that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "objects", "pack", "tmp_pack_x1Y2z3"), "PACK")
+			if err := os.Symlink("testing", filepath.Join(gitDir, "tx1Y2z3")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a commit that a packed tag holds": {func(sub, gitDir string) {
+			runTestGit(t, sub, "tag", "mine", ownCommit(t, sub))
+			runTestGit(t, sub, "pack-refs", "--all")
+			runTestGit(t, sub, "repack", "-adqn")
+			noHead(sub, gitDir)
+		}, true},
+		"a commit below refs/remotes": {func(sub, gitDir string) {
+			runTestGit(t, sub, "update-ref", "refs/remotes/origin/mine", ownCommit(t, sub))
+			runTestGit(t, sub, "pack-refs", "--all")
+			runTestGit(t, sub, "repack", "-adqn")
+			noHead(sub, gitDir)
+		}, true},
+		"a commit that no ref holds": {func(sub, gitDir string) {
+			runTestGit(t, sub, "update-ref", "refs/heads/mine", ownCommit(t, sub))
+			runTestGit(t, sub, "repack", "-adqn")
+			runTestGit(t, sub, "update-ref", "-d", "refs/heads/mine")
+			noHead(sub, gitDir)
+		}, true},
+		"a setting": {func(sub, gitDir string) { runTestGit(t, sub, "config", "user.name", "me"); noHead(sub, gitDir) }, true},
+		"a hook": {func(sub, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "hooks", "pre-push"), "")
 			noHead(sub, gitDir)
 		}, true},
 		"a detached HEAD": {func(_, gitDir string) {
@@ -589,6 +623,62 @@ func TestASubmoduleKilledDuringItsDownloadIsClonedAgain(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// ownCommit makes a commit in sub that its origin does not have, and leaves no single object.
+func ownCommit(t *testing.T, sub string) string {
+	return strings.TrimSpace(runTestGit(t, sub, "commit-tree", "-m", "mine", "refs/remotes/origin/main^{tree}"))
+}
+
+// The git directory of a submodule named "parts" is where that of "parts/sub" is, too.
+func TestTheRepositoryOfASubmoduleWithALongerNameIsNoHalfClone(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	dir := filepath.Join(t.TempDir(), "base")
+	if ok, failure, _ := h.start(dir); !ok {
+		t.Fatal(failure)
+	}
+	sub := filepath.Join(dir, "parts", "sub")
+	runTestGit(t, sub, "checkout", "--quiet", "-b", "mine")
+	writeTestFile(t, filepath.Join(sub, ".a"), "MY WORK\n")
+	runTestGit(t, sub, "commit", "--quiet", "-am", "mine")
+	head := runTestGit(t, sub, "rev-parse", "HEAD")
+	for key, value := range map[string]string{"path": "other", "url": "../gone"} {
+		runTestGit(t, dir, "config", "--file", ".gitmodules", "submodule.parts."+key, value)
+	}
+	if ok, failure, logs := h.start(dir); !ok || strings.Contains(logs, "cloned again") {
+		t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+	}
+	if now := runTestGit(t, sub, "rev-parse", "refs/heads/mine"); now != head {
+		t.Errorf("the commit was %s and is %s", head, now)
+	}
+}
+
+func TestAStaleConfigLockOfTheRootCloneIsRemoved(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	dir := filepath.Join(t.TempDir(), "base")
+	if ok, failure, _ := h.start(dir); !ok {
+		t.Fatal(failure)
+	}
+	lock := filepath.Join(dir, ".git", "config.lock")
+	writeTestFile(t, lock, "")
+	if ok, failure, logs := h.start(dir); !ok || isThere(lock) || strings.Count(logs, "WARN the lock "+lock) != 1 {
+		t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+	}
+
+	// One that changes while it is watched is in use.
+	staleLockAge = 500 * time.Millisecond
+	writeTestFile(t, lock, "")
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = os.WriteFile(lock, []byte("[core]\n"), 0o644)
+	}()
+	said := ""
+	removeStaleConfigLock(filepath.Dir(lock), func(m Message) { said += V(m.(DaemonLog).Message) })
+	if !isThere(lock) || !strings.Contains(said, "stays, as a git seems to run there") {
+		t.Errorf("the lock is there: %v, %s", isThere(lock), said)
 	}
 }
 

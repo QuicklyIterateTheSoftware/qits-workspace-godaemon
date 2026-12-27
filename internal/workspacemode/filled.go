@@ -96,6 +96,7 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 		if captureGit(HeadCommitArgv(own)).exit != 0 {
 			return UnusableCheckoutPrefix + own + " is not a usable checkout: it has no HEAD commit"
 		}
+		removeStaleConfigLock(gitDirOf(own), emit)
 		if origin := repoOriginURL(own); origin != RootURL(gitBase, env) {
 			if tampered := GitConfigViolationsUnder(filepath.Join(own, ".git")); len(tampered) > 0 {
 				emit(DaemonLog{Level: S("WARN"), Message: S(fmt.Sprintf("the origin of %s is not set right, as its git config carries settings the daemon never writes: %v", own, tampered))})
@@ -106,7 +107,7 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 				}
 			}
 		}
-		if why := completeRoot(own, emit); why != "" {
+		if why := completeRoot(own, time.Time{}, emit); why != "" {
 			return why
 		}
 		updateFilled(filepath.Dir(own), gitBase, move, env, emit)
@@ -114,13 +115,14 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 	})
 }
 
-// updateFilled fetches every repository below base, then moves the checkouts. What fails is a warning:
+// updateFilled completes what was cut off, fetches every repository below base, then moves the checkouts. What fails is a warning:
 // the checkout stays usable as it was filled. It returns after filledUpdateTime and the moves, which are
 // local; submodules that are still being cloned then come later.
 func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(Message)) {
 	warn := func(format string, args ...any) {
 		emit(DaemonLog{Level: S("WARN"), Message: S(RedactURLUserInfo(fmt.Sprintf(format, args...)))})
 	}
+	deadline := time.Now().Add(filledUpdateTime)
 	type wrapper struct {
 		dir string
 		env ProvisionEnv
@@ -138,13 +140,12 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 		its.ProjectID, its.RepoName = project, name
 		wrappers = append(wrappers, wrapper{dir, its})
 		dropHalfClones(dir, 0, emit)
-		if why := completeRoot(dir, emit); why != "" {
+		if why := completeRoot(dir, deadline, emit); why != "" {
 			warn("%s", why)
 		}
-		repos = append(repos, checkoutsIn(dir, 0, emit)...)
+		repos = append(repos, checkoutsIn(dir, 0, deadline, emit)...)
 	}
 
-	deadline := time.Now().Add(filledUpdateTime)
 	failures := make([]string, len(repos))
 	slots := make(chan struct{}, filledFetches)
 	var wg sync.WaitGroup
@@ -211,18 +212,19 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 		"the workspace was filled before the start; fetched %d repositories of %d projects", len(repos), len(wrappers)))})
 }
 
-// checkoutsIn lists dir and every submodule below it that has a checkout, and completes those that were cut off.
-func checkoutsIn(dir string, depth int, emit func(Message)) []string {
+// checkoutsIn lists dir and every submodule below it that has a checkout, and completes those that were cut off
+// while there is time.
+func checkoutsIn(dir string, depth int, until time.Time, emit func(Message)) []string {
 	out := []string{dir}
 	if depth >= MaxSubmoduleDepth {
 		return out
 	}
 	for path := range gitlinks(dir) {
 		if sub := filepath.Join(dir, path); hasGit(sub) {
-			if err := completeSubmodule(dir, path, emit); err != nil {
+			if err := completeSubmodule(dir, path, until, emit); err != nil {
 				emit(DaemonLog{Level: S("WARN"), Message: S("the submodule at " + sub + " is left as it is: " + err.Error())})
 			}
-			out = append(out, checkoutsIn(sub, depth+1, emit)...)
+			out = append(out, checkoutsIn(sub, depth+1, until, emit)...)
 		}
 	}
 	return out
@@ -256,8 +258,18 @@ func gitlinks(repo string) map[string]string {
 	if _, err := os.Lstat(filepath.Join(repo, ".gitmodules")); err != nil {
 		return nil
 	}
+	links, _ := readGitlinks(repo)
+	return links
+}
+
+// readGitlinks is gitlinks for a repo that can lack its .gitmodules, with git's reason when the index cannot be read.
+func readGitlinks(repo string) (map[string]string, error) {
 	links := map[string]string{}
-	for _, line := range strings.Split(Git(repo, "ls-files", "--stage", "-z").Stdout, "\x00") {
+	listed := GitRunWithLimit(repo, nil, DefaultGitExecTimeout, 0, "ls-files", "--stage", "-z")
+	if !listed.OK() {
+		return links, fmt.Errorf("%s", gitsWord(listed.Stderr))
+	}
+	for line := range strings.SplitSeq(listed.Stdout, "\x00") {
 		// <mode> <commit> <stage>\t<path>
 		entry, path, ok := strings.Cut(line, "\t")
 		fields := strings.Fields(entry)
@@ -265,7 +277,7 @@ func gitlinks(repo string) map[string]string {
 			links[path] = fields[1]
 		}
 	}
-	return links
+	return links, nil
 }
 
 // unchanged tells whether nobody has edited or staged anything in repo. Its submodules answer for

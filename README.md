@@ -186,8 +186,23 @@ anything in it.
   for the wrappers of the other projects.
 - A submodule that was killed while it was still downloading is removed and cloned again. An agent's worktree that was
   killed before it had a commit is removed and made again. Both only when nothing can be lost: no file beside `.git`, no
-  index, no commit in HEAD, and in the clone no branch and no object of its own. Any other is left as it is.
+  index, no commit in HEAD. In the clone there also has to be no branch, nothing that `git clone` does not write
+  itself (a list of names, `cloneWrites`), and no object that is not from the origin: those packs have a `.promisor` file.
+  Any other is left as it is, with a WARN.
 - An agent's worktree that was cut off is completed the same way when the agent starts.
+- In a filled workspace the submodules are completed within the 2 minutes that the update has. A WARN names each that
+  is left, and the next start completes it.
+- A `config.lock` that a killed git left in the base clone is removed at the start, once it is 10 seconds old and has not
+  changed: git holds it for one small file, and the daemon runs no git yet.
+
+One broken submodule does not hide the others, although `git submodule status` and `git submodule sync` stop at it:
+
+- The list of repositories looks at each checkout by itself. A broken one is not in it: the daemon neither fetches nor
+  pushes it, installs no commit guard, and gives new agents no worktree of it. A WARN says which and why.
+- The cleanup check looks at every checkout the agent has, also at those that are not in that list. What it
+  cannot read is among the `dirty` ones with the reason, so the agent is not removed without `force`.
+- A submodule whose origin could not be set to that of the project is named in a WARN and is not in the list
+  either, until its origin is another one or the daemon starts again.
 
 ## Checkouts of the other projects
 

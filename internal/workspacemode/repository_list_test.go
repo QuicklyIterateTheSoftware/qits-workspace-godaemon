@@ -2,6 +2,7 @@ package workspacemode
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -162,25 +163,22 @@ func TestRepositoryListDropsASubmoduleThatDisappears(t *testing.T) {
 	}
 }
 
-func TestRepositoryListKeepsTheLastGoodListAndWarns(t *testing.T) {
+// git submodule status stops at the first broken submodule, and those after it were missing.
+func TestRepositoryListLeavesOnlyTheBrokenSubmoduleOutAndWarns(t *testing.T) {
 	f := newOutsideSubmodules(t)
 	f.wt.list.now = func() time.Time { return f.now }
 	f.initOutside(t, "one")
-	good := f.paths()
-
-	// A gitlink without a .gitmodules entry makes git submodule status fail.
-	gitmodules := filepath.Join(f.base, ".gitmodules")
-	content, err := os.ReadFile(gitmodules)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustGit(t, f.base, "config", "--file", ".gitmodules", "--remove-section", "submodule.one")
+	f.initOutside(t, "two")
+	head := filepath.Join(f.base, ".git", "modules", "one", "HEAD")
+	writeTestFile(t, head, "")
 	for range 3 {
-		if got := f.paths(); got != good {
-			t.Fatalf("paths = %q, want the last good %q", got, good)
+		if got := f.paths(); got != ",components/two" {
+			t.Fatalf("paths = %q", got)
 		}
 	}
-	warnings := func() int { return strings.Count(f.logs.String(), "could not read the repository list") }
+	warnings := func() int {
+		return strings.Count(f.logs.String(), "components/one (could not be read: its .git is no repository)")
+	}
 	if n := warnings(); n != 1 {
 		t.Fatalf("warnings = %d, want 1: %s", n, f.logs)
 	}
@@ -195,12 +193,111 @@ func TestRepositoryListKeepsTheLastGoodListAndWarns(t *testing.T) {
 		t.Fatalf("warnings after the interval = %d, want 2", n)
 	}
 
-	if err := os.WriteFile(gitmodules, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f.initOutside(t, "two")
+	writeTestFile(t, head, "ref: refs/heads/main\n")
+	f.now = f.now.Add(OriginFailureBackoffMax)
 	if got := f.paths(); got != ",components/one,components/two" {
 		t.Fatalf("paths after the repair = %q", got)
+	}
+
+	// What a killed download leaves stays as it is, for the next start to clone it again.
+	modules := filepath.Join(f.base, ".git", "modules", "one")
+	remove(t, filepath.Join(modules, "index"), filepath.Join(modules, "refs", "heads", "main"))
+	f.wt.Refresh()
+	if got := f.paths(); got != ",components/two" || !strings.Contains(f.logs.String(), "components/one (could not be read: it has no commit)") {
+		t.Fatalf("paths with a half clone = %q\n%s", got, f.logs)
+	}
+	mustGit(t, filepath.Join(f.base, "components", "one"), "reset", "--quiet", "origin/main")
+	f.wt.Refresh()
+
+	// Without an index the submodules are those that .gitmodules declares.
+	writeTestFile(t, filepath.Join(f.base, ".git", "index"), "no index")
+	f.wt.Refresh()
+	if got := f.paths(); got != ",components/one,components/two" || !strings.Contains(f.logs.String(), "the wrapper (could not be read: fatal: ") {
+		t.Fatalf("paths without an index = %q\n%s", got, f.logs)
+	}
+}
+
+// One broken submodule in the base clone, and an agent with work in the one after it.
+func TestAnAgentWithWorkBehindABrokenSubmoduleIsNotRemoved(t *testing.T) {
+	f := newOutsideSubmodules(t)
+	f.initOutside(t, "one")
+	f.initOutside(t, "two")
+	wrapper, err := f.wt.Ensure("a1", "external/a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := filepath.Join(wrapper, "components", "one"), filepath.Join(wrapper, "components", "two")
+	modules := filepath.Join(f.base, ".git", "modules")
+	refused := func(want string) {
+		t.Helper()
+		// A daemon that starts now knows no list from before.
+		rt, _, _, _, wt := covARNewHarness(t, covARRepoFixture{tmp: f.tmp, base: f.base, agentsRoot: f.wt.AgentsRoot(),
+			claudeMount: filepath.Join(f.tmp, "claude")}, nil, nil, false)
+		wt.SetLogger(slog.New(slog.NewTextHandler(f.logs, nil)))
+		check, err := rt.Remove("a1", false)
+		if err != nil || (check != nil) != (want != "") {
+			t.Fatalf("removed: %v, %+v %v\n%s", check == nil, check, err, f.logs)
+		}
+		if _, err := os.Lstat(filepath.Join(f.wt.AgentsRoot(), "a1")); (err == nil) != (want != "") {
+			t.Fatalf("the agent's directory: %v", err)
+		}
+		if want != "" && !strings.Contains(fmt.Sprintf("%+v", *check), want) {
+			t.Fatalf("%+v does not say %q", *check, want)
+		}
+	}
+
+	writeTestFile(t, filepath.Join(modules, "one", "HEAD"), "")
+	mustGit(t, two, "checkout", "-b", "external/a1")
+	covOSCommitFile(t, two, "work.txt", "w\n", "work")
+	refused("{Repository:two ")
+	if _, err := NewAgentWorktrees(f.base, f.wt.AgentsRoot(), "wrapper").Ensure("a2", "external/a2"); err != nil {
+		t.Fatal(err)
+	}
+	if !hasGit(filepath.Join(f.wt.AgentsRoot(), "a2", "wrapper", "components", "two")) {
+		t.Error("a new agent has no worktree of the submodule behind the broken one")
+	}
+	f.wt.Refresh()
+	if pushed := f.sync.PushCycle(); len(pushed) != 1 || V(pushed[0].Repository) != "two" {
+		t.Errorf("pushed %+v", pushed)
+	}
+
+	// Work in the broken one itself.
+	writeTestFile(t, filepath.Join(one, "one.txt"), "MY WORK\n")
+	refused("Dirty:[one]")
+	mustGit(t, one, "checkout", "--", "one.txt")
+
+	// What git cannot read is not clean, wherever it is.
+	for why, path := range map[string]string{
+		"components/two (could not be read: its .git is no repository)": filepath.Join(modules, "two", "worktrees", "two", "HEAD"),
+		"components/two (could not be read: fatal: ":                    filepath.Join(modules, "two", "config"),
+		"the wrapper (could not be read: fatal: ":                       filepath.Join(f.base, ".git", "worktrees", "wrapper", "index"),
+	} {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, path, "[broken")
+		refused(why)
+		writeTestFile(t, path, string(text))
+	}
+	refused("")
+}
+
+// A checkout that only the agent has, for example because the base clone's was never made.
+func TestAnAgentsOwnSubmoduleIsLookedAtBeforeItIsRemoved(t *testing.T) {
+	f := newOutsideSubmodules(t)
+	wrapper, err := f.wt.Ensure("a1", "external/a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, wrapper, "submodule", "update", "--init", "components/one")
+	one := filepath.Join(wrapper, "components", "one")
+	if check := f.wt.CleanupCheck("a1"); !check.Clean() {
+		t.Fatalf("%+v", check)
+	}
+	covOSCommitFile(t, one, "work.txt", "w\n", "work")
+	if check := f.wt.CleanupCheck("a1"); check.Clean() || len(check.Unpushed) != 1 || check.Unpushed[0].Repository != "one" {
+		t.Fatalf("%+v", check)
 	}
 }
 

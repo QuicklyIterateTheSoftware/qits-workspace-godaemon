@@ -103,7 +103,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			t.Setenv("PATH", covOSFakeGitDir(t, "echo fatal: "+badURL+" >&2; exit 128"))
 			wt.Refresh()
 			wt.Repositories()
-		}, []string{"could not read the repository list", "127.0.0.1"}},
+		}, []string{"not every repository could be read", "127.0.0.1"}},
 		"plugin output": {func(t *testing.T, logger *slog.Logger) {
 			tree := t.TempDir()
 			settings := `{"enabledPlugins":{"p` + AgentMarketplaceSuffix + `":true}}`

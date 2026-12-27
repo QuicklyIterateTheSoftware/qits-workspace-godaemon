@@ -2550,7 +2550,9 @@ components:
         dirty:
           type: array
           items: {type: string}
-          description: The repositories with uncommitted changes, by name.
+          description: |
+            The repositories with uncommitted changes, by name, and those that could not be read, by
+            path and with the reason.
         unpushed:
           type: array
           items: {$ref: "#/components/schemas/UnpushedWork"}

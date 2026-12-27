@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // git writes the index as the last step of a checkout, in a clone and in a new worktree alike. So a
@@ -93,8 +95,42 @@ func removeStaleLocks(gitDir string) error {
 	return nil
 }
 
+// timeLeft is how long a git may run that has to end at until; the zero time is no limit of its own.
+func timeLeft(until time.Time) time.Duration {
+	if until.IsZero() {
+		return DefaultGitExecTimeout
+	}
+	return min(DefaultGitExecTimeout, max(time.Until(until), time.Nanosecond))
+}
+
+// staleLockAge is far longer than git holds the lock of a config, for which it writes one small file.
+var staleLockAge = 10 * time.Second
+
+// removeStaleConfigLock removes the config.lock that a git killed while it wrote a setting leaves: every later one fails
+// on it. Only for the start of the daemon, when nothing it starts runs yet. A lock that is younger than staleLockAge
+// is watched until it is that old, as a person can have a git of their own.
+func removeStaleConfigLock(gitDir string, emit func(Message)) {
+	lock := filepath.Join(gitDir, "config.lock")
+	found, err := os.Lstat(lock)
+	if gitDir == "" || err != nil {
+		return
+	}
+	time.Sleep(min(staleLockAge, staleLockAge-time.Since(found.ModTime())))
+	now, err := os.Lstat(lock)
+	if os.IsNotExist(err) {
+		return
+	}
+	said := "the lock " + lock + " of a git that was killed is removed"
+	if err != nil || !os.SameFile(found, now) || !now.ModTime().Equal(found.ModTime()) {
+		said = "the lock " + lock + " stays, as a git seems to run there"
+	} else if err := os.Remove(lock); err != nil {
+		said = "the lock " + lock + " of a git that was killed could not be removed: " + err.Error()
+	}
+	emit(DaemonLog{Level: S("WARN"), Message: S(said)})
+}
+
 // completeCheckout finishes the checkout at dir that neverCheckedOut found, and says what it did. It is of
-// the HEAD commit, or of the commit to, which becomes HEAD then. fetch gets
+// the HEAD commit, or of the commit to, which becomes HEAD then. git is ended at the time until. fetch gets
 // the file contents of a commit that a partial clone lacks; the checkout itself runs without the
 // credential, as it can run programs that the config names.
 //
@@ -102,7 +138,7 @@ func removeStaleLocks(gitDir string) error {
 // is there stays, unless it is the beginning of the committed one: that is how git leaves the file it was
 // writing. It writes one after the other (checkout.workers is 1 unless somebody sets it), so two such files
 // are somebody's work. The index comes last, so that a completion that is cut off is found again.
-func completeCheckout(dir, scratch, to string, fetch func(commit string)) (string, error) {
+func completeCheckout(dir, scratch, to string, until time.Time, fetch func(commit string)) (string, error) {
 	completing.Lock()
 	defer completing.Unlock()
 	gitDir := gitDirOf(dir)
@@ -122,7 +158,7 @@ func completeCheckout(dir, scratch, to string, fetch func(commit string)) (strin
 	commit := cmp.Or(to, at)
 	fetch(commit)
 	git := func(tree string, args ...string) GitOut {
-		return GitRun(tree, map[string]string{"GIT_INDEX_FILE": index}, DefaultGitExecTimeout,
+		return GitRun(tree, map[string]string{"GIT_INDEX_FILE": index}, timeLeft(until),
 			append([]string{"--git-dir=" + gitDir, "--work-tree=" + tree}, args...)...)
 	}
 	if out := git(files, "read-tree", "-m", "-u", commit); !out.OK() {
@@ -270,17 +306,19 @@ func compareFiles(committed, target string, kind fs.FileMode, there fs.FileInfo)
 }
 
 // completeClone is completeCheckout for a clone, whose own origin has the file contents that it lacks.
-func completeClone(dir, to string) (string, error) {
+func completeClone(dir, to string, until time.Time) (string, error) {
 	clone := NewAgentWorktrees(dir, "", filepath.Base(dir))
-	return completeCheckout(dir, scratchFor(gitDirOf(dir)), to, func(commit string) {
+	clone.until = until
+	return completeCheckout(dir, scratchFor(gitDirOf(dir)), to, until, func(commit string) {
 		clone.fetchMissing(Repo{Name: filepath.Base(dir), OriginURL: repoOriginURL(dir)}, commit)
 	})
 }
 
 // completeSubmodule completes the submodule at path of repo if it was cut off during its checkout. One in
 // which no checkout was ever finished still has HEAD where the clone put it, and its files are of the commit
-// that repo records. Any other is completed at its own HEAD.
-func completeSubmodule(repo, path string, emit func(Message)) error {
+// that repo records. Any other is completed at its own HEAD. What is not done at the time until is left to the
+// next start; the zero time is no limit.
+func completeSubmodule(repo, path string, until time.Time, emit func(Message)) error {
 	dir := filepath.Join(repo, path)
 	if !neverCheckedOut(dir) {
 		return nil
@@ -289,7 +327,14 @@ func completeSubmodule(repo, path string, emit func(Message)) error {
 	if link := gitlinks(repo)[path]; link != "" && neverMoved(gitDirOf(dir)) && Git(dir, "cat-file", "-e", link+"^{commit}").OK() {
 		to = link
 	}
-	did, err := completeClone(dir, to)
+	late := func() bool { return !until.IsZero() && !time.Now().Before(until) }
+	did, err := "", error(nil)
+	if !late() {
+		did, err = completeClone(dir, to, until)
+	}
+	if (did == "" || err != nil) && late() {
+		return fmt.Errorf("it was cut off during its checkout, and there was no time left to complete it; the next start does")
+	}
 	if err != nil {
 		return fmt.Errorf("it was cut off during its checkout, and it could not be completed: %s", RedactURLUserInfo(err.Error()))
 	}
@@ -347,53 +392,69 @@ func removeBoth(file, gitDir string) error {
 	return os.RemoveAll(gitDir)
 }
 
-// isHalfClone tells that nothing can be lost in the submodule at dir with the git directory gitDir: the
-// clone never got a commit to check out, and nobody put a file, an object or a ref into it.
+// cloneWrites matches the names of all that git clone writes in a git directory before the branch it checks out.
+// With that branch there is a commit, and completeSubmodule goes on from there.
+var cloneWrites = regexp.MustCompile(`^(\.|HEAD|config|description|packed-refs|branches|t\w{6}|hooks(/[a-z-]+\.sample)?|info(/exclude)?|` +
+	`objects(/info|/pack(/tmp_\w+|/pack-[0-9a-f]+\.(pack|idx|rev|promisor|keep))?)?|` +
+	`refs(/tags|/heads(/[^/]+\.lock)?|/remotes(/origin(/HEAD)?)?)?|` +
+	`logs(/HEAD|/refs(/heads(/[^/]+)?|/remotes(/origin(/HEAD)?)?)?)?)(\.lock)?$`)
+
+// cloneConfigures matches the settings that git clone writes, and git submodule in the clone it made.
+var cloneConfigures = regexp.MustCompile(`^(core|extensions|remote\.origin|branch\.[^\n]*)\.\w+$`)
+
+// isHalfClone tells that nothing can be lost in the submodule at dir with the git directory gitDir: the clone never
+// got a commit to check out, there is nothing in it that git clone does not write, and all its objects are of the
+// origin. git marks a pack that came from there with a .promisor file, in the partial clones the daemon makes; what
+// is made here is in a file of its own or in a pack without one. What is unknown is somebody's.
 func isHalfClone(dir, gitDir string) bool {
 	if isThere(gitDir, "index") || !onlyGit(dir) || hasGit(dir) && namedGitDir(dir) != gitDir {
 		return false
 	}
-	info, err := os.Lstat(gitDir)
-	if err != nil {
+	if _, err := os.Lstat(gitDir); err != nil {
 		return os.IsNotExist(err) && hasGit(dir)
 	}
-	// git writes the log before the branch and HEAD.
-	if isThere(gitDir, "worktrees") || isThere(gitDir, "modules") || isThere(gitDir, "logs", "HEAD") && !neverMoved(gitDir) {
+	if err := filepath.WalkDir(gitDir, func(path string, d fs.DirEntry, err error) error {
+		name, _ := filepath.Rel(gitDir, path)
+		pack, packed := strings.CutSuffix(strings.TrimSuffix(name, ".idx"), ".pack")
+		packed = packed || strings.HasSuffix(name, ".idx")
+		switch {
+		case err != nil:
+			return err
+		case !cloneWrites.MatchString(name) || packed && !isThere(gitDir, pack+".promisor"),
+			!d.IsDir() && !d.Type().IsRegular() && name[0] != 't': // git tries out whether links work
+			return fs.ErrExist
+		}
+		return nil
+	}); err != nil {
+		return false
+	}
+	// git writes the log before the branch and HEAD, and makes its file before that.
+	if log, err := os.ReadFile(filepath.Join(gitDir, "logs", "HEAD")); err != nil && !os.IsNotExist(err) || len(log) > 0 && !neverMoved(gitDir) {
 		return false
 	}
 	head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
-	if !info.IsDir() || err != nil && !os.IsNotExist(err) || len(head) > 0 && !bytes.HasPrefix(head, []byte("ref: ")) {
+	if err != nil && !os.IsNotExist(err) || len(head) > 0 && !bytes.HasPrefix(head, []byte("ref: ")) {
 		return false
 	}
-	// A clone gets its objects in a pack; git add and git commit write single ones.
-	objects, err := os.ReadDir(filepath.Join(gitDir, "objects"))
-	if err != nil && !os.IsNotExist(err) {
-		return false
-	}
-	for _, e := range objects {
-		if e.Name() != "pack" && e.Name() != "info" {
-			return false
+	if config := filepath.Join(gitDir, "config"); isThere(config) {
+		listed := captureGit([]string{"git", "config", "--file", config, "--name-only", "--null", "--list"})
+		for name := range strings.SplitSeq(strings.TrimSuffix(listed.stdout, "\x00"), "\x00") {
+			if listed.exit != 0 || name != "" && !cloneConfigures.MatchString(name) {
+				return false
+			}
 		}
 	}
-	// It writes the refs of its origin packed, and then the one of its branch, which HEAD names.
 	packed, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
 	if err != nil && !os.IsNotExist(err) {
 		return false
 	}
 	for line := range strings.Lines(string(packed)) {
 		_, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if line[0] != '#' && line[0] != '^' && !strings.HasPrefix(ref, "refs/remotes/") && !strings.HasPrefix(ref, "refs/tags/") {
+		if line[0] != '#' && line[0] != '^' && !strings.HasPrefix(ref, "refs/remotes/origin/") && !strings.HasPrefix(ref, "refs/tags/") {
 			return false
 		}
 	}
-	err = filepath.WalkDir(filepath.Join(gitDir, "refs"), func(path string, d fs.DirEntry, err error) error {
-		// No ref can be named x.lock: that is one git was writing.
-		if err == nil && !d.IsDir() && !strings.HasSuffix(path, ".lock") && !strings.HasPrefix(path, filepath.Join(gitDir, "refs", "remotes")+"/") {
-			return fs.ErrExist
-		}
-		return err
-	})
-	return err == nil || os.IsNotExist(err)
+	return true
 }
 
 // dropScaffold removes what a git worktree add for target leaves when it is killed before the worktree has

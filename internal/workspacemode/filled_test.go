@@ -504,6 +504,9 @@ func TestCheckoutsOfAFilledWorkspaceThatWereCutOffAreCompleted(t *testing.T) {
 
 	// Killed while it was downloaded: cloned anew, whether the mirror has it or not.
 	its := filepath.Join(modules, "modules", "nested")
+	runTestGit(t, filepath.Join(x.git, "p-1", "nested"), "config", "uploadpack.allowFilter", "true")
+	remove(t, filepath.Join(nested, "README.md"), filepath.Join(nested, ".git"), its)
+	x.start(true) // the daemon's own clone, a partial one
 	remove(t, filepath.Join(nested, "README.md"), filepath.Join(its, "index"), filepath.Join(its, "logs"), filepath.Join(its, "HEAD"), filepath.Join(its, "refs", "heads", "main"))
 	x.messages = nil
 	x.start(true)
@@ -517,5 +520,109 @@ func TestCheckoutsOfAFilledWorkspaceThatWereCutOffAreCompleted(t *testing.T) {
 	x.start(true)
 	if said("cut off") != 0 {
 		t.Errorf("a whole workspace: %+v", x.messages)
+	}
+}
+
+// Two submodules were cut off during their checkout, and the host that has the contents of their files hangs.
+func TestCompletingSubmodulesOfAFilledWorkspaceEndsInTime(t *testing.T) {
+	x := newFilledWorkspace(t)
+	x.push("p-1/whole-whole", func(w string) { x.addSubmodule(w, "nested", "components/second") })
+	for _, repo := range []string{"part", "nested"} {
+		runTestGit(t, filepath.Join(x.git, "p-1", repo), "config", "uploadpack.allowFilter", "true")
+		runTestGit(t, filepath.Join(x.git, "p-1", repo), "config", "uploadpack.allowAnySHA1InWant", "true")
+	}
+	runTestGit(t, x.path("whole"), "pull", "--quiet")
+	subs := []string{x.path("whole", "components/part"), x.path("whole", "components/second")}
+	for i, repo := range []string{"part", "nested"} {
+		_ = os.RemoveAll(subs[i])
+		runTestGit(t, "", "clone", "--quiet", "--no-checkout", PartialCloneFilter, x.url("p-1/"+repo), subs[i])
+	}
+	before, path := filledUpdateTime, os.Getenv("PATH")
+	filledUpdateTime = time.Second
+	t.Cleanup(func() { filledUpdateTime = before })
+	t.Setenv("PATH", covOSFakeGitDir(t, `case " $* " in *" --no-write-fetch-head "*) sleep 20; exit 128;; esac
+PATH="`+path+`" exec git "$@"`)+string(os.PathListSeparator)+path)
+	began := time.Now()
+	x.start(true)
+	if took := time.Since(began); took > 8*time.Second {
+		t.Errorf("the start took %s", took)
+	}
+	for _, sub := range subs {
+		if said := strings.Join(x.warnings(), "\n"); !strings.Contains(said, "the submodule at "+sub+" is left as it is: ") ||
+			!strings.Contains(said, "there was no time left to complete it; the next start does") {
+			t.Errorf("nothing is said of %s:\n%s", sub, said)
+		}
+	}
+
+	filledUpdateTime = before
+	t.Setenv("PATH", path)
+	x.messages = nil
+	x.start(true)
+	for _, sub := range subs {
+		if status := runTestGit(t, sub, "status", "--porcelain"); status != "" {
+			t.Errorf("%s after the next start:\n%s", sub, status)
+		}
+	}
+}
+
+// git submodule sync --recursive stops at the first submodule that fails.
+func TestEachSubmoduleGetsItsOriginBesideABrokenOne(t *testing.T) {
+	x := newFilledWorkspace(t)
+	noPauses(t)
+	x.push("p-1/whole-whole", func(w string) { x.addSubmodule(w, "nested", "a-first") })
+	old := filepath.Join(filepath.Dir(x.git), "old")
+	if err := os.CopyFS(old, os.DirFS(x.git)); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "base")
+	runTestGit(t, "", "-c", "protocol.file.allow=always", "clone", "--quiet", "--recurse-submodules", "file://"+old+"/p-1/whole-whole", dir)
+	modules := filepath.Join(dir, ".git", "modules")
+	writeTestFile(t, filepath.Join(modules, "nested", "HEAD"), "") // a-first
+	start := func() (warnings string) {
+		t.Helper()
+		if !ProvisionDir(dir, x.env(), func(m Message) {
+			if l, ok := m.(DaemonLog); ok && V(l.Level) == "WARN" {
+				warnings += V(l.Message) + "\n"
+			}
+		}) {
+			t.Fatalf("not provisioned:\n%s", warnings)
+		}
+		return warnings
+	}
+	listed := func() string {
+		paths, _ := submodulePaths(dir)
+		return strings.Join(paths, ",")
+	}
+	part, webui := filepath.Join(dir, "components", "part"), filepath.Join(dir, "components", "part", "webui")
+	// A lock that cannot be removed: this origin cannot be set.
+	lock := filepath.Join(modules, "part", "config.lock")
+	writeTestFile(t, filepath.Join(lock, "x"), "")
+
+	said := start()
+	if !strings.Contains(said, "git submodule sync fails for the submodule at "+filepath.Join(dir, "a-first")+": ") ||
+		!strings.Contains(said, "git submodule sync fails for the submodule at "+part+": ") {
+		t.Errorf("warnings:\n%s", said)
+	}
+	if origin := repoOriginURL(part); origin != "file://"+old+"/p-1/part" {
+		t.Fatalf("the origin of %s is %s", part, origin)
+	}
+	if got := listed(); got != "" {
+		t.Errorf("listed: %s", got)
+	}
+
+	// One that can be is, with the ones below it.
+	remove(t, lock)
+	writeTestFile(t, lock, "")
+	said = start()
+	if strings.Contains(said, "submodule at "+part+":") || !strings.Contains(said, "submodule at "+filepath.Join(dir, "a-first")+":") {
+		t.Errorf("warnings:\n%s", said)
+	}
+	for sub, name := range map[string]string{part: "part", webui: "nested"} {
+		if origin := repoOriginURL(sub); origin != x.url("p-1/"+name) {
+			t.Errorf("the origin of %s is %s", sub, origin)
+		}
+	}
+	if got := listed(); got != "components/part,components/part/webui" {
+		t.Errorf("listed: %s", got)
 	}
 }

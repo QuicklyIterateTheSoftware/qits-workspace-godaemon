@@ -141,11 +141,12 @@ func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gi
 				workspaceDir +
 				" is not a usable checkout: it has no HEAD commit, the trace of a clone that was cut off"
 		}
+		removeStaleConfigLock(gitDirOf(workspaceDir), emit)
 		dropHalfClones(workspaceDir, 0, emit) // git submodule sync fails on one
 		if !AlignExistingCheckoutOrigin(workspaceDir, gitBase, env, emit) {
 			return "could not align the existing checkout with its project-scoped origin"
 		}
-		if why := completeRoot(workspaceDir, emit); why != "" {
+		if why := completeRoot(workspaceDir, time.Time{}, emit); why != "" {
 			return why
 		}
 		captureGit(CompleteFetchesArgv(workspaceDir))
@@ -168,12 +169,12 @@ func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gi
 }
 
 // completeRoot completes the clone at workspaceDir if it was cut off during its checkout, and says why
-// it could not. A clone that is whole costs one look for its index.
-func completeRoot(workspaceDir string, emit func(Message)) string {
+// it could not, in the time until then. A clone that is whole costs one look for its index.
+func completeRoot(workspaceDir string, until time.Time, emit func(Message)) string {
 	if !neverCheckedOut(workspaceDir) {
 		return ""
 	}
-	did, err := completeClone(workspaceDir, "")
+	did, err := completeClone(workspaceDir, "", until)
 	if err != nil {
 		return UnusableCheckoutPrefix + workspaceDir +
 			" is a clone that was cut off during its checkout, and it could not be completed: " + RedactURLUserInfo(err.Error())
@@ -333,12 +334,42 @@ func AlignExistingCheckoutOrigin(workspaceDir, gitBase string, env ProvisionEnv,
 		if captureGit([]string{"git", "-C", workspaceDir, "ls-files", "--", ".gitmodules"}).exit != 0 {
 			return false // the checkout itself is broken
 		}
-		emit(DaemonLog{
-			Level:   S("WARN"),
-			Message: S(fmt.Sprintf("not every submodule of %s has its project-scoped origin (git submodule sync exited %d)", workspaceDir, exit)),
-		})
+		syncEach(workspaceDir, 0, emit)
 	}
 	return true
+}
+
+// foreignOrigins holds, by its directory, the origin of each submodule that could not be given its own. Its
+// repository is in no list while it still has that one, so nothing is pushed there.
+var foreignOrigins sync.Map
+
+// syncEach is git submodule sync --recursive for each submodule by itself: git stops at the first that fails, and
+// those after it would keep the origin of another project or host.
+func syncEach(repo string, depth int, emit func(Message)) {
+	if depth >= MaxSubmoduleDepth {
+		return
+	}
+	for _, sub := range declaredSubmodules(repo) {
+		dir := filepath.Join(repo, sub.Path)
+		if !IsConfinedSubmodulePath(sub.Path) || !hasGit(dir) {
+			continue
+		}
+		removeStaleConfigLock(gitDirOf(dir), emit)
+		synced := Git(repo, "submodule", "sync", "--", sub.Path)
+		if !synced.OK() {
+			url := captureGit([]string{"git", "config", "--file", filepath.Join(repo, ".gitmodules"), "--get", "submodule." + sub.Name + ".url"})
+			want, _ := ResolveSubmoduleURL(url.stdout, repoOriginURL(repo))
+			said := "git submodule sync fails for the submodule at " + dir + ": " + gitsWord(synced.Stderr)
+			if has := repoOriginURL(dir); has != want {
+				foreignOrigins.Store(dir, has)
+				said += "; its origin is not that of the project, so it is neither fetched nor pushed, and new agents get no worktree of it"
+			}
+			emit(DaemonLog{Level: S("WARN"), Message: S(RedactURLUserInfo(said))})
+		}
+		if has, foreign := foreignOrigins.Load(dir); !foreign || has != repoOriginURL(dir) {
+			syncEach(dir, depth+1, emit)
+		}
+	}
 }
 
 // declaredSubmodules are the entries of repo's .gitmodules.
@@ -441,7 +472,7 @@ func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string
 				_ = removeStaleLocks(gitDirOf(dir)) // what cannot be removed, git names below
 			}
 			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--checkout", "--force")
-		} else if failed = completeSubmodule(rel, sub.Path, emit); failed != nil {
+		} else if failed = completeSubmodule(rel, sub.Path, time.Time{}, emit); failed != nil {
 			said.WriteString(failed.Error())
 		}
 		exit := 1
