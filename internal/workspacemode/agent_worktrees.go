@@ -299,6 +299,7 @@ func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		return "", err
 	}
+	w.dropScaffold(w.base, dir, wrapper)
 	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
 		if err := w.addWrapper(dir, wrapperBranch, wrapper); err != nil {
 			return "", err
@@ -318,12 +319,21 @@ func (w *AgentWorktrees) completeWorktree(dir string, repo Repo) error {
 	if !neverCheckedOut(dir) {
 		return nil
 	}
-	did, err := completeCheckout(dir, scratchOf(w.base), func(commit string) { w.fetchMissing(repo, commit) })
+	did, err := completeCheckout(dir, scratchOf(w.base), "", func(commit string) { w.fetchMissing(repo, commit) })
 	if err != nil {
 		return err
 	}
 	w.logger.Warn("a worktree that was cut off is completed", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", dir, "err", did)
 	return nil
+}
+
+// dropScaffold is the function of that name, with a log.
+func (w *AgentWorktrees) dropScaffold(repository, target string, repo Repo) {
+	if dropped, err := dropScaffold(repository, target); err != nil {
+		w.logger.Warn("could not remove a worktree that was cut off", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", target, "err", err)
+	} else if dropped {
+		w.logger.Warn("a worktree that was cut off before it had a commit is made again", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", target)
+	}
 }
 
 func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
@@ -356,6 +366,7 @@ func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) err
 
 func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
 	target := filepath.Join(wrapperDir, repo.Path)
+	w.dropScaffold(w.DirOf(repo), target, repo)
 	if _, err := os.Stat(filepath.Join(target, ".git")); err == nil {
 		if err := w.completeWorktree(target, repo); err != nil {
 			w.logger.Warn("could not complete a worktree that was cut off", "reason", daemonlog.GitFailed, "repository", repo.Name, "path", repo.Path, "target", target, "err", err)

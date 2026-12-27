@@ -99,8 +99,11 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 		if origin := repoOriginURL(own); origin != RootURL(gitBase, env) {
 			if tampered := GitConfigViolationsUnder(filepath.Join(own, ".git")); len(tampered) > 0 {
 				emit(DaemonLog{Level: S("WARN"), Message: S(fmt.Sprintf("the origin of %s is not set right, as its git config carries settings the daemon never writes: %v", own, tampered))})
-			} else if !AlignExistingCheckoutOrigin(own, gitBase, env, emit) {
-				return "could not align the existing checkout with its project-scoped origin"
+			} else {
+				dropHalfClones(own, 0, emit) // git submodule sync fails on one
+				if !AlignExistingCheckoutOrigin(own, gitBase, env, emit) {
+					return "could not align the existing checkout with its project-scoped origin"
+				}
 			}
 		}
 		if why := completeRoot(own, emit); why != "" {
@@ -134,7 +137,11 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 		its := env
 		its.ProjectID, its.RepoName = project, name
 		wrappers = append(wrappers, wrapper{dir, its})
-		repos = append(repos, checkoutsIn(dir, 0)...)
+		dropHalfClones(dir, 0, emit)
+		if why := completeRoot(dir, emit); why != "" {
+			warn("%s", why)
+		}
+		repos = append(repos, checkoutsIn(dir, 0, emit)...)
 	}
 
 	deadline := time.Now().Add(filledUpdateTime)
@@ -204,15 +211,18 @@ func updateFilled(base, gitBase string, move bool, env ProvisionEnv, emit func(M
 		"the workspace was filled before the start; fetched %d repositories of %d projects", len(repos), len(wrappers)))})
 }
 
-// checkoutsIn lists dir and every submodule below it that has a checkout.
-func checkoutsIn(dir string, depth int) []string {
+// checkoutsIn lists dir and every submodule below it that has a checkout, and completes those that were cut off.
+func checkoutsIn(dir string, depth int, emit func(Message)) []string {
 	out := []string{dir}
 	if depth >= MaxSubmoduleDepth {
 		return out
 	}
 	for path := range gitlinks(dir) {
 		if sub := filepath.Join(dir, path); hasGit(sub) {
-			out = append(out, checkoutsIn(sub, depth+1)...)
+			if err := completeSubmodule(dir, path, emit); err != nil {
+				emit(DaemonLog{Level: S("WARN"), Message: S("the submodule at " + sub + " is left as it is: " + err.Error())})
+			}
+			out = append(out, checkoutsIn(sub, depth+1, emit)...)
 		}
 	}
 	return out

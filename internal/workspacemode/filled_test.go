@@ -472,3 +472,50 @@ func TestTheLayoutOfTheFillingCommand(t *testing.T) {
 		t.Fatalf("%s: %v", dir, err)
 	}
 }
+
+func TestCheckoutsOfAFilledWorkspaceThatWereCutOffAreCompleted(t *testing.T) {
+	x := newFilledWorkspace(t)
+	x.push("p-2/other-other", newFile(t))
+	modules := x.path("whole", ".git", "modules", "part")
+	nested := x.path("whole", "components/part/webui")
+	runTestGit(t, x.path("other"), "pull", "--quiet")
+	writeTestFile(t, x.path("whole", "components/part", "README.md"), "mine\n")
+	remove(t, filepath.Join(modules, "index"), filepath.Join(modules, "modules", "nested", "index"), filepath.Join(nested, "README.md"),
+		x.path("other", ".git", "index"), x.path("other", "new.txt"))
+	said := func(text string) (n int) {
+		for _, m := range x.messages {
+			if l, ok := m.(DaemonLog); ok {
+				n += strings.Count(V(l.Message), text)
+			}
+		}
+		return n
+	}
+
+	x.start(true)
+
+	if n := said("was cut off during its checkout and is now completed"); n != 3 || len(x.warnings()) != 1 {
+		t.Errorf("%d completed: %+v", n, x.messages)
+	}
+	for dir, want := range map[string]string{x.path("whole", "components/part"): " M README.md\n", nested: "", x.path("other"): ""} {
+		if status := runTestGit(t, dir, "status", "--porcelain"); status != want {
+			t.Errorf("%s: %q", dir, status)
+		}
+	}
+
+	// Killed while it was downloaded: cloned anew, whether the mirror has it or not.
+	its := filepath.Join(modules, "modules", "nested")
+	remove(t, filepath.Join(nested, "README.md"), filepath.Join(its, "index"), filepath.Join(its, "logs"), filepath.Join(its, "HEAD"), filepath.Join(its, "refs", "heads", "main"))
+	x.messages = nil
+	x.start(true)
+	if n := said("it is cloned again"); n != 1 || len(x.warnings()) != 0 {
+		t.Errorf("%+v", x.messages)
+	}
+	if status := runTestGit(t, nested, "status", "--porcelain"); status != "" {
+		t.Errorf("%q", status)
+	}
+	x.messages = nil
+	x.start(true)
+	if said("cut off") != 0 {
+		t.Errorf("a whole workspace: %+v", x.messages)
+	}
+}
