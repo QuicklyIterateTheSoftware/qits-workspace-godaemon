@@ -369,6 +369,27 @@ func (a *WorkspaceAPI) YieldAgent(_ context.Context, call apigen.YieldAgentCall)
 		apigen.YieldAgent200(apigen.AgentYielded{AgentID: call.AgentID(), Yielded: yielded}), err)
 }
 
+func (a *WorkspaceAPI) YieldIdleAgent(_ context.Context, call apigen.YieldIdleAgentCall) (apigen.YieldIdleAgentAnswer, error) {
+	var waits apigen.AgentNotAtRestReason
+	yielded, err := func() (yielded bool, err error) {
+		obj, err := objectOf(call.Body)
+		if err != nil {
+			return false, err
+		}
+		sessionID, _ := objString(obj, "sessionId")
+		if isJavaBlank(sessionID) {
+			return false, badRequest("sessionId is required")
+		}
+		yielded, waits, err = a.runtime().YieldIdle(call.AgentID(), sessionID)
+		return yielded, err
+	}()
+	if err == nil && !waits.IsZero() {
+		return apigen.YieldIdleAgent409(apigen.AgentNotAtRest{Reason: waits}), nil
+	}
+	return refusals[apigen.YieldIdleAgentAnswer]{400: apigen.YieldIdleAgent400, 404: apigen.YieldIdleAgent404, 503: apigen.YieldIdleAgent503}.of(
+		apigen.YieldIdleAgent200(apigen.AgentYielded{AgentID: call.AgentID(), Yielded: yielded}), err)
+}
+
 func (a *WorkspaceAPI) InterruptAgent(_ context.Context, call apigen.InterruptAgentCall) (none apigen.InterruptAgentAnswer, _ error) {
 	outcome, err := a.runtime().Interrupt(call.AgentID())
 	if err != nil {

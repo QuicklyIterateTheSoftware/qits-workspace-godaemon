@@ -339,6 +339,30 @@ it as `/rename <name>`, under the rules for a notice to a person: only at an idl
 after a notice that waits. An Antigravity launch carries no name, so there the first one is typed too, and also a
 work agent's (qits-5312): after the first hook, which comes with the first prompt. A chat has no such command.
 
+## A new conversation in place
+
+An agent that is never done, as the delivery desk's, gets a new, empty session without a new agent (qits-5513).
+qits-workspaces calls two doors, one after the other:
+
+1. `POST <base>/agent-worktrees/{agentId}/yield-idle` with the `sessionId` that is to end stops the harness, but
+   only at rest (`internal/workspacemode/yield_idle.go`). Else it is a `409` with a `reason`, and nothing changes.
+   - The daemon holds the input line from the check until the harness has ended. A key that is pressed meanwhile
+     waits: after a `409` the terminal gets it. A turn or message of the platform is refused with a `503`.
+   - What is not known counts as not at rest. `BACKGROUND_WORK` goes by the lists of the last `Stop`, so a shell
+     counts for as long as it is listed, also after the grace time after which the agent is shown as waiting. After
+     a `StopFailure`, or a turn that an Esc ended, nothing tells what runs; the next `Stop` does.
+   - Kimi never tells of its background work, so its harness is stopped before its first turn only.
+   - A turn that ended, or a text that was typed, less than 3 seconds ago is `WORKING`: a queued prompt starts
+     right after a `Stop`, and the hook of a typed one comes a moment after its Enter.
+   - A key that may have opened a menu is `DIALOG` until the next turn ends, or until the person says that the
+     prompt is free.
+2. `POST <base>/agent-worktrees` with `newSession: true` starts it without a history. The old session is forgotten in
+   memory and in `agent.json` before the launch, so a later start resumes the new one. Its files stay where they
+   are, and so does the memory. A harness that runs is left alone, and its session is answered.
+
+Only the hooks of an agent's present command set its session, so a late one of the old harness does not bring the
+old session back. Kimi and Antigravity name a new session with their first hook; until then the agent has none.
+
 ## Platform messages and open dialogs
 
 The daemon types the platform's text into an agent's terminal. Text typed into a dialog could answer it, so

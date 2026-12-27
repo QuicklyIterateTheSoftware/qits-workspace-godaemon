@@ -47,6 +47,9 @@ type ChatSession struct {
 	finished           chan struct{}
 	finishOnce         sync.Once
 	exitCode           atomic.Int32
+
+	personLock sync.Mutex   // held while the person's messages have to wait
+	sentAt     atomic.Int64 // when the last message was sent, in nanoseconds
 }
 
 func newChatSession(
@@ -99,7 +102,15 @@ func (s *ChatSession) CommandID() string {
 
 // SendUser delivers a user turn through the protocol.
 func (s *ChatSession) SendUser(text string) {
+	s.sentAt.Store(time.Now().UnixNano())
 	s.protocol.SendUser(text)
+}
+
+// PersonSend is SendUser for a message that a person sends.
+func (s *ChatSession) PersonSend(text string) {
+	s.personLock.Lock()
+	defer s.personLock.Unlock()
+	s.SendUser(text)
 }
 
 // Rename renames the session through the protocol. Returns false if unsupported.

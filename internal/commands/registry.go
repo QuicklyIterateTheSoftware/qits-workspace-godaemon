@@ -438,8 +438,15 @@ func (r *CommandRegistry) WaitTyping(commandID string, timeout time.Duration) (e
 	return s.endTyping, claimed
 }
 
-// HoldInputLine is BeginTyping, and the person's keystrokes wait until end is called.
+// HoldInputLine is BeginTyping, and the person's keystrokes wait until end is called. In a chat it is the
+// person's messages that wait.
 func (r *CommandRegistry) HoldInputLine(commandID string) (end func(), ok bool) {
+	if c := r.Chat(commandID); c != nil {
+		if !c.personLock.TryLock() {
+			return nil, false
+		}
+		return c.personLock.Unlock, true
+	}
 	s := r.Session(commandID)
 	if s == nil || !s.tryTyping() {
 		return nil, false
@@ -592,6 +599,25 @@ func (r *CommandRegistry) ChatSend(commandID, text string) bool {
 	}
 	c.SendUser(text)
 	return true
+}
+
+// PersonChatSend is ChatSend for a message that a person sends.
+func (r *CommandRegistry) PersonChatSend(commandID, text string) bool {
+	c := r.Chat(commandID)
+	if c == nil {
+		return false
+	}
+	c.PersonSend(text)
+	return true
+}
+
+// ChatSentAt is when a running chat got its last message; zero for a terminal.
+func (r *CommandRegistry) ChatSentAt(commandID string) time.Time {
+	c := r.Chat(commandID)
+	if c == nil || c.sentAt.Load() == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, c.sentAt.Load())
 }
 
 // ChatRename renames a running chat command in its remote session list.

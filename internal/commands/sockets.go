@@ -337,7 +337,7 @@ func onChatFrame(registry *CommandRegistry, commandID string, payload []byte) {
 	}
 	switch frame.Type {
 	case "user":
-		registry.ChatSend(commandID, frame.Text)
+		registry.PersonChatSend(commandID, frame.Text)
 	case "interrupt", "cancel":
 		registry.ChatInterrupt(commandID)
 	default:

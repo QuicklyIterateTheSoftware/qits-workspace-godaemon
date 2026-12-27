@@ -49,17 +49,17 @@ func (n *AgyTranscriptNormalizer) Reset() {
 }
 
 type agyTranscriptEntry struct {
-	StepIndex int                   `json:"step_index"`
-	Source    string                `json:"source"`
-	Type      string                `json:"type"`
-	Status    string                `json:"status"`
-	CreatedAt string                `json:"created_at"`
-	Content   string                `json:"content"`
-	Thinking  string                `json:"thinking"`
-	Model     string                `json:"model"`
-	Error     string                `json:"error"`
-	ExitCode  *int                  `json:"exit_code"`
-	ToolCalls []agyTranscriptCall   `json:"tool_calls"`
+	StepIndex int                 `json:"step_index"`
+	Source    string              `json:"source"`
+	Type      string              `json:"type"`
+	Status    string              `json:"status"`
+	CreatedAt string              `json:"created_at"`
+	Content   string              `json:"content"`
+	Thinking  string              `json:"thinking"`
+	Model     string              `json:"model"`
+	Error     string              `json:"error"`
+	ExitCode  *int                `json:"exit_code"`
+	ToolCalls []agyTranscriptCall `json:"tool_calls"`
 }
 
 type agyTranscriptCall struct {

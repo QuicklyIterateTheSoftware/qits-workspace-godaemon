@@ -25,6 +25,7 @@ const (
 	DetectionPath        = "/detection"
 	ComponentMapPath     = "/component-map"
 	YieldPath            = "/yield"
+	YieldIdlePath        = "/yield-idle"
 	InterruptPath        = "/interrupt"
 	TurnPath             = "/turn"
 	EntityPath           = "/entity"
@@ -324,6 +325,7 @@ var worktreeOperations = map[string]map[string]apicall.Operation{
 	"list":           {http.MethodGet: apigen.OpListAgentWorktrees, http.MethodPost: apigen.OpStartAgentWorktree},
 	"":               {http.MethodGet: apigen.OpGetAgentWorktree, http.MethodDelete: apigen.OpRemoveAgentWorktree},
 	YieldPath:        {http.MethodPost: apigen.OpYieldAgent},
+	YieldIdlePath:    {http.MethodPost: apigen.OpYieldIdleAgent},
 	InterruptPath:    {http.MethodPost: apigen.OpInterruptAgent},
 	TurnPath:         {http.MethodPost: apigen.OpDeliverAgentTurn},
 	EntityPath:       {http.MethodPost: apigen.OpSetAgentEntity},
@@ -556,6 +558,10 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("restorable must be a boolean")
 	}
+	newSession, ok := objOptionalBool(obj, "newSession")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("newSession must be a boolean")
+	}
 	projects, ok := objStrings(obj, "projects")
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("projects must be a list of strings")
@@ -584,6 +590,7 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		WrapperBranch: wrapperBranch,
 		Harness:       harness,
 		SessionID:     sessionID,
+		NewSession:    newSession,
 		Env:           env,
 		Instruction:   instruction,
 		Surface:       surface,

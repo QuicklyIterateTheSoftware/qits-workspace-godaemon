@@ -24,12 +24,25 @@ type ptyHarness struct {
 	launches int
 	script   string // of the last launch
 	first    string // shell code that runs before the prompt
+	refuses  error  // what a launch fails with
+}
+
+// LaunchChat runs a program that takes every message and answers none.
+func (p *ptyHarness) LaunchChat(
+	name, _ string, environment map[string]string, commandID string, session *commands.AgentSessionRef,
+	onExit commands.CommandExitListener, protocol commands.ChatProtocolFactory, agent commands.AgentLaunchMetadata,
+) (commands.Command, error) {
+	p.launches++
+	return p.CommandsAgentCommands.LaunchChat(name, "exec cat > /dev/null", environment, commandID, session, onExit, protocol, agent)
 }
 
 func (p *ptyHarness) LaunchAgent(
 	name, asked string, interactive bool, environment map[string]string, commandID string,
 	session *commands.AgentSessionRef, onExit commands.CommandExitListener, agent commands.AgentLaunchMetadata,
 ) (commands.Command, error) {
+	if p.refuses != nil {
+		return commands.Command{}, p.refuses
+	}
 	p.launches++
 	p.script = asked
 	cd, _, _ := strings.Cut(asked, "\n") // into the agent's directory

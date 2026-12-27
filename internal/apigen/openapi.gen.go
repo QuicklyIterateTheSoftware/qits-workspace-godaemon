@@ -1342,6 +1342,83 @@ type AgentYielded struct {
 	Yielded bool `json:"yielded"`
 }
 
+// AgentYieldIdle is the document's schema.
+type AgentYieldIdle = json.RawMessage
+
+// AgentNotAtRestReason: Why the harness was not stopped. `WORKING`: a turn runs, or may begin
+// any moment, as the last one ended or a text was typed only seconds ago. `BACKGROUND_WORK`:
+// the last `Stop` listed a shell, a subagent, a monitor or a schedule, however old it is, or
+// nothing tells what runs; Kimi never tells after its first turn. `DIALOG`: a dialog is open,
+// or a key of the person may have opened a menu. `DRAFT`: a person has unsent text in the
+// terminal. `STARTING`: no hook of the harness has come yet, or its session is not known.
+// `LINE_BUSY`: another text is being typed. `OTHER_SESSION`: it runs another session than
+// `sessionId`.
+type AgentNotAtRestReason struct{ isAgentNotAtRestReason string }
+
+// The values of AgentNotAtRestReason. There are no others: the zero AgentNotAtRestReason is no value, and is not written.
+var (
+	AgentNotAtRestReasonWorking        = AgentNotAtRestReason{"WORKING"}
+	AgentNotAtRestReasonBackgroundWork = AgentNotAtRestReason{"BACKGROUND_WORK"}
+	AgentNotAtRestReasonDialog         = AgentNotAtRestReason{"DIALOG"}
+	AgentNotAtRestReasonDraft          = AgentNotAtRestReason{"DRAFT"}
+	AgentNotAtRestReasonStarting       = AgentNotAtRestReason{"STARTING"}
+	AgentNotAtRestReasonLineBusy       = AgentNotAtRestReason{"LINE_BUSY"}
+	AgentNotAtRestReasonOtherSession   = AgentNotAtRestReason{"OTHER_SESSION"}
+)
+
+// ParseAgentNotAtRestReason is the AgentNotAtRestReason that s names, or an *apicall.EnumError.
+func ParseAgentNotAtRestReason(s string) (AgentNotAtRestReason, error) {
+	switch s {
+	case "WORKING":
+		return AgentNotAtRestReasonWorking, nil
+	case "BACKGROUND_WORK":
+		return AgentNotAtRestReasonBackgroundWork, nil
+	case "DIALOG":
+		return AgentNotAtRestReasonDialog, nil
+	case "DRAFT":
+		return AgentNotAtRestReasonDraft, nil
+	case "STARTING":
+		return AgentNotAtRestReasonStarting, nil
+	case "LINE_BUSY":
+		return AgentNotAtRestReasonLineBusy, nil
+	case "OTHER_SESSION":
+		return AgentNotAtRestReasonOtherSession, nil
+	}
+	return AgentNotAtRestReason{}, &apicall.EnumError{Enum: "AgentNotAtRestReason", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero AgentNotAtRestReason.
+func (e AgentNotAtRestReason) String() string { return e.isAgentNotAtRestReason }
+
+// IsZero reports whether e is no value.
+func (e AgentNotAtRestReason) IsZero() bool { return e == AgentNotAtRestReason{} }
+
+// MarshalText refuses the zero AgentNotAtRestReason.
+func (e AgentNotAtRestReason) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "AgentNotAtRestReason"}
+	}
+	return []byte(e.isAgentNotAtRestReason), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *AgentNotAtRestReason) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseAgentNotAtRestReason(string(text))
+	return err
+}
+
+// AgentNotAtRest is the document's schema.
+type AgentNotAtRest struct {
+	// Why the harness was not stopped. `WORKING`: a turn runs, or may begin any moment, as the
+	// last one ended or a text was typed only seconds ago. `BACKGROUND_WORK`: the last `Stop`
+	// listed a shell, a subagent, a monitor or a schedule, however old it is, or nothing tells
+	// what runs; Kimi never tells after its first turn. `DIALOG`: a dialog is open, or a key of
+	// the person may have opened a menu. `DRAFT`: a person has unsent text in the terminal.
+	// `STARTING`: no hook of the harness has come yet, or its session is not known. `LINE_BUSY`:
+	// another text is being typed. `OTHER_SESSION`: it runs another session than `sessionId`.
+	Reason AgentNotAtRestReason `json:"reason"`
+}
+
 // AgentRemoved is the document's schema.
 type AgentRemoved struct {
 	AgentID string `json:"agentId"`
@@ -1923,10 +2000,10 @@ func StartAgentWorktree200(body AgentWorktreeStarted) StartAgentWorktreeAnswer {
 }
 
 // StartAgentWorktree400 answers 400. A missing `agentId`, `workId` or `wrapperBranch`;
-// `adhoc` with `standing`; an `agentId` that is not a safe directory name; a `wrapperBranch`
-// that is not a valid branch, starts with `-`, or is the default branch; an unknown
-// `harness`, `mode` or `surface`; an `env` that is not an object of strings; `projects` that
-// is not a list of strings.
+// `adhoc` with `standing`; an `agentId` that is not a safe directory name; `newSession` with
+// a `sessionId`; a `wrapperBranch` that is not a valid branch, starts with `-`, or is the
+// default branch; an unknown `harness`, `mode` or `surface`; an `env` that is not an object
+// of strings; `projects` that is not a list of strings.
 func StartAgentWorktree400(body Error) StartAgentWorktreeAnswer {
 	return StartAgentWorktreeAnswer{apicall.JSON(400, body)}
 }
@@ -2104,6 +2181,74 @@ func YieldAgent405(body Error) YieldAgentAnswer { return YieldAgentAnswer{apical
 
 // YieldAgent503 answers 503.
 func YieldAgent503(body Error) YieldAgentAnswer { return YieldAgentAnswer{apicall.JSON(503, body)} }
+
+// OpYieldIdleAgent is the operation yieldIdleAgent.
+var OpYieldIdleAgent = apicall.Operation{ID: "yieldIdleAgent", Pattern: "POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/yield-idle"}
+
+// YieldIdleAgentCall is a call of yieldIdleAgent.
+type YieldIdleAgentCall struct{ isYieldIdleAgentCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c YieldIdleAgentCall) WorkspaceID() string {
+	return c.isYieldIdleAgentCall.Text("path", "workspaceId")
+}
+
+// AgentID is the path parameter agentId. The agent worktree's id, as the host assigned it (a
+// UUID). It names a directory, so any other shape is refused.
+func (c YieldIdleAgentCall) AgentID() string { return c.isYieldIdleAgentCall.Text("path", "agentId") }
+
+// Body is the call's body, of at most limit bytes.
+func (c YieldIdleAgentCall) Body(limit int64) (AgentYieldIdle, error) {
+	return apicall.Body[AgentYieldIdle](c.isYieldIdleAgentCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c YieldIdleAgentCall) ContentType() string { return c.isYieldIdleAgentCall.ContentType() }
+
+// YieldIdleAgentAnswer is an answer of yieldIdleAgent. Only the functions below make one.
+type YieldIdleAgentAnswer struct{ isYieldIdleAgentAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a YieldIdleAgentAnswer) With(name, value string) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{a.isYieldIdleAgentAnswer.With(name, value)}
+}
+
+// YieldIdleAgent200 answers 200. The harness was stopped, or none runs.
+func YieldIdleAgent200(body AgentYielded) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(200, body)}
+}
+
+// YieldIdleAgent400 answers 400. No `sessionId`.
+func YieldIdleAgent400(body Error) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(400, body)}
+}
+
+// YieldIdleAgent404 answers 404.
+func YieldIdleAgent404(body Error) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(404, body)}
+}
+
+// YieldIdleAgent409 answers 409. The harness is not at rest, or runs another session. It goes
+// on.
+func YieldIdleAgent409(body AgentNotAtRest) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(409, body)}
+}
+
+// YieldIdleAgent401 answers 401.
+func YieldIdleAgent401(body Error) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(401, body)}
+}
+
+// YieldIdleAgent405 answers 405.
+func YieldIdleAgent405(body Error) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(405, body)}
+}
+
+// YieldIdleAgent503 answers 503.
+func YieldIdleAgent503(body Error) YieldIdleAgentAnswer {
+	return YieldIdleAgentAnswer{apicall.JSON(503, body)}
+}
 
 // OpInterruptAgent is the operation interruptAgent.
 var OpInterruptAgent = apicall.Operation{ID: "interruptAgent", Pattern: "POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/interrupt"}
@@ -3149,6 +3294,9 @@ type AgentWorktreesEndpoints interface {
 	// YieldAgent answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/yield.
 	// Stop the agent's harness and keep everything else.
 	YieldAgent(ctx context.Context, call YieldAgentCall) (YieldAgentAnswer, error)
+	// YieldIdleAgent answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/yield-idle.
+	// Stop the agent's harness only if it is at rest.
+	YieldIdleAgent(ctx context.Context, call YieldIdleAgentCall) (YieldIdleAgentAnswer, error)
 	// InterruptAgent answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/interrupt.
 	// Send ESC into the agent's running TERMINAL harness.
 	InterruptAgent(ctx context.Context, call InterruptAgentCall) (InterruptAgentAnswer, error)
@@ -3201,6 +3349,10 @@ func RegisterAgentWorktrees(mux apicall.Mux, h AgentWorktreesEndpoints, gate api
 	mux.Handle(OpYieldAgent.Pattern, gate(OpYieldAgent, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.YieldAgent(ctx, YieldAgentCall{c})
 		return a.isYieldAgentAnswer, err
+	}, options...)))
+	mux.Handle(OpYieldIdleAgent.Pattern, gate(OpYieldIdleAgent, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.YieldIdleAgent(ctx, YieldIdleAgentCall{c})
+		return a.isYieldIdleAgentAnswer, err
 	}, options...)))
 	mux.Handle(OpInterruptAgent.Pattern, gate(OpInterruptAgent, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.InterruptAgent(ctx, InterruptAgentCall{c})
