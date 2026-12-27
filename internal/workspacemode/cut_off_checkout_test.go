@@ -445,7 +445,9 @@ func TestWorkInASubmoduleWithoutAnIndexStays(t *testing.T) {
 					if cut {
 						gitDir := filepath.Join(dir, ".git", "modules", "parts", "sub")
 						remove(t, filepath.Join(gitDir, "index"))
-						writeTestFile(t, filepath.Join(gitDir, "index.lock"), "")
+						for _, lock := range []string{"index.lock", "HEAD.lock", "config.lock"} {
+							writeTestFile(t, filepath.Join(gitDir, lock), "")
+						}
 					}
 					ok, failure, logs := h.start(dir)
 					if !ok || strings.Contains(logs, "INFO the submodule at "+sub+" was cut off") != cut {
@@ -527,7 +529,14 @@ func TestASubmoduleKilledDuringItsDownloadIsClonedAgain(t *testing.T) {
 		"no HEAD":   {change: noHead},
 		"a branch that git was writing": {change: func(_, gitDir string) {
 			writeTestFile(t, filepath.Join(gitDir, "refs", "heads", "main.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "HEAD.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" t <t@t> 1 +0000\tclone: from x\n")
 		}},
+		"a HEAD that moved": {func(sub, gitDir string) {
+			line := strings.Repeat("1", 40) + " " + strings.Repeat("1", 40) + " t <t@t> 1 +0000\tcommit: x\n"
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), line)
+			noHead(sub, gitDir)
+		}, true},
 		"no .git file": {change: func(sub, _ string) { remove(t, filepath.Join(sub, ".git")) }},
 		"no directory": {change: func(_, gitDir string) { remove(t, gitDir) }},
 		"a file": {func(sub, gitDir string) {
@@ -608,7 +617,14 @@ func TestAWorktreeThatWasCutOffBeforeItHadACommitIsMadeAgain(t *testing.T) {
 		"no commit": {change: func(string, string) {}},
 		"no HEAD":   {change: func(_, gitDir string) { remove(t, filepath.Join(gitDir, "HEAD")) }},
 		"no .git":   {change: func(target, _ string) { remove(t, filepath.Join(target, ".git")) }},
-		"a file":    {func(target, _ string) { writeTestFile(t, filepath.Join(target, "new"), "MY WORK\n") }, true},
+		"a HEAD that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "HEAD.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" t <t@t> 1 +0000\n")
+		}},
+		"a HEAD that moved": {func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), "one\ntwo\n")
+		}, true},
+		"a file": {func(target, _ string) { writeTestFile(t, filepath.Join(target, "new"), "MY WORK\n") }, true},
 		"somebody's lock": {func(_, gitDir string) {
 			writeTestFile(t, filepath.Join(gitDir, "locked"), "mine")
 		}, true},

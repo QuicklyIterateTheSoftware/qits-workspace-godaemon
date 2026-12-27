@@ -82,11 +82,13 @@ func neverCheckedOut(dir string) bool {
 	return os.IsNotExist(err)
 }
 
-// removeStaleLock removes the lock that a git killed in its checkout leaves. Only for a checkout that
+// removeStaleLocks removes the locks that a git killed in its clone or checkout leaves. Only for a checkout that
 // was never finished, before anything else can run git in it.
-func removeStaleLock(gitDir string) error {
-	if err := os.Remove(filepath.Join(gitDir, "index.lock")); err != nil && !os.IsNotExist(err) {
-		return err
+func removeStaleLocks(gitDir string) error {
+	for _, lock := range []string{"index.lock", "HEAD.lock", "config.lock"} {
+		if err := os.Remove(filepath.Join(gitDir, lock)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return nil
 }
@@ -139,7 +141,7 @@ func completeCheckout(dir, scratch, to string, fetch func(commit string)) (strin
 	}
 	// It fails when a file differs, which is the case for those that were kept.
 	git(dir, "update-index", "-q", "--refresh")
-	if err := removeStaleLock(gitDir); err != nil {
+	if err := removeStaleLocks(gitDir); err != nil {
 		return "", err
 	}
 	// git worktree add locks a worktree until it is whole.
@@ -284,7 +286,7 @@ func completeSubmodule(repo, path string, emit func(Message)) error {
 		return nil
 	}
 	to := ""
-	if link := gitlinks(repo)[path]; link != "" && neverMoved(dir) && Git(dir, "cat-file", "-e", link+"^{commit}").OK() {
+	if link := gitlinks(repo)[path]; link != "" && neverMoved(gitDirOf(dir)) && Git(dir, "cat-file", "-e", link+"^{commit}").OK() {
 		to = link
 	}
 	did, err := completeClone(dir, to)
@@ -296,10 +298,10 @@ func completeSubmodule(repo, path string, emit func(Message)) error {
 	return nil
 }
 
-// neverMoved tells that HEAD of the clone at dir is where git clone put it: nobody committed in it, and no
+// neverMoved tells that HEAD of the clone with the git directory gitDir is where git clone put it: nobody committed in it, and no
 // checkout of another commit was finished.
-func neverMoved(dir string) bool {
-	log, err := os.ReadFile(filepath.Join(gitDirOf(dir), "logs", "HEAD"))
+func neverMoved(gitDir string) bool {
+	log, err := os.ReadFile(filepath.Join(gitDir, "logs", "HEAD"))
 	return err == nil && bytes.Count(log, []byte("\n")) == 1 && bytes.Contains(log, []byte("\tclone: from "))
 }
 
@@ -355,10 +357,9 @@ func isHalfClone(dir, gitDir string) bool {
 	if err != nil {
 		return os.IsNotExist(err) && hasGit(dir)
 	}
-	for _, used := range []string{"logs/HEAD", "worktrees", "modules"} {
-		if isThere(gitDir, used) {
-			return false
-		}
+	// git writes the log before the branch and HEAD.
+	if isThere(gitDir, "worktrees") || isThere(gitDir, "modules") || isThere(gitDir, "logs", "HEAD") && !neverMoved(gitDir) {
+		return false
 	}
 	head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
 	if !info.IsDir() || err != nil && !os.IsNotExist(err) || len(head) > 0 && !bytes.HasPrefix(head, []byte("ref: ")) {
@@ -418,7 +419,9 @@ func dropScaffold(repository, target string) (bool, error) {
 			text, err := os.ReadFile(filepath.Join(gitDir, file))
 			return err == nil && strings.TrimSpace(string(text)) == want
 		}
-		if says("gitdir", git) && says("locked", "initializing") && noCommit(gitDir) && !isThere(gitDir, "index") && !isThere(gitDir, "logs", "HEAD") {
+		log, err := os.ReadFile(filepath.Join(gitDir, "logs", "HEAD")) // git writes its first line before HEAD
+		unmoved := bytes.Count(log, []byte("\n")) <= 1 && (err == nil || os.IsNotExist(err))
+		if says("gitdir", git) && says("locked", "initializing") && noCommit(gitDir) && !isThere(gitDir, "index") && unmoved {
 			return true, removeBoth(git, gitDir)
 		}
 	}

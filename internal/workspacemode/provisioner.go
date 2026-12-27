@@ -436,9 +436,9 @@ func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string
 		var said strings.Builder
 		argv := SubmoduleUpdateArgv(rel, sub.Path)
 		var failed error
-		if dir := filepath.Join(rel, sub.Path); neverCheckedOut(dir) && neverMoved(dir) && onlyGit(dir) {
+		if dir := filepath.Join(rel, sub.Path); neverCheckedOut(dir) && neverMoved(gitDirOf(dir)) && onlyGit(dir) {
 			if try == 0 {
-				_ = removeStaleLock(gitDirOf(dir)) // what cannot be removed, git names below
+				_ = removeStaleLocks(gitDirOf(dir)) // what cannot be removed, git names below
 			}
 			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--checkout", "--force")
 		} else if failed = completeSubmodule(rel, sub.Path, emit); failed != nil {
