@@ -41,7 +41,7 @@ func inClone(gitDir string, args ...string) GitOut {
 const inReflog = "reflog"
 
 // madeHere matches what git writes into the reflog of HEAD for a commit that it makes.
-var madeHere = regexp.MustCompile(`^((commit|cherry-pick|revert|am)\b|(rebase|pull).*\((pick|reword|edit|squash|fixup|continue)\))`)
+var madeHere = regexp.MustCompile(`^((commit|cherry-pick|revert|am)\b|(rebase|pull).*\((pick|reword|edit|squash|fixup|continue)\)|(merge|pull)\b.*: Merge made\b)`)
 
 // leftBehind lists the commits that were made on a detached HEAD which a checkout then moved elsewhere, as git submodule
 // update does, so that only the reflog has them. What a reset took back is not among them, nor what has a later copy: an

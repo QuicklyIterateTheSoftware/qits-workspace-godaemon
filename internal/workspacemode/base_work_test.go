@@ -87,6 +87,16 @@ func (a *lastAgent) commit(dir, file string) string {
 	return a.head(dir)
 }
 
+// mergedOnDetached commits on a detached HEAD and merges the origin's newer main into it.
+func (a *lastAgent) mergedOnDetached() {
+	a.t.Helper()
+	a.git(a.other, "switch", "--quiet", "--detach")
+	a.commit(a.other, "m")
+	a.push("p-2/other-other", newFile(a.t))
+	a.git(a.other, "fetch", "--quiet")
+	a.git(a.other, "merge", "--quiet", "--no-edit", "origin/main")
+}
+
 func (a *lastAgent) git(dir string, args ...string) { a.t.Helper(); runTestGit(a.t, dir, args...) }
 
 func saidBy(check CleanupCheck) string {
@@ -139,7 +149,12 @@ func TestTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 			a.commit(its, "m")
 			a.git(its, "switch", "--quiet", "--detach", "origin/main")
 		}, `unpushed 1 in %p on "ticket/x"`},
-		"a commit on a detached HEAD": {func(a *lastAgent) { a.git(a.part, "switch", "--quiet", "--detach"); a.commit(a.part, "m") }, `unpushed 1 in %p on ""`},
+		"a commit on a detached HEAD":              {func(a *lastAgent) { a.git(a.part, "switch", "--quiet", "--detach"); a.commit(a.part, "m") }, `unpushed 1 in %p on ""`},
+		"a commit on a detached HEAD, and a merge": {func(a *lastAgent) { a.mergedOnDetached() }, `unpushed 2 in %o on ""`},
+		"the same, and a checkout moved it away": {func(a *lastAgent) {
+			a.mergedOnDetached()
+			a.git(a.other, "switch", "--quiet", "main")
+		}, `unpushed 1 in %o on "reflog"`},
 		"one that a checkout moved away": {func(a *lastAgent) {
 			a.git(a.part, "switch", "--quiet", "--detach")
 			a.commit(a.part, "m")
