@@ -193,6 +193,15 @@ paths:
           description: |
             `TRANSCRIPT` is the imported agent transcript — the lasting record of a chat, as
             distinct from the live socket. An unparseable value is a `400`.
+        - name: cursor
+          in: query
+          required: false
+          schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,100}$"}
+          description: |
+            The `cursor` of the answer the caller has (qits-5544): only the lines after it are sent, with
+            `reset: false`. A cursor that fits the pattern but is not one of this log as it is now gets
+            all lines, with `reset: true`; anything else is a `400`. A daemon from before this parameter
+            ignores it and answers all lines, without `cursor` and `reset`.
       responses:
         "200":
           description: The lines.
@@ -1808,6 +1817,18 @@ components:
         lines:
           type: array
           items: {$ref: "#/components/schemas/CommandLogLine"}
+        cursor:
+          type: string
+          description: |
+            Opaque. Send it with the next call of the same `channel` and `severity`, to get only what
+            is new. Always there, but for a daemon from before it (qits-5544).
+        reset:
+          type: boolean
+          description: |
+            `true`: `lines` is all there is and takes the place of what the caller has, as after an import
+            of the transcript or when lines the caller never got were dropped. `false`: `lines` is what
+            came since the cursor; add it to what is there and put all in order by `sequence`, as a
+            new line of a chat can have a lower one. Missing means `true`.
     CommandLogLine:
       type: object
       required: [sequence, channel, content, timestamp]
@@ -1815,7 +1836,9 @@ components:
         sequence:
           type: integer
           format: int64
-          description: The monotonic per-command ordinal, assigned at capture. The stable sort key.
+          description: |
+            The per-command ordinal, assigned at capture. The stable sort key. An import of the
+            transcript gives its lines new ones from the start.
         channel: {$ref: "#/components/schemas/LogChannel"}
         content:
           type: string
