@@ -45,6 +45,9 @@ type ControlSocket struct {
 	mu     sync.Mutex
 	ctx    context.Context
 	cancel context.CancelFunc
+	// checkoutResult is the last Provisioned or ProvisionFailed frame passed to
+	// Send, nil before there is one.
+	checkoutResult []byte
 }
 
 // NewControlSocket constructs a ControlSocket wired to dial.Client and tunnel.Manager.
@@ -137,6 +140,13 @@ func (cs *ControlSocket) Send(msg Message) {
 		cs.logger.Warn("workspace-daemon failed to encode outbound frame", "reason", daemonlog.BadFrame, "type", msg.Type(), "err", err)
 		return
 	}
+	switch msg.(type) {
+	case Provisioned, ProvisionFailed:
+		// Remembered before it is enqueued, so that no connection can miss it.
+		cs.mu.Lock()
+		cs.checkoutResult = raw
+		cs.mu.Unlock()
+	}
 	cs.client.Send(raw)
 }
 
@@ -195,6 +205,18 @@ func (cs *ControlSocket) onConnect(_ context.Context, send dial.SendFunc) {
 	if raw, err := Encode(hello); err == nil {
 		if err := send(raw); err != nil {
 			cs.logger.Warn("failed to send hello frame", "reason", daemonlog.Because(err, daemonlog.ConnectionFailed), "err", err)
+			return
+		}
+	}
+	// The checkout result is repeated on every connection (qits-5490): a written
+	// frame is still lost when the receiver was not waiting for it or the
+	// connection died, and the sticky queue only retries a failed write.
+	cs.mu.Lock()
+	result := cs.checkoutResult
+	cs.mu.Unlock()
+	if result != nil {
+		if err := send(result); err != nil {
+			cs.logger.Warn("failed to send checkout result frame", "reason", daemonlog.Because(err, daemonlog.ConnectionFailed), "err", err)
 			return
 		}
 	}

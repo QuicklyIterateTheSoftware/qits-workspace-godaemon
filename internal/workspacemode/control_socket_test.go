@@ -207,3 +207,146 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 	}
 	_ = io.Discard
 }
+
+// resultServer is a control endpoint that hands each connection to the test. It
+// accepts one only when the test asks, which keeps the gap after a drop open for
+// as long as the test needs it.
+type resultServer struct {
+	accept chan struct{}
+	conns  chan *websocket.Conn
+}
+
+// startResultSocket starts a ControlSocket against a resultServer.
+func startResultSocket(t *testing.T) (*ControlSocket, *resultServer) {
+	t.Helper()
+	rs := &resultServer{accept: make(chan struct{}), conns: make(chan *websocket.Conn)}
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-rs.accept:
+		case <-done:
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		select {
+		case rs.conns <- conn:
+		case <-done:
+			return
+		}
+		<-done
+	}))
+	cs := NewControlSocket(Config{
+		URL:                   "ws" + strings.TrimPrefix(srv.URL, "http"),
+		WorkspaceID:           "ws-1",
+		ReconnectMaxBackoffMS: 10,
+	}, ControlSocketHandlers{WorkspaceID: "ws-1"}, nil)
+	cs.Start(context.Background())
+	t.Cleanup(func() {
+		close(done)
+		cs.Close()
+		srv.Close()
+	})
+	return cs, rs
+}
+
+func (rs *resultServer) next(t *testing.T) *websocket.Conn {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	select {
+	case rs.accept <- struct{}{}:
+	case <-timeout:
+		t.Fatal("timed out waiting for a dial")
+	}
+	select {
+	case conn := <-rs.conns:
+		return conn
+	case <-timeout:
+		t.Fatal("timed out waiting for a connection")
+	}
+	return nil
+}
+
+// expectFrames reads the next frames of conn and requires these types in order.
+func expectFrames(t *testing.T, conn *websocket.Conn, want ...Message) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, w := range want {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("waiting for %s: %v", w.Type(), err)
+		}
+		got, err := Decode(data)
+		if err != nil {
+			t.Fatalf("decode %q: %v", data, err)
+		}
+		if got.Type() != w.Type() {
+			t.Fatalf("got frame %s, want %s", got.Type(), w.Type())
+		}
+	}
+}
+
+var checkoutResults = []struct {
+	name   string
+	result Message
+}{
+	{"provisioned", Provisioned{WorkspaceID: S("ws-1"), Head: S("abc")}},
+	{"provisionFailed", ProvisionFailed{WorkspaceID: S("ws-1"), Message: S("boom")}},
+}
+
+func TestControlSocketRepeatsResultAfterDropBehindRead(t *testing.T) {
+	for _, tc := range checkoutResults {
+		t.Run(tc.name, func(t *testing.T) {
+			cs, rs := startResultSocket(t)
+			first := rs.next(t)
+			expectFrames(t, first, Hello{}, DaemonLog{})
+			cs.Send(tc.result)
+			expectFrames(t, first, tc.result)
+			_ = first.CloseNow()
+
+			expectFrames(t, rs.next(t), Hello{}, tc.result, DaemonLog{})
+		})
+	}
+}
+
+func TestControlSocketSendsResultGivenDuringGap(t *testing.T) {
+	for _, tc := range checkoutResults {
+		t.Run(tc.name, func(t *testing.T) {
+			cs, rs := startResultSocket(t)
+			first := rs.next(t)
+			expectFrames(t, first, Hello{}, DaemonLog{})
+			_ = first.CloseNow()
+			deadline := time.Now().Add(5 * time.Second)
+			for cs.Connected() {
+				if time.Now().After(deadline) {
+					t.Fatal("socket did not notice the drop")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			cs.Send(tc.result)
+
+			expectFrames(t, rs.next(t), Hello{}, tc.result, DaemonLog{})
+		})
+	}
+}
+
+func TestControlSocketSendsNoResultBeforeThereIsOne(t *testing.T) {
+	cs, rs := startResultSocket(t)
+	// Another sticky frame marks the end of what a connection carries, and is
+	// itself not one to repeat.
+	marker := AgentHarnessExit{AgentID: S("a1"), CommandID: S("c1")}
+	first := rs.next(t)
+	expectFrames(t, first, Hello{}, DaemonLog{})
+	cs.Send(marker)
+	expectFrames(t, first, marker)
+	_ = first.CloseNow()
+
+	second := rs.next(t)
+	expectFrames(t, second, Hello{}, DaemonLog{})
+	cs.Send(marker)
+	expectFrames(t, second, marker)
+}
