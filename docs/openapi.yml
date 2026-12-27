@@ -868,6 +868,10 @@ paths:
         release reaches the default branch. Anything else: `unpushed`. Before it counts, the check
         fetches the default branch, the tags and the agent's branch, best effort.
 
+        The last agent of the workspace also answers for the base clones of all projects, as they are
+        deleted with it (qits-5499): an entry from there has the path as its `repository`. A standing
+        agent answers for nothing else.
+
         `busy` is the harness, not git: its hooks say a turn is running, or that its last `Stop`
         left a background task going: a subagent, a monitor or a session cron until a later hook
         says otherwise, or background shells alone until their grace expires. It does not change
@@ -2551,8 +2555,8 @@ components:
           type: array
           items: {type: string}
           description: |
-            The repositories with uncommitted changes, by name, and those that could not be read, by
-            path, with the reason and what to do about it.
+            The repositories with uncommitted changes, by name, in the base clones by path, and those
+            that could not be read, by path, with the reason and what to do about it.
         unpushed:
           type: array
           items: {$ref: "#/components/schemas/UnpushedWork"}
@@ -2582,8 +2586,8 @@ components:
         commits:
           type: integer
           description: |
-            Commits on HEAD in this state; in a clone the agent made itself those on any ref. A
-            stash is two or three commits.
+            Commits on HEAD in this state; in a clone the agent made itself those on any ref, in a
+            base clone those on its branches and in its stash. A stash is two or three commits.
     AgentImage:
       type: object
       required: [path]

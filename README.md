@@ -222,6 +222,30 @@ worktree of the base clone leaves its branches and stashes in the base clone; th
 - All fetches of one check end after the same 15 seconds. What is not fetched then counts as it is known here.
 - Not seen: other commits that only the reflog has, bare clones in ignored directories, and what the limits cut off.
 
+### The last agent answers for the base clones
+
+The workspace ends with its last agent, and `/workspace/base` is deleted with it. So the cleanup check and the removal of
+the last agent also look there (qits-5499, `internal/workspacemode/base_work.go`): in the wrapper of every project with its
+submodules, in clones without a checkout, and in the worktrees beside them (`qits worktree`). The answer has the same form;
+`repository` is the path there. An agent is the last one when no other has a worktree or is a standing one, running or not.
+A standing agent works in the base clone, so as the last one it answers for that too.
+
+- `dirty`: files that are edited, staged, deleted or new.
+- `unpushed`: commits on local branches, in the stash, on a detached HEAD, and those that a checkout moved away from there
+  (`reflog`), which no remote-tracking ref and no tag of the origin has. Before one counts, the origin is asked for its
+  branches, its tags and the branches that were given up there, past the node's mirror and within the same 15 seconds. An
+  origin that does not answer is named. A branch that the agent has checked out is only reported once, as its own.
+- Whatever the filling, the start or a fetch can leave does not count, or no workspace could end: a detached HEAD at a commit
+  that was not made here (the reflog tells), a moved gitlink, tags and other refs, the checkout of a submodule that the
+  wrapper no longer has, a clone or a checkout that git still makes or was killed in, and what the platform's tools write
+  where git does not ignore it (`toolState`).
+- A clean workspace starts no network. The checkouts are read 8 at once, the agent's own at the same time.
+- Not seen: commits that only a local tag has, clones in ignored directories, worktrees elsewhere, such as in `/tmp`, and
+  stashes below the newest one, which is reported.
+
+The hook that refuses commits on the default branch and on a detached HEAD is in the checkouts of all projects. One that comes
+later gets it with the next fetch of the base clone, on the desk with the next look at the projects.
+
 ## Checkouts of the other projects
 
 The platform has one delivery desk, that of the project `qits`, and it serves every project
