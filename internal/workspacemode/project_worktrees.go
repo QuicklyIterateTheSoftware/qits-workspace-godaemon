@@ -157,14 +157,40 @@ func (p *ProjectWorktrees) othersOf(agentID string) []string {
 	return slugs
 }
 
-// inUse has the workspace's own project first, then each other one in which an agent has a worktree. lost are those
-// whose checkout cannot be used.
+// itemWorktreesOf is where `qits worktree` of a standing agent makes its worktrees, beside the checkout at base:
+// worktrees/<item>/<repository>, those of every project together.
+func itemWorktreesOf(base string) string { return filepath.Join(filepath.Dir(base), "worktrees") }
+
+// ofItems lists the other projects of which a standing agent has a worktree for an item. The .git of one names the
+// checkout, or the clone in it, that it was made from.
+func (p *ProjectWorktrees) ofItems() []string {
+	real, _ := filepath.EvalSymlinks(p.bases)
+	dirs, _ := filepath.Glob(filepath.Join(itemWorktreesOf(p.own.Base()), "*", "*"))
+	var slugs []string
+	for _, dir := range dirs {
+		if !isRealDir(dir) {
+			continue
+		}
+		gitDir := filepath.Clean(namedGitDir(dir))
+		for _, bases := range []string{p.bases, cmp.Or(real, p.bases)} {
+			slug, in, _ := strings.Cut(strings.TrimPrefix(gitDir, bases+"/"), "/")
+			if projectSlug.MatchString(slug) && slug != p.own.project && strings.HasPrefix(in, ".git/") && gitDir == filepath.Join(bases, slug, in) {
+				slugs = append(slugs, slug)
+				break
+			}
+		}
+	}
+	return slugs
+}
+
+// inUse has the workspace's own project first, then each other one in which an agent has a worktree, a standing one too.
+// lost are those whose checkout cannot be used.
 func (p *ProjectWorktrees) inUse() (projects []*AgentWorktrees, lost map[string]error) {
 	projects, lost = []*AgentWorktrees{p.own}, map[string]error{}
 	if p.bases == "" {
 		return projects, lost
 	}
-	var slugs []string
+	slugs := p.ofItems()
 	for _, agentID := range p.own.AgentIDs() {
 		slugs = append(slugs, p.othersOf(agentID)...)
 	}

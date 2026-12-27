@@ -267,6 +267,10 @@ workspace that was filled before the start it can have a worktree in each: `/wor
 from the checkout at `/workspace/base/<slug>`, on the same wrapper branch and with the same submodule worktrees as
 in the workspace's own project. The desk's agents have none.
 
+A standing agent (a worker, a developer) has no worktree of its own: `qits worktree` makes one for each item, at
+`/workspace/base/worktrees/<item>/<repository>`, from the checkout of the item's project (qits-5421). Their branches are
+pushed with the agent's token as those of the own project are, and their project is fetched while there is one.
+
 - `projects` on the start names them, and `PUT <base>/agent-worktrees/{agentId}/projects` adds more. Neither removes one.
 - The harness starts in the own project's worktree. No harness is confined to it, so nothing is set up for the others.
 - When no agent has a worktree of the project yet, its default branches are fetched first, for 8 seconds at most.
