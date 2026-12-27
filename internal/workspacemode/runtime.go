@@ -442,12 +442,15 @@ func (r *Runtime) startProvisioning() {
 func (r *Runtime) startWorkspace() {
 	worktrees := NewAgentWorktrees(r.baseDir, r.agentsDir, r.wrapperName())
 	worktrees.SetLogger(r.logger)
+	if r.filled {
+		worktrees.Filled()
+	}
 	worktrees.InstallGuards()
 
 	var sync *OriginSync
 	if r.cfg.ReleaseCheckout {
 		r.followReleases()
-		r.checkOutOtherProjects()
+		r.checkOutOtherProjects(worktrees.GuardOthers)
 	} else {
 		sync = r.syncOrigin(worktrees)
 	}
@@ -491,7 +494,7 @@ func (r *Runtime) followReleases() {
 
 // checkOutOtherProjects keeps a checkout of every other project beside the platform's own, for the
 // one delivery desk (qits-5058). No other project's workspace has them.
-func (r *Runtime) checkOutOtherProjects() {
+func (r *Runtime) checkOutOtherProjects(passed func()) {
 	if r.cfg.RepoName != PlatformProject+"-"+PlatformProject || r.cfg.ProjectID == "" || r.cfg.GitBaseURL == "" {
 		return
 	}
@@ -506,6 +509,7 @@ func (r *Runtime) checkOutOtherProjects() {
 		Dir: dir, OwnProjectID: r.cfg.ProjectID, GitBaseURL: r.cfg.GitBaseURL, Binary: r.opts.CheckoutBinary,
 		TermGrace: time.Duration(r.cfg.TermGraceMS) * time.Millisecond,
 		Log:       func(level, message string) { r.sendControl(DaemonLog{Level: S(level), Message: S(message)}) },
+		Passed:    passed,
 	})
 	r.mu.Lock()
 	r.otherProjects = others

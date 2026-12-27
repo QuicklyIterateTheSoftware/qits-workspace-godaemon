@@ -804,22 +804,29 @@ func (r *AgentRuntime) CleanupCheck(agentID string) (CleanupCheck, error) {
 	if err := r.requireExists(agentID); err != nil {
 		return CleanupCheck{}, err
 	}
-	if r.IsStanding(agentID) {
-		return CleanupCheck{
-			Dirty:     []string{},
-			Unpushed:  []Leftover{},
-			InRelease: []Leftover{},
-			Busy:      r.isBusy(agentID),
-		}, nil
+	return r.leftovers(agentID, r.IsStanding(agentID)).WithBusy(r.isBusy(agentID)), nil
+}
+
+// leftovers is the git part of the check. The last agent also answers for the base clones, as they go with it. A
+// standing agent has nothing else.
+func (r *AgentRuntime) leftovers(agentID string, standing bool) CleanupCheck {
+	check := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}
+	if !r.othersThan(agentID) {
+		check = r.worktrees.CleanupCheckOfLast(agentID, standing)
+	} else if !standing {
+		check = r.worktrees.CleanupCheck(agentID)
 	}
-	check := r.worktrees.CleanupCheck(agentID)
-	if r.configs != nil && r.configs.Dirty(agentID) {
-		dirty := make([]string, len(check.Dirty), len(check.Dirty)+1)
-		copy(dirty, check.Dirty)
-		dirty = append(dirty, AgentConfigRepository)
-		check.Dirty = dirty
+	if !standing && r.configs != nil && r.configs.Dirty(agentID) {
+		check.Dirty = append(check.Dirty, AgentConfigRepository)
 	}
-	return check.WithBusy(r.isBusy(agentID)), nil
+	return check
+}
+
+// othersThan tells whether the workspace has another agent, whether that one runs or not.
+func (r *AgentRuntime) othersThan(agentID string) bool {
+	return slices.ContainsFunc(r.worktrees.AgentIDs(), func(id string) bool {
+		return id != agentID && (r.worktrees.Exists(id) || r.standingExists(id))
+	})
 }
 
 // Remove stops the agent's harness and deletes its worktrees and local branches
@@ -836,21 +843,7 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		r.configs.Sync(agentID)
 	}
 	if !force {
-		var check CleanupCheck
-		if standing {
-			check = CleanupCheck{
-				Dirty:     []string{},
-				Unpushed:  []Leftover{},
-				InRelease: []Leftover{},
-				Busy:      r.isBusyLocked(agentID),
-			}
-		} else {
-			check = r.worktrees.CleanupCheck(agentID)
-			if r.configs != nil && r.configs.Dirty(agentID) {
-				check.Dirty = append(check.Dirty, AgentConfigRepository)
-			}
-			check = check.WithBusy(r.isBusyLocked(agentID))
-		}
+		check := r.leftovers(agentID, standing).WithBusy(r.isBusyLocked(agentID))
 		if !check.Clean() || check.Busy {
 			return &check, nil
 		}

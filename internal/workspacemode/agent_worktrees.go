@@ -107,6 +107,10 @@ type AgentWorktrees struct {
 
 	mu   sync.Mutex
 	list *repositoryList
+
+	besideMu sync.Mutex
+	beside   string                     // where the wrappers of all projects are, "" when there is only the own one
+	others   map[string]*repositoryList // of the other projects, by directory
 }
 
 // NewAgentWorktrees constructs an AgentWorktrees manager rooted at base and agentsRoot.
@@ -116,6 +120,7 @@ func NewAgentWorktrees(base, agentsRoot, wrapperName string) *AgentWorktrees {
 		agentsRoot:  agentsRoot,
 		wrapperName: wrapperName,
 		logger:      slog.Default(),
+		others:      map[string]*repositoryList{},
 		list: &repositoryList{
 			base:        base,
 			agentsRoot:  agentsRoot,
@@ -134,6 +139,13 @@ func (w *AgentWorktrees) SetLogger(logger *slog.Logger) {
 		w.mu.Unlock()
 		w.list.setLogger(logger)
 	}
+}
+
+// Filled says that the wrappers of all projects are side by side, as in a workspace that was filled (filled.go).
+func (w *AgentWorktrees) Filled() {
+	w.besideMu.Lock()
+	defer w.besideMu.Unlock()
+	w.beside = filepath.Dir(w.base)
 }
 
 // Base returns the base clone directory (/workspace/base).
@@ -282,9 +294,19 @@ func DefaultBranchOf(repo string) string {
 }
 
 // InstallGuards installs the commit guard hook in the base clone and every submodule, and
-// in each submodule that shows up later.
+// in each submodule that shows up later. In a filled workspace it does so for every project.
 func (w *AgentWorktrees) InstallGuards() {
-	w.list.installGuards()
+	for _, list := range w.wrappers() {
+		list.installGuards()
+	}
+}
+
+// GuardOthers installs the commit guard in what showed up in the other projects' checkouts since. Nothing else reads
+// their lists while the agents work.
+func (w *AgentWorktrees) GuardOthers() {
+	for _, list := range w.wrappers()[1:] {
+		list.guardNew()
+	}
 }
 
 // DirOf returns the base clone directory for repo.
@@ -572,21 +594,46 @@ func parseGitCount(out GitOut) int {
 // lacks, and at all refs of the clones that go with the worktree. What it cannot read is dirty, with the reason:
 // nobody can tell that nothing is lost there.
 func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
+	check, _ := w.checkOwn(agentID, time.Now().Add(askOrigins))
+	return check
+}
+
+// CleanupCheckOfLast is CleanupCheck for the last agent of the workspace, with which the base clones go too. standing is
+// an agent that works in those and has no worktree. Both parts run at once, and share the time for the origins.
+func (w *AgentWorktrees) CleanupCheckOfLast(agentID string, standing bool) CleanupCheck {
+	until := time.Now().Add(askOrigins)
+	check, checked := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}, map[string]bool{}
+	own, base := make(chan struct{}), make(chan baseWork, 1)
+	go func() {
+		base <- w.lookIntoBase(until, func() map[string]bool { <-own; return checked })
+	}()
+	func() {
+		defer close(own) // a panic must not leave the other one waiting
+		if !standing {
+			check, checked = w.checkOwn(agentID, until)
+		}
+	}()
+	work := <-base
+	check.Dirty, check.Unpushed = append(check.Dirty, work.dirty...), append(check.Unpushed, work.unpushed...)
+	return check
+}
+
+// checkOwn is CleanupCheck, and lists the git directories it looked at.
+func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck, map[string]bool) {
+	seen := map[string]bool{} // git directories
 	dirty := []string{}
 	unpushed := []Leftover{}
 	inRelease := []Leftover{}
 	dir, err := w.WrapperDir(agentID)
 	if err != nil {
-		return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}
+		return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}, seen
 	}
-	until := time.Now().Add(askOrigins)
 	unread := []string{}
 	cannotRead := func(path, why, how string) {
 		if text := notRead(path, why+"; "+how); !slices.Contains(unread, text) {
 			unread = append(unread, text)
 		}
 	}
-	seen := map[string]bool{} // git directories
 	// own adds what is only in a clone of the agent's own.
 	own := func(name, path, gitDir, how string) bool {
 		seen[gitDir] = true
@@ -609,13 +656,12 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 			return
 		}
 		gitDir := namedGitDir(wt)
+		seen[gitDir] = true
 		if ownClone(gitDir) && !isThere(gitDir, "index") && w.nothingIn(wt, until) {
-			seen[gitDir] = true
 			return
 		}
 		st := repoWorktreeState(repo, wt, "--ignored=matching")
 		if st.unread != "" {
-			seen[gitDir] = true
 			cannotRead(repo.Path, st.unread, way(wt))
 			return
 		}
@@ -705,7 +751,7 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 		}
 	}
 	slices.Sort(unread)
-	return CleanupCheck{Dirty: append(dirty, unread...), Unpushed: unpushed, InRelease: inRelease}
+	return CleanupCheck{Dirty: append(dirty, unread...), Unpushed: unpushed, InRelease: inRelease}, seen
 }
 
 // refreshOrigin fetches repo's default branch, tags and branch into repository, until the time until. The guard does not

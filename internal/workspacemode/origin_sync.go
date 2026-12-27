@@ -337,6 +337,7 @@ func (s *OriginSync) guarded(what string, work func()) {
 // FetchAll runs `git fetch --prune origin` (branches + refs/origin-tags/*) in the
 // base clone, every submodule, and every agent-local submodule checkout.
 func (s *OriginSync) FetchAll() int {
+	s.worktrees.GuardOthers()
 	var targets []syncTarget
 	for _, repo := range s.worktrees.Repositories() {
 		targets = append(targets, s.repoTarget(repo))

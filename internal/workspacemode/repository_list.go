@@ -91,6 +91,18 @@ func (l *repositoryList) installGuards() {
 	}
 }
 
+// guardNew installs the commit guard where a repository showed up since installGuards, which it does the first time.
+func (l *repositoryList) guardNew() {
+	l.mu.Lock()
+	guards := l.guards
+	l.mu.Unlock()
+	if guards {
+		l.get()
+	} else {
+		l.installGuards()
+	}
+}
+
 func (l *repositoryList) installGuard(repo Repo) {
 	InstallCommitGuard(filepath.Join(l.base, repo.Path), repo.DefaultBranch, l.agentsRoot, l.wrapperName)
 }
