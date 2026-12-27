@@ -19,8 +19,8 @@ import (
 // them. A false alarm would keep every workspace from ending, so nothing counts that the filling, the start or a fetch
 // can leave: only edited files, commits on a local branch, stashes, and commits on a detached HEAD that were made here.
 
-// baseLooks is how many checkouts are looked at at once.
-const baseLooks = 8
+// looksAtOnce is how many checkouts are looked at at once.
+const looksAtOnce = 8
 
 // toolState matches untracked files that the platform's tools write into a checkout they run in.
 var toolState = regexp.MustCompile(`^(\.(openvscode-server|cache|npm|m2|redhat|playwright-mcp|qits-reports)/|\.claude/settings\.local\.json$)`)
@@ -95,7 +95,7 @@ func (w *AgentWorktrees) lookIntoBase(until time.Time, checked func() map[string
 		mu    sync.Mutex
 		all   baseWork
 		wg    sync.WaitGroup
-		slots = make(chan struct{}, baseLooks)
+		slots = make(chan struct{}, looksAtOnce)
 		seen  = map[string]bool{}
 		look  func(c baseCheckout)
 	)
@@ -104,9 +104,7 @@ func (w *AgentWorktrees) lookIntoBase(until time.Time, checked func() map[string
 			return
 		}
 		seen[c.gitDir] = true
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			work, more := w.lookAt(c, until, checked)
@@ -117,7 +115,7 @@ func (w *AgentWorktrees) lookIntoBase(until time.Time, checked func() map[string
 			for _, c := range more {
 				look(c)
 			}
-		}()
+		})
 	}
 	mu.Lock()
 	for _, c := range todo {

@@ -551,6 +551,30 @@ func repoWorktreeState(repo Repo, worktree string, statusArgs ...string) RepoSta
 	}
 }
 
+// statesOf is repoWorktreeState of the checkouts of repos in dir, by their directories, several at once: that is most of
+// the time that a cleanup check takes.
+func statesOf(dir string, repos []Repo) map[string]RepoState {
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	states, slots := map[string]RepoState{}, make(chan struct{}, looksAtOnce)
+	for _, repo := range repos {
+		wt := filepath.Join(dir, repo.Path)
+		if !hasGit(wt) {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			state := repoWorktreeState(repo, wt, "--ignored=matching")
+			mu.Lock()
+			defer mu.Unlock()
+			states[wt] = state
+		})
+	}
+	wg.Wait()
+	return states
+}
+
 // NotOnOriginArgsFor returns `rev-list --count <commit> --not --remotes=origin --glob=refs/origin-tags/*`.
 func NotOnOriginArgsFor(commit string) []string {
 	args := make([]string, 0, 3+len(NotOnOriginArgs))
@@ -650,6 +674,7 @@ func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck
 		return err == nil && len(left) == 0
 	}
 	ignored := []string{}
+	var states map[string]RepoState // by directory, those that are read already
 	look := func(repo Repo, listed, submodule bool) {
 		wt := filepath.Join(dir, repo.Path)
 		if !hasGit(wt) {
@@ -660,7 +685,10 @@ func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck
 		if ownClone(gitDir) && !isThere(gitDir, "index") && w.nothingIn(wt, until) {
 			return
 		}
-		st := repoWorktreeState(repo, wt, "--ignored=matching")
+		st, known := states[wt]
+		if !known {
+			st = repoWorktreeState(repo, wt, "--ignored=matching")
+		}
 		if st.unread != "" {
 			cannotRead(repo.Path, st.unread, way(wt))
 			return
@@ -706,6 +734,7 @@ func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck
 		}
 	}
 	repos := w.Repositories()
+	states = statesOf(dir, repos)
 	for _, repo := range repos {
 		look(repo, true, true)
 	}
