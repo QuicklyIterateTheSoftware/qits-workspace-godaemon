@@ -418,12 +418,8 @@ func (s *OriginSync) pushProject(w *AgentWorktrees) []AgentBranchPushed {
 	var pushed []AgentBranchPushed
 	agentsRoot, _ := filepath.Abs(w.AgentsRoot())
 	baseAbs, _ := filepath.Abs(w.Base())
-	baseParent := filepath.Dir(baseAbs)
-	itemWorktreesRoot := filepath.Join(baseParent, "worktrees")
-	standingID := ""
-	if !w.other { // a standing agent's worktrees are of the workspace's own project
-		standingID = s.getStandingAgent()
-	}
+	itemWorktreesRoot := itemWorktreesOf(baseAbs)
+	standingID := s.getStandingAgent()
 	repos := w.Repositories()
 
 	for _, repo := range repos {
