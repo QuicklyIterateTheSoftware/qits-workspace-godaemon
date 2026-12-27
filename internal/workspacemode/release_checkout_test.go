@@ -95,7 +95,7 @@ func TestProjectAgentsShareTheReleaseCheckoutAndLeaveItClean(t *testing.T) {
 		t.Fatalf("the checkout is not clean, so it would stop following releases: %q %v", out, err)
 	}
 	// One goes, the other stays.
-	if refused, err := rt.agents.Remove("room-1", true); err != nil || refused != nil {
+	if refused, err := rt.agents.Remove("room-1", true, nil); err != nil || refused != nil {
 		t.Fatalf("remove: %+v %v", refused, err)
 	}
 	if left := rt.agents.List(); len(left) != 1 || left[0].AgentID != "desk-1" {

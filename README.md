@@ -226,21 +226,33 @@ worktree of the base clone leaves its branches and stashes in the base clone; th
 
 The workspace ends with its last agent, and `/workspace/base` is deleted with it. So the cleanup check and the removal of
 the last agent also look there (qits-5499, `internal/workspacemode/base_work.go`): in the wrapper of every project with its
-submodules, in clones without a checkout, and in the worktrees beside them (`qits worktree`). The answer has the same form;
+submodules, in clones without a checkout, and in their worktrees, wherever those are (`qits worktree`, `/workspace/wt`). The answer has the same form;
 `repository` is the path there. An agent is the last one when no other has a worktree or is a standing one, running or not.
-A standing agent works in the base clone, so as the last one it answers for that too.
+A standing agent works in the base clone, so as the last one it answers for that too. While others are there, the check of
+one leaves the base clones out: they stay until the last one goes, and nobody can tell whose work it is.
+
+The caller can know better, and says so with `whole` on the check and on the removal:
+
+- `whole=true`: all of the workspace is deleted. The check is then for the base clones and for every agent directory, also
+  one that nobody knows any more. An entry of another agent ends in `(agent <id>)`, and the answer has `whole: true`, by
+  which the caller tells a daemon from before the parameter, which ignores it.
+- `whole=false`: the workspace stays, so the base clones are left out.
+- Without it: as above, by the agent directories.
+
+What is found:
 
 - `dirty`: files that are edited, staged, deleted or new.
 - `unpushed`: commits on local branches, in the stash, on a detached HEAD, and those that a checkout moved away from there
-  (`reflog`), which no remote-tracking ref and no tag of the origin has. Before one counts, the origin is asked for its
+  (`reflog`), which no branch and no tag of the origin has. Another remote holds nothing, as it can be anywhere. Before one counts, the origin is asked for its
   branches, its tags and the branches that were given up there, past the node's mirror and within the same 15 seconds. An
   origin that does not answer is named. A branch that the agent has checked out is only reported once, as its own.
 - Whatever the filling, the start or a fetch can leave does not count, or no workspace could end: a detached HEAD at a commit
   that was not made here (the reflog tells), a moved gitlink, tags and other refs, the checkout of a submodule that the
   wrapper no longer has, a clone or a checkout that git still makes or was killed in, and what the platform's tools write
   where git does not ignore it (`toolState`).
+- A busy agent is refused anyway, and asked about every few seconds, so its check leaves the base clones out.
 - A clean workspace starts no network. The checkouts are read 8 at once, the agent's own at the same time.
-- Not seen: commits that only a local tag has, clones in ignored directories, worktrees elsewhere, such as in `/tmp`, and
+- Not seen: commits that only a local tag has, clones in ignored directories, and
   stashes below the newest one, which is reported.
 
 The hook that refuses commits on the default branch and on a detached HEAD is in the checkouts of all projects. One that comes

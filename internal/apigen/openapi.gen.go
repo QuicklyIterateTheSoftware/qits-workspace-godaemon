@@ -1286,6 +1286,9 @@ type CleanupCheck struct {
 	// task left running after a `Stop`. Independent of `clean`; a removal without `force` is
 	// refused while it is true. A daemon before qits-1233 omits it, which reads as false.
 	Busy bool `json:"busy"`
+	// True when the check is for all of the workspace, as `whole=true` asks, left out otherwise.
+	// An entry of another agent ends in `(agent <id>)`.
+	Whole *bool `json:"whole,omitempty"`
 }
 
 // UnpushedWork is the document's schema.
@@ -1994,6 +1997,15 @@ func (c RemoveAgentWorktreeCall) Force() (*bool, error) {
 	return apicall.Optional(c.isRemoveAgentWorktreeCall, "query", "force", apicall.Bool)
 }
 
+// Whole is the query parameter whole. What the caller knows of the workspace (qits-5499).
+// `true`: all of it is deleted, so the check is also for the base clones and for every other
+// agent directory, whatever agents are there. `false`: it stays, so the base clones are left
+// out. Without it the last agent, by the agent directories, answers for the base clones. A
+// daemon from before that ignores it.
+func (c RemoveAgentWorktreeCall) Whole() (*bool, error) {
+	return apicall.Optional(c.isRemoveAgentWorktreeCall, "query", "whole", apicall.Bool)
+}
+
 // RemoveAgentWorktreeAnswer is an answer of removeAgentWorktree. Only the functions below make one.
 type RemoveAgentWorktreeAnswer struct{ isRemoveAgentWorktreeAnswer apicall.Answer }
 
@@ -2406,6 +2418,15 @@ func (c AgentCleanupCheckCall) WorkspaceID() string {
 // UUID). It names a directory, so any other shape is refused.
 func (c AgentCleanupCheckCall) AgentID() string {
 	return c.isAgentCleanupCheckCall.Text("path", "agentId")
+}
+
+// Whole is the query parameter whole. What the caller knows of the workspace (qits-5499).
+// `true`: all of it is deleted, so the check is also for the base clones and for every other
+// agent directory, whatever agents are there. `false`: it stays, so the base clones are left
+// out. Without it the last agent, by the agent directories, answers for the base clones. A
+// daemon from before that ignores it.
+func (c AgentCleanupCheckCall) Whole() (*bool, error) {
+	return apicall.Optional(c.isAgentCleanupCheckCall, "query", "whole", apicall.Bool)
 }
 
 // AgentCleanupCheckAnswer is an answer of agentCleanupCheck. Only the functions below make one.

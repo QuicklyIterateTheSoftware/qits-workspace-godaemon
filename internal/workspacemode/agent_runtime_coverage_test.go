@@ -596,10 +596,10 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := rt.CleanupCheck("missing"); err == nil {
+	if _, err := rt.CleanupCheck("missing", nil); err == nil {
 		t.Fatal("expected unknown error from CleanupCheck")
 	}
-	cc, err := rt.CleanupCheck("a1")
+	cc, err := rt.CleanupCheck("a1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtDir, "dirty.txt"), []byte("wip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	refused, err := rt.Remove("a1", false)
+	refused, err := rt.Remove("a1", false, nil)
 	if err != nil || refused == nil {
 		t.Fatalf("expected refused remove, got refused=%v err=%v", refused, err)
 	}
@@ -689,13 +689,13 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 		t.Fatalf("expected relaunch after cred change, got %+v err=%v", restarted, err)
 	}
 	// Force remove while running terminates and cleans up.
-	if refused, err := rt.Remove("a1", true); err != nil || refused != nil {
+	if refused, err := rt.Remove("a1", true, nil); err != nil || refused != nil {
 		t.Fatalf("expected force remove ok, got refused=%v err=%v", refused, err)
 	}
 	if !rt.StoppedByDaemon(restarted.CommandID) {
 		t.Fatal("expected StoppedByDaemon for force-removed running command")
 	}
-	if _, err := rt.Remove("a1", false); err == nil {
+	if _, err := rt.Remove("a1", false, nil); err == nil {
 		t.Fatal("expected unknown error after remove")
 	}
 	_ = reg
@@ -758,7 +758,7 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	}
 
 	// Standing CleanupCheck, View, List.
-	cc, err := rt.CleanupCheck("stand-1")
+	cc, err := rt.CleanupCheck("stand-1", nil)
 	if err != nil || !cc.Clean() {
 		t.Fatalf("unexpected standing cleanup check: %+v err=%v", cc, err)
 	}
@@ -779,7 +779,7 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	if list := rt.List(); len(list) != 1 {
 		t.Fatalf("expected 1 standing agent in list, got %+v", list)
 	}
-	if _, err := rt.Remove("stand-1", false); err != nil {
+	if _, err := rt.Remove("stand-1", false, nil); err != nil {
 		t.Fatalf("standing remove failed: %v", err)
 	}
 	if rt.StandingAgentID() != "" {

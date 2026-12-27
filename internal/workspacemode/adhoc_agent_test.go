@@ -86,13 +86,13 @@ func TestAdhocAgentStartsWithoutWorkInAWorktreeOfItsOwn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(one.Path, "new.txt"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if check, err := rt.CleanupCheck("one"); err != nil || check.Clean() || check.Busy {
+	if check, err := rt.CleanupCheck("one", nil); err != nil || check.Clean() || check.Busy {
 		t.Fatalf("cleanup check %+v %v", check, err)
 	}
-	if refused, err := rt.Remove("one", false); err != nil || refused == nil {
+	if refused, err := rt.Remove("one", false, nil); err != nil || refused == nil {
 		t.Fatalf("removal lost work: %+v %v", refused, err)
 	}
-	if refused, err := rt.Remove("two", false); err != nil || refused != nil {
+	if refused, err := rt.Remove("two", false, nil); err != nil || refused != nil {
 		t.Fatalf("removal %+v %v", refused, err)
 	}
 }

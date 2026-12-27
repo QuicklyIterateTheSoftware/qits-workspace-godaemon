@@ -15,8 +15,9 @@ import (
 )
 
 // The base clones are deleted with the workspace, which ends with its last agent (qits-5499). So the check of that one also
-// looks for work in them: in every wrapper with its submodules, and in their worktrees, wherever those are. A false alarm would keep every workspace from ending, so nothing counts that the filling, the start or a fetch
-// can leave: only edited files, commits on a local branch, stashes, and commits on a detached HEAD that were made here.
+// looks for work in them: in every wrapper with its submodules, and in their worktrees, wherever those are. A false alarm
+// would keep every workspace from ending, so nothing counts that the filling, the start or a fetch can leave: only
+// edited files, commits on a local branch, stashes, and commits on a detached HEAD that were made here.
 
 // looksAtOnce is how many checkouts are looked at at once.
 const looksAtOnce = 8
@@ -267,9 +268,9 @@ const (
 	onHead  = "HEAD"  // no branch can have this name; a Leftover has none for them
 )
 
-// onlyHere lists the commits that no branch and no tag of the origin and none of the commits held has: those
-// on local branches and in the stash of a clone, and those made on a detached HEAD, of a clone or a worktree. Tags and
-// other refs do not count, as a fetch or the filling writes them, nor does a detached HEAD at a commit that was fetched.
+// onlyHere lists the commits that no branch and no tag of the origin and none of the commits held has: those on local
+// branches and in the stash of a clone, and those made on a detached HEAD, of a clone or a worktree. Another remote holds
+// nothing, as it can be anywhere. Tags and other refs do not count, as a fetch or the filling writes them, nor does a detached HEAD at a commit that was fetched.
 func onlyHere(name, gitDir string, clone bool, held ...string) (left []Leftover, err error) {
 	not := slices.Concat(NotOnOriginArgs, held)
 	list := func(named string, args ...string) { // named are the commits, "" for the name of their branch

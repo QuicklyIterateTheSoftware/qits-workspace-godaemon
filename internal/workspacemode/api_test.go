@@ -199,6 +199,18 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 		t.Fatalf("unexpected cleanup-check shape: %s", cc.Body.String())
 	}
 
+	inBase := filepath.Join(wt.base, "in-base.txt")
+	writeTestFile(t, inBase, "")
+	for query, want := range map[string][2]bool{"": {true, false}, "?whole=true": {true, true}, "?whole=false": {false, false}, "?whole=maybe": {true, false}} {
+		for method, path := range map[string]string{http.MethodGet: "/agent-worktrees/a1/cleanup-check", http.MethodDelete: "/agent-worktrees/a1"} {
+			said := doReq(method, path+query, "").Body.String()
+			if base, whole := strings.Contains(said, `"`+wt.base+`"`), strings.Contains(said, `"whole":true`); base != want[0] || whole != want[1] {
+				t.Fatalf("%s %s: %s", method, query, said)
+			}
+		}
+	}
+	_ = os.Remove(inBase)
+
 	delRefused := doReq(http.MethodDelete, "/agent-worktrees/a1", "")
 	if delRefused.Code != http.StatusConflict {
 		t.Fatalf("expected 409 on dirty delete, got %d %s", delRefused.Code, delRefused.Body.String())

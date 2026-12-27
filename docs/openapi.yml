@@ -583,6 +583,15 @@ paths:
           required: false
           schema: {type: boolean, default: false}
           description: Remove even when the cleanup check finds work.
+        - name: whole
+          in: query
+          required: false
+          schema: {type: boolean}
+          description: |
+            What the caller knows of the workspace (qits-5499). `true`: all of it is deleted, so the check
+            is also for the base clones and for every other agent directory, whatever agents are there.
+            `false`: it stays, so the base clones are left out. Without it the last agent, by the agent
+            directories, answers for the base clones. A daemon from before that ignores it.
       responses:
         "200":
           description: Removed.
@@ -870,7 +879,7 @@ paths:
 
         The last agent of the workspace also answers for the base clones of all projects, as they are
         deleted with it (qits-5499): an entry from there has the path as its `repository`. A standing
-        agent answers for nothing else.
+        agent answers for nothing else. While the agent is busy, they are not looked at.
 
         `busy` is the harness, not git: its hooks say a turn is running, or that its last `Stop`
         left a background task going: a subagent, a monitor or a session cron until a later hook
@@ -879,6 +888,15 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: "#/components/parameters/AgentId"
+        - name: whole
+          in: query
+          required: false
+          schema: {type: boolean}
+          description: |
+            What the caller knows of the workspace (qits-5499). `true`: all of it is deleted, so the check
+            is also for the base clones and for every other agent directory, whatever agents are there.
+            `false`: it stays, so the base clones are left out. Without it the last agent, by the agent
+            directories, answers for the base clones. A daemon from before that ignores it.
       responses:
         "200":
           description: The check.
@@ -2572,6 +2590,11 @@ components:
             The agent's running harness has work in flight by its hooks — a turn, or a background
             task left running after a `Stop`. Independent of `clean`; a removal without `force` is
             refused while it is true. A daemon before qits-1233 omits it, which reads as false.
+        whole:
+          type: boolean
+          description: |
+            True when the check is for all of the workspace, as `whole=true` asks, left out otherwise. An entry
+            of another agent ends in `(agent <id>)`.
     UnpushedWork:
       type: object
       required: [repository, branch, commits]

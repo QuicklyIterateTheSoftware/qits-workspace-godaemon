@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,6 +66,7 @@ type CleanupCheck struct {
 	Unpushed  []Leftover
 	InRelease []Leftover
 	Busy      bool
+	Whole     bool // it is for all of the workspace, not for one agent
 }
 
 // Clean reports whether no uncommitted or unpushed work would be lost.
@@ -623,8 +625,9 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 }
 
 // CleanupCheckOfLast is CleanupCheck for the last agent of the workspace, with which the base clones go too. standing is
-// an agent that works in those and has no worktree. Both parts run at once, and share the time for the origins.
-func (w *AgentWorktrees) CleanupCheckOfLast(agentID string, standing bool) CleanupCheck {
+// an agent that works in those and has no worktree. others are further agents that the workspace is deleted with; what is
+// theirs has their id. Both parts run at once, and share the time for the origins.
+func (w *AgentWorktrees) CleanupCheckOfLast(agentID string, standing bool, others ...string) CleanupCheck {
 	until := time.Now().Add(askOrigins)
 	check, checked := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}, map[string]bool{}
 	own, base := make(chan struct{}), make(chan baseWork, 1)
@@ -636,11 +639,29 @@ func (w *AgentWorktrees) CleanupCheckOfLast(agentID string, standing bool) Clean
 		if !standing {
 			check, checked = w.checkOwn(agentID, until)
 		}
+		for _, id := range others { // one after the other: they share the clones that they fetch in
+			its, seen := w.checkOwn(id, until)
+			maps.Copy(checked, seen)
+			for _, d := range its.Dirty {
+				check.Dirty = append(check.Dirty, ofAgent(d, id))
+			}
+			for _, l := range its.Unpushed {
+				l.Repository = ofAgent(l.Repository, id)
+				check.Unpushed = append(check.Unpushed, l)
+			}
+			for _, l := range its.InRelease {
+				l.Repository = ofAgent(l.Repository, id)
+				check.InRelease = append(check.InRelease, l)
+			}
+		}
 	}()
 	work := <-base
 	check.Dirty, check.Unpushed = append(check.Dirty, work.dirty...), append(check.Unpushed, work.unpushed...)
 	return check
 }
+
+// ofAgent marks an entry of a check as that of another agent. qits-workspaces looks for the mark.
+func ofAgent(entry, agentID string) string { return entry + " (agent " + agentID + ")" }
 
 // checkOwn is CleanupCheck, and lists the git directories it looked at.
 func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck, map[string]bool) {

@@ -346,7 +346,11 @@ func (a *WorkspaceAPI) GetAgentWorktree(_ context.Context, call apigen.GetAgentW
 
 func (a *WorkspaceAPI) RemoveAgentWorktree(_ context.Context, call apigen.RemoveAgentWorktreeCall) (none apigen.RemoveAgentWorktreeAnswer, _ error) {
 	force, wrong := call.Force()
-	refused, err := a.runtime().Remove(call.AgentID(), wrong == nil && force != nil && *force) // only the word true forces
+	whole, unread := call.Whole()
+	if unread != nil {
+		whole = nil // as if it was not there
+	}
+	refused, err := a.runtime().Remove(call.AgentID(), wrong == nil && force != nil && *force, whole) // only the word true forces
 	switch {
 	case err != nil:
 		return refusals[apigen.RemoveAgentWorktreeAnswer]{404: apigen.RemoveAgentWorktree404}.of(none, err)
@@ -489,7 +493,11 @@ func (a *WorkspaceAPI) SetAgentSessionName(_ context.Context, call apigen.SetAge
 }
 
 func (a *WorkspaceAPI) AgentCleanupCheck(_ context.Context, call apigen.AgentCleanupCheckCall) (apigen.AgentCleanupCheckAnswer, error) {
-	check, err := a.runtime().CleanupCheck(call.AgentID())
+	whole, unread := call.Whole()
+	if unread != nil {
+		whole = nil // as if it was not there
+	}
+	check, err := a.runtime().CleanupCheck(call.AgentID(), whole)
 	return refusals[apigen.AgentCleanupCheckAnswer]{404: apigen.AgentCleanupCheck404}.of(apigen.AgentCleanupCheck200(toCleanupCheckJSON(check)), err)
 }
 

@@ -799,21 +799,32 @@ func (r *AgentRuntime) Entity(agentID string) (codingagents.EntityFacts, error) 
 	return agent.launch.Entity(), nil
 }
 
-// CleanupCheck returns git leftover state plus whether the harness is busy.
-func (r *AgentRuntime) CleanupCheck(agentID string) (CleanupCheck, error) {
+// CleanupCheck returns git leftover state plus whether the harness is busy. whole is what the caller knows of the
+// workspace: true when all of it is deleted, false when it stays, nil when the daemon is to tell by its agents.
+func (r *AgentRuntime) CleanupCheck(agentID string, whole *bool) (CleanupCheck, error) {
 	if err := r.requireExists(agentID); err != nil {
 		return CleanupCheck{}, err
 	}
-	return r.leftovers(agentID, r.IsStanding(agentID), r.isBusy(agentID)), nil
+	return r.leftovers(agentID, r.IsStanding(agentID), r.isBusy(agentID), whole), nil
 }
 
 // leftovers is the git part of the check. The last agent also answers for the base clones, as they go with it. A
 // standing agent has nothing else. A busy one is refused anyway and asked about every few seconds, so the base clones, which
 // are many, are not read for it.
-func (r *AgentRuntime) leftovers(agentID string, standing, busy bool) CleanupCheck {
+func (r *AgentRuntime) leftovers(agentID string, standing, busy bool, whole *bool) CleanupCheck {
 	check := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}
-	if !busy && !r.othersThan(agentID) {
-		check = r.worktrees.CleanupCheckOfLast(agentID, standing)
+	if all := whole != nil && *whole; !busy && (all || whole == nil && !r.othersThan(agentID)) {
+		var others []string
+		if all {
+			others = slices.DeleteFunc(r.worktrees.AgentIDs(), func(id string) bool { return id == agentID || !r.worktrees.Exists(id) })
+		}
+		check = r.worktrees.CleanupCheckOfLast(agentID, standing, others...)
+		for _, id := range others {
+			if r.configs != nil && r.configs.Dirty(id) {
+				check.Dirty = append(check.Dirty, ofAgent(AgentConfigRepository, id))
+			}
+		}
+		check.Whole = all
 	} else if !standing {
 		check = r.worktrees.CleanupCheck(agentID)
 	}
@@ -832,8 +843,8 @@ func (r *AgentRuntime) othersThan(agentID string) bool {
 
 // Remove stops the agent's harness and deletes its worktrees and local branches
 // unless uncommitted/unpushed work or a busy harness refuses it (and !force).
-// Returns (refusalCheck, true, nil) when refused with 409.
-func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error) {
+// Returns (refusalCheck, true, nil) when refused with 409. whole is as for CleanupCheck.
+func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*CleanupCheck, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireExists(agentID); err != nil {
@@ -844,7 +855,7 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		r.configs.Sync(agentID)
 	}
 	if !force {
-		check := r.leftovers(agentID, standing, r.isBusyLocked(agentID))
+		check := r.leftovers(agentID, standing, r.isBusyLocked(agentID), whole)
 		if !check.Clean() || check.Busy {
 			return &check, nil
 		}

@@ -305,7 +305,7 @@ func TestTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 	}
 }
 
-// Whose work it is nobody can tell while others are there, and nothing is deleted then.
+// Whose work it is nobody can tell while others are there, and the base clones stay until the last one goes.
 func TestOnlyTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 	rt, _, fx := adhocRuntime(t)
 	for _, id := range []string{"one", "two"} {
@@ -314,27 +314,27 @@ func TestOnlyTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 		}
 	}
 	writeTestFile(t, filepath.Join(fx.base, "mine"), "")
-	if check, err := rt.CleanupCheck("one"); err != nil || !check.Clean() {
+	if check, err := rt.CleanupCheck("one", nil); err != nil || !check.Clean() {
 		t.Fatalf("with another agent there: %+v %v", check, err)
 	}
-	if refused, err := rt.Remove("one", false); err != nil || refused != nil {
+	if refused, err := rt.Remove("one", false, nil); err != nil || refused != nil {
 		t.Fatalf("with another agent there: %+v %v", refused, err)
 	}
-	if check, err := rt.CleanupCheck("two"); err != nil || saidBy(check) != "dirty "+fx.base {
+	if check, err := rt.CleanupCheck("two", nil); err != nil || saidBy(check) != "dirty "+fx.base {
 		t.Fatalf("the last one: %+v %v", check, err)
 	}
 	// Refused in any case, and asked about every few seconds.
 	inFlight := rt.inFlight
 	rt.inFlight = func(string) bool { return true }
-	if check, err := rt.CleanupCheck("two"); err != nil || !check.Busy || saidBy(check) != "" {
+	if check, err := rt.CleanupCheck("two", nil); err != nil || !check.Busy || saidBy(check) != "" {
 		t.Fatalf("the base clones are read for a busy agent: %+v %v", check, err)
 	}
 	rt.inFlight = inFlight
-	refused, err := rt.Remove("two", false)
+	refused, err := rt.Remove("two", false, nil)
 	if err != nil || refused == nil || saidBy(*refused) != "dirty "+fx.base || !rt.worktrees.Exists("two") {
 		t.Fatalf("the last one is removed: %+v %v", refused, err)
 	}
-	if refused, err := rt.Remove("two", true); err != nil || refused != nil || !there(filepath.Join(fx.base, "mine")) {
+	if refused, err := rt.Remove("two", true, nil); err != nil || refused != nil || !there(filepath.Join(fx.base, "mine")) {
 		t.Fatalf("by force: %+v %v", refused, err)
 	}
 
@@ -343,12 +343,58 @@ func TestOnlyTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 	if _, err := rt.Start(standing); err != nil {
 		t.Fatal(err)
 	}
-	if check, err := rt.CleanupCheck("stand"); err != nil || saidBy(check) != "dirty "+fx.base {
+	if check, err := rt.CleanupCheck("stand", nil); err != nil || saidBy(check) != "dirty "+fx.base {
 		t.Fatalf("a standing agent: %+v %v", check, err)
 	}
 	remove(t, filepath.Join(fx.base, "mine"))
-	if refused, err := rt.Remove("stand", false); err != nil || refused != nil {
+	if refused, err := rt.Remove("stand", false, nil); err != nil || refused != nil {
 		t.Fatalf("a standing agent without work: %+v %v", refused, err)
+	}
+}
+
+// The caller knows whether the workspace is deleted, whatever agent directories there are.
+func TestTheCallerSaysWhetherTheWholeWorkspaceIsDeleted(t *testing.T) {
+	rt, _, fx := adhocRuntime(t)
+	for _, id := range []string{"one", "two"} {
+		if _, err := rt.Start(adhocStart(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forgotten, err := rt.worktrees.Ensure("forgotten", "external/forgotten") // no agent that somebody knows
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes, no := true, false
+	if check, err := rt.CleanupCheck("one", &yes); err != nil || !check.Clean() || !check.Whole {
+		t.Fatalf("nothing is there: %+v %v", check, err)
+	}
+	writeTestFile(t, filepath.Join(fx.base, "mine"), "")
+	writeTestFile(t, filepath.Join(forgotten, "its"), "")
+	runTestGit(t, forgotten, "commit", "--quiet", "--allow-empty", "-m", "its")
+	wrapper := rt.worktrees.WrapperName()
+	want := "dirty " + wrapper + " (agent forgotten)\ndirty " + fx.base + "\nunpushed 1 in " + wrapper + ` (agent forgotten) on "external/forgotten"`
+	if check, err := rt.CleanupCheck("one", &yes); err != nil || saidBy(check) != want || !check.Whole {
+		t.Fatalf("all of it is deleted: %+v %v, want %s", check, err, want)
+	}
+	if refused, err := rt.Remove("one", false, &yes); err != nil || refused == nil || saidBy(*refused) != want {
+		t.Fatalf("all of it is deleted: %+v %v", refused, err)
+	}
+	if check, err := rt.CleanupCheck("one", nil); err != nil || !check.Clean() || check.Whole {
+		t.Fatalf("not said, and others are there: %+v %v", check, err)
+	}
+	for _, id := range []string{"two", "forgotten"} {
+		if _, err := rt.Remove(id, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if check, err := rt.CleanupCheck("one", nil); err != nil || saidBy(check) != "dirty "+fx.base || check.Whole {
+		t.Fatalf("not said, and it is the last: %+v %v", check, err)
+	}
+	if check, err := rt.CleanupCheck("one", &no); err != nil || !check.Clean() || check.Whole {
+		t.Fatalf("the workspace stays: %+v %v", check, err)
+	}
+	if refused, err := rt.Remove("one", false, &no); err != nil || refused != nil {
+		t.Fatalf("the workspace stays: %+v %v", refused, err)
 	}
 }
 
