@@ -804,14 +804,15 @@ func (r *AgentRuntime) CleanupCheck(agentID string) (CleanupCheck, error) {
 	if err := r.requireExists(agentID); err != nil {
 		return CleanupCheck{}, err
 	}
-	return r.leftovers(agentID, r.IsStanding(agentID)).WithBusy(r.isBusy(agentID)), nil
+	return r.leftovers(agentID, r.IsStanding(agentID), r.isBusy(agentID)), nil
 }
 
 // leftovers is the git part of the check. The last agent also answers for the base clones, as they go with it. A
-// standing agent has nothing else.
-func (r *AgentRuntime) leftovers(agentID string, standing bool) CleanupCheck {
+// standing agent has nothing else. A busy one is refused anyway and asked about every few seconds, so the base clones, which
+// are many, are not read for it.
+func (r *AgentRuntime) leftovers(agentID string, standing, busy bool) CleanupCheck {
 	check := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}
-	if !r.othersThan(agentID) {
+	if !busy && !r.othersThan(agentID) {
 		check = r.worktrees.CleanupCheckOfLast(agentID, standing)
 	} else if !standing {
 		check = r.worktrees.CleanupCheck(agentID)
@@ -819,7 +820,7 @@ func (r *AgentRuntime) leftovers(agentID string, standing bool) CleanupCheck {
 	if !standing && r.configs != nil && r.configs.Dirty(agentID) {
 		check.Dirty = append(check.Dirty, AgentConfigRepository)
 	}
-	return check
+	return check.WithBusy(busy)
 }
 
 // othersThan tells whether the workspace has another agent, whether that one runs or not.
@@ -843,7 +844,7 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		r.configs.Sync(agentID)
 	}
 	if !force {
-		check := r.leftovers(agentID, standing).WithBusy(r.isBusyLocked(agentID))
+		check := r.leftovers(agentID, standing, r.isBusyLocked(agentID))
 		if !check.Clean() || check.Busy {
 			return &check, nil
 		}

@@ -295,6 +295,13 @@ func TestOnlyTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 	if check, err := rt.CleanupCheck("two"); err != nil || saidBy(check) != "dirty "+fx.base {
 		t.Fatalf("the last one: %+v %v", check, err)
 	}
+	// Refused in any case, and asked about every few seconds.
+	inFlight := rt.inFlight
+	rt.inFlight = func(string) bool { return true }
+	if check, err := rt.CleanupCheck("two"); err != nil || !check.Busy || saidBy(check) != "" {
+		t.Fatalf("the base clones are read for a busy agent: %+v %v", check, err)
+	}
+	rt.inFlight = inFlight
 	refused, err := rt.Remove("two", false)
 	if err != nil || refused == nil || saidBy(*refused) != "dirty "+fx.base || !rt.worktrees.Exists("two") {
 		t.Fatalf("the last one is removed: %+v %v", refused, err)
