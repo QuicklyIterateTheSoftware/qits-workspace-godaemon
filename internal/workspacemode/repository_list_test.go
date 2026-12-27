@@ -52,7 +52,7 @@ func newOutsideSubmodules(t *testing.T) *outsideSubmodules {
 		AutoPush: true,
 		Logger:   logger,
 	})
-	f.sync.SetStandingAgent(func() string { return "stand" })
+	f.sync.SetStandingAgents(func() []string { return []string{"stand"} })
 	return f
 }
 

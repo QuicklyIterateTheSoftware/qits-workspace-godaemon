@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,11 +136,11 @@ func TestCovOSOriginSyncDefaultsLoopsAndWarnings(t *testing.T) {
 
 	// Exercise default field initialization in NewOriginSync.
 	defSync := NewOriginSync(OriginSyncConfig{Worktrees: wt})
-	if defSync.getStandingAgent() != "" {
+	if len(defSync.getStandingAgents()) != 0 {
 		t.Fatal("expected empty standing agent")
 	}
-	defSync.SetStandingAgent(func() string { return "stand-1" })
-	if defSync.getStandingAgent() != "stand-1" {
+	defSync.SetStandingAgents(func() []string { return []string{"stand-1"} })
+	if !slices.Equal(defSync.getStandingAgents(), []string{"stand-1"}) {
 		t.Fatal("expected standing agent stand-1")
 	}
 	defSync.emit(Ack{})
@@ -236,7 +237,7 @@ func TestCovOSFetchAllTamperedFailureAndStandingFF(t *testing.T) {
 	mustGit(t, base, "config", "--unset", "core.sshCommand")
 
 	// Standing agent fast-forwards clean default branch.
-	s.SetStandingAgent(func() string { return "stand-1" })
+	s.SetStandingAgents(func() []string { return []string{"stand-1"} })
 	newHead := covOSCommitFile(t, seed, "ff.txt", "ff\n", "ff commit")
 	mustGit(t, seed, "push", "origin", "main")
 	if failures := s.FetchAll(); failures != 0 {
@@ -344,7 +345,7 @@ func TestCovOSPushCycleStandingWorktreeAndEdgeCases(t *testing.T) {
 		Now:            func() time.Time { return nowTime },
 		Logger:         slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	})
-	s.SetStandingAgent(func() string { return "standing-agent" })
+	s.SetStandingAgents(func() []string { return []string{"standing-agent"} })
 
 	if got := s.PushCycle(); len(got) != 0 {
 		t.Fatalf("expected 0 pushes without cred, got %+v", got)

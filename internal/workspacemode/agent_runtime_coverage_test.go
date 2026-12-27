@@ -731,8 +731,8 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	if err != nil || !started.Launched || started.Resumed {
 		t.Fatalf("unexpected standing start: %+v err=%v", started, err)
 	}
-	if rt.StandingAgentID() != "stand-1" {
-		t.Fatalf("StandingAgentID = %q", rt.StandingAgentID())
+	if !slices.Equal(rt.StandingAgentIDs(), []string{"stand-1"}) {
+		t.Fatalf("StandingAgentIDs = %q", rt.StandingAgentIDs())
 	}
 	if !rt.IsStanding("stand-1") {
 		t.Fatal("expected stand-1 to be standing")
@@ -782,8 +782,8 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 	if _, err := rt.Remove("stand-1", false, nil); err != nil {
 		t.Fatalf("standing remove failed: %v", err)
 	}
-	if rt.StandingAgentID() != "" {
-		t.Fatal("expected empty StandingAgentID after remove")
+	if len(rt.StandingAgentIDs()) != 0 {
+		t.Fatal("expected no StandingAgentIDs after remove")
 	}
 	_ = store
 }

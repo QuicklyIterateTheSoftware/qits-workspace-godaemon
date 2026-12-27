@@ -50,7 +50,7 @@ func TestOriginSyncInitialisesSubmoduleAddedAfterProvisioning(t *testing.T) {
 
 	wt := NewAgentWorktrees(base, filepath.Join(tmp, "agents"), "repo")
 	s := NewOriginSync(OriginSyncConfig{Worktrees: wt, ProvisionEnv: env})
-	s.SetStandingAgent(func() string { return "agent" })
+	s.SetStandingAgents(func() []string { return []string{"agent"} })
 	if failures := s.FetchAll(); failures != 0 {
 		t.Fatalf("FetchAll failures = %d", failures)
 	}

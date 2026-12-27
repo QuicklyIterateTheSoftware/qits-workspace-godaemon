@@ -157,7 +157,7 @@ func refusalKey(f *refusalFixture) string {
 
 func TestAStandingAgentsRefusedPushIsReported(t *testing.T) {
 	f := newRefusalFixture(t)
-	f.sync.SetStandingAgent(func() string { return "standing-agent" })
+	f.sync.SetStandingAgents(func() []string { return []string{"standing-agent"} })
 	base := f.sync.worktrees.Base()
 	item := filepath.Join(filepath.Dir(base), "worktrees", "qits-1", "wrapper")
 	if err := os.MkdirAll(filepath.Dir(item), 0o755); err != nil {

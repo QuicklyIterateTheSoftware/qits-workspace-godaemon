@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -115,8 +116,8 @@ type OriginSync struct {
 	spans            *telemetry.Spans
 	provisionEnv     ProvisionEnv
 
-	standingMu    sync.RWMutex
-	standingAgent func() string
+	standingMu     sync.RWMutex
+	standingAgents func() []string
 
 	fetchWake chan struct{}
 	pushWake  chan struct{}
@@ -129,6 +130,7 @@ type OriginSync struct {
 
 	stateMu  sync.Mutex
 	handled  map[string]string
+	pushers  map[string]string // the standing agent whose token pushed an item's branch last
 	failing  map[string]failingHead
 	refused  map[string]string // the head whose refusal was reported
 	warnings map[string]syncWarning
@@ -204,6 +206,7 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 		pushWake:         make(chan struct{}, 1),
 		stopCh:           make(chan struct{}),
 		handled:          make(map[string]string),
+		pushers:          make(map[string]string),
 		failing:          make(map[string]failingHead),
 		refused:          make(map[string]string),
 		warnings:         make(map[string]syncWarning),
@@ -211,19 +214,19 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 	}
 }
 
-// SetStandingAgent wires a lookup returning the active standing agent id (or "").
-func (s *OriginSync) SetStandingAgent(fn func() string) {
+// SetStandingAgents wires a lookup returning the active standing agents.
+func (s *OriginSync) SetStandingAgents(fn func() []string) {
 	s.standingMu.Lock()
-	s.standingAgent = fn
+	s.standingAgents = fn
 	s.standingMu.Unlock()
 }
 
-func (s *OriginSync) getStandingAgent() string {
+func (s *OriginSync) getStandingAgents() []string {
 	s.standingMu.RLock()
-	fn := s.standingAgent
+	fn := s.standingAgents
 	s.standingMu.RUnlock()
 	if fn == nil {
-		return ""
+		return nil
 	}
 	return fn()
 }
@@ -370,7 +373,7 @@ func (s *OriginSync) FetchAll() int {
 			OriginTagsRefspec)
 		if fetched.OK() {
 			s.cleared("fetch-failed:" + target.where)
-			if s.getStandingAgent() != "" && s.isBaseRepoTarget(target) {
+			if len(s.getStandingAgents()) > 0 && s.isBaseRepoTarget(target) {
 				s.fastForwardIfCleanDefaultBranch(target)
 			}
 		} else {
@@ -419,7 +422,7 @@ func (s *OriginSync) pushProject(w *AgentWorktrees) []AgentBranchPushed {
 	agentsRoot, _ := filepath.Abs(w.AgentsRoot())
 	baseAbs, _ := filepath.Abs(w.Base())
 	itemWorktreesRoot := itemWorktreesOf(baseAbs)
-	standingID := s.getStandingAgent()
+	standing := s.getStandingAgents()
 	repos := w.Repositories()
 
 	for _, repo := range repos {
@@ -442,7 +445,7 @@ func (s *OriginSync) pushProject(w *AgentWorktrees) []AgentBranchPushed {
 					pushed = append(pushed, *done)
 					s.emit(*done)
 				}
-			} else if standingID != "" && p != itemWorktreesRoot &&
+			} else if len(standing) > 0 && p != itemWorktreesRoot &&
 				strings.HasPrefix(p, itemWorktreesRoot+string(filepath.Separator)) {
 				rel, err := filepath.Rel(itemWorktreesRoot, p)
 				if err != nil {
@@ -450,7 +453,7 @@ func (s *OriginSync) pushProject(w *AgentWorktrees) []AgentBranchPushed {
 				}
 				parts := strings.Split(rel, string(filepath.Separator))
 				if len(parts) == 2 && !isSymlink(p) {
-					if done := s.pushIfNew(repoTarget(w, repo), standingID, wt.Branch, wt.Head); done != nil {
+					if done := s.pushOfItem(repoTarget(w, repo), standing, wt.Branch, wt.Head); done != nil {
 						pushed = append(pushed, *done)
 						s.emit(*done)
 					}
@@ -481,16 +484,83 @@ func (s *OriginSync) pushProject(w *AgentWorktrees) []AgentBranchPushed {
 	return pushed
 }
 
+// pushIfNew pushes head with the token of the agent, whose branch it is.
 func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) *AgentBranchPushed {
+	try := s.tryPush(target, agentID, branch, head, true)
+	if try.refused != nil {
+		try.refused()
+	}
+	return try.pushed
+}
+
+// pushOfItem is pushIfNew for the worktree of an item, which one of the standing agents holds. Which one is not known
+// here when workers share the workspace (qits-5553), but the git host lets only its token push the branch. So each is
+// tried, first the one that pushed the branch last. A refusal is told only when none could push: to that one, else to all.
+func (s *OriginSync) pushOfItem(target syncTarget, standing []string, branch, head string) *AgentBranchPushed {
+	if len(standing) == 1 {
+		return s.pushIfNew(target, standing[0], branch, head)
+	}
+	key := target.project + "\x00" + target.path + "\x00" + branch
+	last := s.pushers[key]
+	standing = slices.Clone(standing)
+	slices.SortStableFunc(standing, func(a, b string) int {
+		switch last {
+		case a:
+			return -1
+		case b:
+			return 1
+		}
+		return 0
+	})
+	refused, unsure := map[string]func(){}, false
+	for _, agentID := range standing {
+		try := s.tryPush(target, agentID, branch, head, false)
+		if try.pushed != nil {
+			s.pushers[key] = agentID
+		}
+		if try.settled {
+			return try.pushed
+		}
+		if try.refused != nil {
+			refused[agentID] = try.refused
+		}
+		unsure = unsure || try.unanswered
+	}
+	if unsure {
+		return nil // the one that got no answer may be the holder
+	}
+	if tell := refused[last]; tell != nil {
+		tell()
+		return nil
+	}
+	for _, agentID := range standing {
+		if tell := refused[agentID]; tell != nil {
+			tell()
+		}
+	}
+	return nil
+}
+
+// pushTry is what came of a push with one agent's token.
+type pushTry struct {
+	pushed     *AgentBranchPushed
+	settled    bool   // no other token is needed for this head
+	unanswered bool   // the host did not answer
+	refused    func() // logs and reports that the host refused it
+}
+
+// tryPush pushes head with the token of the agent, unless that is done, or waits after a failure. only: no other token
+// is tried after it.
+func (s *OriginSync) tryPush(target syncTarget, agentID, branch, head string, only bool) (try pushTry) {
 	key := agentID + "\x00" + target.project + "\x00" + target.path + "\x00" + branch
 	s.stateMu.Lock()
 	if s.handled[key] == head {
 		s.stateMu.Unlock()
-		return nil
+		return pushTry{settled: true}
 	}
 	if f, ok := s.failing[key]; ok && f.head == head && s.now().Before(f.retryAt) {
 		s.stateMu.Unlock()
-		return nil
+		return try
 	}
 	s.stateMu.Unlock()
 
@@ -499,7 +569,7 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		s.stateMu.Lock()
 		s.handled[key] = head
 		s.stateMu.Unlock()
-		return nil
+		return pushTry{settled: true}
 	}
 
 	env, ok := s.agentEnvironment(agentID)
@@ -509,14 +579,14 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 	}
 	if isJavaBlank(token) {
 		s.logger.Debug("not pushing branch: agent credential unknown", "branch", branch, "agentId", agentID)
-		return nil
+		return try
 	}
 	if tampered := GitConfigViolationsMulti(target.dir, target.origins); len(tampered) > 0 {
 		if s.warnDue("push:"+target.where, fmt.Sprint(tampered)) {
 			s.logger.Warn("not pushing: git config tampered", "reason", daemonlog.GitConfigTampered,
 				"repository", target.name, "target", target.where, "configKeys", gitConfigKeyNames(tampered))
 		}
-		return nil
+		return pushTry{settled: true}
 	}
 	s.cleared("push:" + target.where)
 	if !HasRef(target.dir, "refs/remotes/origin/"+branch) && s.givenUp(target, token, branch, head) {
@@ -525,7 +595,7 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		s.stateMu.Unlock()
 		s.logger.Info("not pushing a given-up branch back", "branch", branch,
 			"repository", target.name, "target", target.where, "agentId", agentID)
-		return nil
+		return pushTry{settled: true}
 	}
 
 	ctx, span := s.spans.Start(context.Background(), telemetry.Push,
@@ -534,7 +604,7 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 	res := s.Push(target.dir, map[string]string{AgentCredentialEnv: token}, branch)
 	if s.closed.Load() {
 		span.Cancel()
-		return nil
+		return pushTry{settled: true}
 	}
 	span.Set("result", res.Outcome.String())
 	subject := fmt.Sprintf("push-failed:%s:%s:%s", agentID, target.where, branch)
@@ -568,29 +638,37 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 			reason = daemonlog.PushNoAnswer
 		}
 		span.Set("failures", failures)
-		span.Fail(reason)
-		if s.warnDue(subject, res.Outcome.String()+" "+res.Message) {
-			s.logger.WarnContext(ctx, "push failed", "reason", reason, "branch", branch,
-				"repository", target.name, "target", target.where, "agentId", agentID,
-				"failures", failures, "retrySeconds", int(wait.Seconds()), "err", res.Message)
+		if res.Outcome == PushOutcomeRefused && !only {
+			span.Cancel() // the item can be another agent's
+		} else {
+			span.Fail(reason)
 		}
-	}
-	switch res.Outcome {
-	case PushOutcomeRefused:
-		s.reportRefused(key, PushRefused, target, agentID, branch, head, res.Reason)
-	case PushOutcomeDiverged:
-		s.reportRefused(key, PushDiverged, target, agentID, branch, head, res.Reason)
-	}
-	if res.Outcome == PushOutcomePushed {
-		return &AgentBranchPushed{
-			AgentID:     S(agentID),
-			Repository:  S(target.name),
-			Branch:      S(branch),
-			SHA:         S(head),
-			ProjectSlug: optStrPtr(target.project),
+		warn := func() {
+			if s.warnDue(subject, res.Outcome.String()+" "+res.Message) {
+				s.logger.WarnContext(ctx, "push failed", "reason", reason, "branch", branch,
+					"repository", target.name, "target", target.where, "agentId", agentID,
+					"failures", failures, "retrySeconds", int(wait.Seconds()), "err", res.Message)
+			}
 		}
+		if res.Outcome != PushOutcomeRefused {
+			warn()
+			return pushTry{unanswered: true}
+		}
+		return pushTry{refused: func() {
+			warn()
+			s.reportRefused(key, PushRefused, target, agentID, branch, head, res.Reason)
+		}}
 	}
-	return nil
+	if res.Outcome == PushOutcomeDiverged {
+		return pushTry{refused: func() { s.reportRefused(key, PushDiverged, target, agentID, branch, head, res.Reason) }}
+	}
+	return pushTry{settled: true, pushed: &AgentBranchPushed{
+		AgentID:     S(agentID),
+		Repository:  S(target.name),
+		Branch:      S(branch),
+		SHA:         S(head),
+		ProjectSlug: optStrPtr(target.project),
+	}}
 }
 
 // givenUp reports whether the git host keeps head as refs/qits/given-up/<branch>/<head>: the branch

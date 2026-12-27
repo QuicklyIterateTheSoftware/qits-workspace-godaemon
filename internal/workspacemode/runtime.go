@@ -554,14 +554,14 @@ func (r *Runtime) syncOrigin(worktrees *AgentWorktrees, projects *ProjectWorktre
 		Spans:          r.opts.Spans,
 		ProvisionEnv:   r.cfg.ProvisionEnv(),
 	})
-	sync.SetStandingAgent(func() string {
+	sync.SetStandingAgents(func() []string {
 		r.mu.RLock()
 		ag := r.agents
 		r.mu.RUnlock()
 		if ag == nil {
-			return ""
+			return nil
 		}
-		return ag.StandingAgentID()
+		return ag.StandingAgentIDs()
 	})
 	sync.Start()
 	return sync

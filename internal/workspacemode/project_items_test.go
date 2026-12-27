@@ -41,7 +41,7 @@ func TestAStandingAgentsWorkIsPushedInEveryProject(t *testing.T) {
 			t.Errorf("without a standing agent %s was pushed: %s", repository, at)
 		}
 	}
-	x.sync.SetStandingAgent(func() string { return "stand-1" })
+	x.sync.SetStandingAgents(func() []string { return []string{"stand-1"} })
 	pushed := x.sync.PushCycle()
 	for repository, head := range heads {
 		if at := branch(repository); at != head {
@@ -97,7 +97,7 @@ func TestAnItemsWorkInAnotherProjectIsLeftOver(t *testing.T) {
 	if said := left(); !strings.Contains(said, "ticket/other-4") {
 		t.Errorf("left %q", said)
 	}
-	x.sync.SetStandingAgent(func() string { return "stand-1" })
+	x.sync.SetStandingAgents(func() []string { return []string{"stand-1"} })
 	x.sync.PushCycle()
 	if said := left(); said != "" {
 		t.Errorf("left after the push %q", said)

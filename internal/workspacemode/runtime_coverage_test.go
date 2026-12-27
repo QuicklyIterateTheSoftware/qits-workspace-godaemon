@@ -248,8 +248,8 @@ func TestCovRTRunStartProvisionAndCallbacks(t *testing.T) {
 		if rt.originSync.agentEnvironment != nil {
 			_, _ = rt.originSync.agentEnvironment("rt-stand-1")
 		}
-		if rt.originSync.standingAgent != nil {
-			_ = rt.originSync.standingAgent()
+		if rt.originSync.standingAgents != nil {
+			_ = rt.originSync.standingAgents()
 		}
 	}
 	// Exercise Factory branch callbacks directly (wrapper branch + repoHead) when Factory runs.

@@ -270,6 +270,8 @@ in the workspace's own project. The desk's agents have none.
 A standing agent (a worker, a developer) has no worktree of its own: `qits worktree` makes one for each item, at
 `/workspace/base/worktrees/<item>/<repository>`, from the checkout of the item's project (qits-5421). Their branches are
 pushed with the agent's token as those of the own project are, and their project is fetched while there is one.
+Workers can share a workspace (qits-5553), and the daemon does not know which of them holds an item. The git host does: it
+tries the token of each, first of the one that pushed the branch last. A refusal is reported only when no token is let in.
 
 - `projects` on the start names them, and `PUT <base>/agent-worktrees/{agentId}/projects` adds more. Neither removes one.
 - The harness starts in the own project's worktree. No harness is confined to it, so nothing is set up for the others.

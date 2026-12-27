@@ -1010,16 +1010,18 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 	}, nil
 }
 
-// StandingAgentID returns the active standing agent id, or "".
-func (r *AgentRuntime) StandingAgentID() string {
+// StandingAgentIDs are the active standing agents, in the order of their ids: workers can share a workspace (qits-5553).
+func (r *AgentRuntime) StandingAgentIDs() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var ids []string
 	for id, a := range r.agents {
 		if a.standing {
-			return id
+			ids = append(ids, id)
 		}
 	}
-	return ""
+	slices.Sort(ids)
+	return ids
 }
 
 // IsStanding reports whether agentID is a standing project agent, which has no worktree.
