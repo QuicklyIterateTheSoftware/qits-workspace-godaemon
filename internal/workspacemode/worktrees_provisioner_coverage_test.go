@@ -174,7 +174,7 @@ func TestCovWPAgentWorktreesLifecycleSubmodulesAndChecks(t *testing.T) {
 
 	// Refresh origin with tampered config returns false.
 	mustGit(t, base, "config", "core.sshCommand", "echo bad")
-	if wt.refreshOrigin(wt.Repositories()[0], "ticket/t-1") {
+	if wt.refreshOrigin(wt.Repositories()[0], wt.Base(), "ticket/t-1", time.Time{}) {
 		t.Fatal("expected refreshOrigin false on tampered config")
 	}
 	// addWrapper with tampered config still succeeds (warns, skips fetch).

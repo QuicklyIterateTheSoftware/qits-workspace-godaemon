@@ -200,9 +200,21 @@ One broken submodule does not hide the others, although `git submodule status` a
 - The list of repositories looks at each checkout by itself. A broken one is not in it: the daemon neither fetches nor
   pushes it, installs no commit guard, and gives new agents no worktree of it. A WARN says which and why.
 - The cleanup check looks at every checkout the agent has, also at those that are not in that list. What it
-  cannot read is among the `dirty` ones with the reason, so the agent is not removed without `force`.
+  cannot read is among the `dirty` ones with the reason and what to do, so the agent is not removed without `force`.
 - A submodule whose origin could not be set to that of the project is named in a WARN and is not in the list
   either, until its origin is another one or the daemon starts again.
+
+A clone that the agent made itself is deleted with its worktree, so the check looks further there (qits-5468). A
+worktree of the base clone leaves its branches and stashes in the base clone; there only HEAD counts, as before.
+
+- Commits on every branch, tag and stash and on a detached HEAD count as `unpushed` when no remote-tracking ref has them.
+  For what is left the origin is asked once for its branches and tags, 15 seconds in all: a commit that a release tag of
+  the origin has is not the agent's. An origin that does not answer is named, and the agent stays.
+- A submodule's clone whose checkout is gone (`git submodule deinit`) is found by its git directory.
+- Clones in directories that git ignores, and beside the wrapper, are searched for by their `.git`: 50 000 directories or
+  3 seconds, the upper ones first. When that is not enough a WARN says so, and the agent is not kept for it.
+- A half clone that a killed git left is clean when it has no file, and no object that the origin's refs do not reach.
+- Not seen: commits that only the reflog has, bare clones in ignored directories, and what the limits cut off.
 
 ## Checkouts of the other projects
 

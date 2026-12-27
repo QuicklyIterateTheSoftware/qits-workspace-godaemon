@@ -268,9 +268,9 @@ func TestAnAgentWithWorkBehindABrokenSubmoduleIsNotRemoved(t *testing.T) {
 
 	// What git cannot read is not clean, wherever it is.
 	for why, path := range map[string]string{
-		"components/two (could not be read: its .git is no repository)": filepath.Join(modules, "two", "worktrees", "two", "HEAD"),
-		"components/two (could not be read: fatal: ":                    filepath.Join(modules, "two", "config"),
-		"the wrapper (could not be read: fatal: ":                       filepath.Join(f.base, ".git", "worktrees", "wrapper", "index"),
+		"components/two (could not be read: its .git is no repository; repair ": filepath.Join(modules, "two", "worktrees", "two", "HEAD"),
+		"components/two (could not be read: fatal: ":                            filepath.Join(modules, "two", "config"),
+		"the wrapper (could not be read: fatal: ":                               filepath.Join(f.base, ".git", "worktrees", "wrapper", "index"),
 	} {
 		text, err := os.ReadFile(path)
 		if err != nil {

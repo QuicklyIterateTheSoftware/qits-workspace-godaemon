@@ -49,7 +49,8 @@ type RepoState struct {
 	InReleaseCommits int
 	Pushed           bool
 
-	unread string // why git could not tell it
+	unread  string   // why git could not tell it
+	ignored []string // the ignored directories, if they were asked for
 }
 
 // The shapes of the API, as docs/openapi.yml has them.
@@ -475,8 +476,8 @@ func (w *AgentWorktrees) Status(agentID string) []RepoState {
 	return out
 }
 
-func repoWorktreeState(repo Repo, worktree string) RepoState {
-	status := Git(worktree, "--no-optional-locks", "status", "--porcelain=v2", "--branch", "--ignore-submodules=all")
+func repoWorktreeState(repo Repo, worktree string, statusArgs ...string) RepoState {
+	status := Git(worktree, append([]string{"--no-optional-locks", "status", "--porcelain=v2", "--branch", "--ignore-submodules=all"}, statusArgs...)...)
 	var branch *string
 	head := ""
 	dirty := false
@@ -489,7 +490,7 @@ func repoWorktreeState(repo Repo, worktree string) RepoState {
 				b := name
 				branch = &b
 			}
-		} else if !isJavaBlank(line) && !strings.HasPrefix(line, "#") {
+		} else if !isJavaBlank(line) && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "! ") {
 			dirty = true
 		}
 	}
@@ -524,6 +525,7 @@ func repoWorktreeState(repo Repo, worktree string) RepoState {
 		InReleaseCommits: inRelease,
 		Pushed:           pushed,
 		unread:           unread,
+		ignored:          ignoredDirs(status.Stdout),
 	}
 }
 
@@ -567,7 +569,8 @@ func parseGitCount(out GitOut) int {
 // CleanupCheck inspects uncommitted changes, unpushed commits, and in-release commits
 // across every repository in agentID's worktree, refreshing origin best-effort when commits
 // sit off the default branch. It looks at every checkout the agent has, also at those that the base clone's list
-// lacks. What it cannot read is dirty, with the reason: nobody can tell that nothing is lost there.
+// lacks, and at all refs of the clones that go with the worktree. What it cannot read is dirty, with the reason:
+// nobody can tell that nothing is lost there.
 func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 	dirty := []string{}
 	unpushed := []Leftover{}
@@ -576,29 +579,64 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 	if err != nil {
 		return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}
 	}
-	repos := w.Repositories()
-	listed := len(repos)
-	has, unread := submodulePaths(dir)
-	for _, path := range has {
-		if !slices.ContainsFunc(repos, func(r Repo) bool { return r.Path == path }) {
-			repos = append(repos, describeRepo(dir, path, w.wrapperName))
+	until := time.Now().Add(askOrigins)
+	unread := []string{}
+	cannotRead := func(path, why, how string) {
+		if text := notRead(path, why+"; "+how); !slices.Contains(unread, text) {
+			unread = append(unread, text)
 		}
 	}
-	for i, repo := range repos {
-		wt := dir
-		if !repo.Wrapper() {
-			wt = filepath.Join(dir, repo.Path)
+	seen := map[string]bool{} // git directories
+	// own adds what is only in a clone of the agent's own.
+	own := func(name, path, gitDir, how string) bool {
+		seen[gitDir] = true
+		left, asked, err := w.unheld(name, gitDir, until)
+		if err != nil {
+			cannotRead(path, err.Error(), how)
 		}
+		for _, l := range left {
+			if !asked {
+				l.Repository += " (its origin could not be asked)"
+			}
+			unpushed = append(unpushed, l)
+		}
+		return err == nil && len(left) == 0
+	}
+	ignored := []string{}
+	look := func(repo Repo, listed, submodule bool) {
+		wt := filepath.Join(dir, repo.Path)
 		if !hasGit(wt) {
-			continue
+			return
 		}
-		st := repoWorktreeState(repo, wt)
+		gitDir := namedGitDir(wt)
+		if ownClone(gitDir) && !isThere(gitDir, "index") && w.nothingIn(wt, until) {
+			seen[gitDir] = true
+			return
+		}
+		st := repoWorktreeState(repo, wt, "--ignored=matching")
 		if st.unread != "" {
-			unread = append(unread, notRead(repo.Path, st.unread))
-			continue
+			seen[gitDir] = true
+			cannotRead(repo.Path, st.unread, way(wt))
+			return
 		}
-		if i < listed && st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, V(st.Branch)) {
+		for _, sub := range st.ignored {
+			ignored = append(ignored, filepath.Join(wt, sub))
+		}
+		if ownClone(gitDir) {
+			if own(st.Repository, repo.Path, gitDir, way(wt)) {
+				st.InReleaseCommits += st.UnpushedCommits // held by a tag
+			}
+			st.UnpushedCommits = 0
+			if st.InReleaseCommits > 0 && recordedIn(wt, st.Head) {
+				st.InReleaseCommits = 0
+			} else if submodule && st.InReleaseCommits > 0 && w.refreshOrigin(repo, wt, V(st.Branch), until) {
+				st.InReleaseCommits = notOnDefaultCount(repo, wt)
+			}
+		} else if listed && st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, w.DirOf(repo), V(st.Branch), time.Time{}) {
 			st = repoWorktreeState(repo, wt)
+		}
+		if st.Dirty && ownClone(gitDir) && !isThere(gitDir, "index") {
+			st.Repository += " (git was killed while it made this checkout; delete " + wt + " if no file there was edited)"
 		}
 		if st.Dirty {
 			dirty = append(dirty, st.Repository)
@@ -610,7 +648,7 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 				Commits:    int64(st.UnpushedCommits),
 			})
 		}
-		if st.InReleaseCommits > 0 {
+		if submodule && st.InReleaseCommits > 0 {
 			inRelease = append(inRelease, Leftover{
 				Repository: st.Repository,
 				Branch:     st.Branch,
@@ -618,22 +656,68 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 			})
 		}
 	}
+	repos := w.Repositories()
+	for _, repo := range repos {
+		look(repo, true, true)
+	}
+	has, broken := submodulePaths(dir)
+	for _, path := range has {
+		if !slices.ContainsFunc(repos, func(r Repo) bool { return r.Path == path }) {
+			look(describeRepo(dir, path, w.wrapperName), false, true)
+		}
+	}
+	for _, b := range broken {
+		if wt := filepath.Join(dir, b.path); b.path == "" || !w.nothingIn(wt, until) {
+			cannotRead(b.path, b.why, way(wt))
+		}
+		seen[namedGitDir(filepath.Join(dir, b.path))] = true
+	}
+	// What else is in the agent's directory goes too, beside the wrapper and below what git ignores.
+	entries, _ := os.ReadDir(filepath.Dir(dir))
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != w.wrapperName {
+			ignored = append(ignored, filepath.Join(filepath.Dir(dir), e.Name()))
+		}
+	}
+	clones, all := checkoutsBelow(ignored, maxLookedInto, time.Now().Add(lookForClones))
+	if !all {
+		w.logger.Warn("not every ignored directory of an agent could be searched for clones; it is not known whether one is left in them",
+			"reason", daemonlog.Timeout, "agentId", agentID)
+	}
+	for _, clone := range clones {
+		// Packages can bring a .git that names nothing.
+		if path, err := filepath.Rel(dir, clone); err == nil && isThere(namedGitDir(clone)) && !seen[namedGitDir(clone)] {
+			look(Repo{Path: path, Name: path, DefaultBranch: DefaultBranchOf(clone)}, false, false)
+		}
+	}
+	// Clones without a checkout, after a git submodule deinit for example.
+	for _, path := range append([]string{""}, append(has, clones...)...) {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		for _, gitDir := range clonesBelow(namedGitDir(path)) {
+			if name := without(Basename(repoOriginURL(gitDir)), gitDir); !seen[gitDir] {
+				own(name, name, gitDir, "repair it, or delete it if nothing in it is needed")
+			}
+		}
+	}
 	slices.Sort(unread)
-	return CleanupCheck{Dirty: append(dirty, slices.Compact(unread)...), Unpushed: unpushed, InRelease: inRelease}
+	return CleanupCheck{Dirty: append(dirty, unread...), Unpushed: unpushed, InRelease: inRelease}
 }
 
-func (w *AgentWorktrees) refreshOrigin(repo Repo, branch string) bool {
-	repository := w.DirOf(repo)
+// refreshOrigin fetches repo's default branch, tags and branch into repository. It ends at the time until, the zero
+// time is no limit of its own.
+func (w *AgentWorktrees) refreshOrigin(repo Repo, repository, branch string, until time.Time) bool {
 	if tampered := GitConfigViolations(repository, repo.OriginURL); len(tampered) > 0 {
 		w.logger.Warn("not fetching repo: config tampered", "repository", repo.Name, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
 		return false
 	}
-	fetched := GitNetwork(repository, WorkspaceCredential(),
+	fetched := GitNetworkTimeout(repository, WorkspaceCredential(), timeLeft(until),
 		"fetch", "--quiet", "origin",
 		"+refs/heads/"+repo.DefaultBranch+":refs/remotes/origin/"+repo.DefaultBranch,
 		OriginTagsRefspec).OK()
 	if branch != "" && branch != repo.DefaultBranch {
-		if GitNetwork(repository, WorkspaceCredential(),
+		if GitNetworkTimeout(repository, WorkspaceCredential(), timeLeft(until),
 			"fetch", "--quiet", "origin",
 			"+refs/heads/"+branch+":refs/remotes/origin/"+branch).OK() {
 			fetched = true
@@ -671,7 +755,10 @@ func (w *AgentWorktrees) Remove(agentID string) error {
 		}
 		repository := w.DirOf(repo)
 		if _, err := os.Stat(filepath.Join(wt, ".git")); err == nil {
-			branch := Git(wt, "symbolic-ref", "--quiet", "--short", "HEAD")
+			branch := GitOut{Exit: 1}
+			if !ownClone(gitDirOf(wt)) { // the base clone can have a branch of that name, with other work
+				branch = Git(wt, "symbolic-ref", "--quiet", "--short", "HEAD")
+			}
 			if removed := Git(repository, "worktree", "remove", "--force", wt); !removed.OK() {
 				_ = os.RemoveAll(wt)
 			}

@@ -2552,7 +2552,7 @@ components:
           items: {type: string}
           description: |
             The repositories with uncommitted changes, by name, and those that could not be read, by
-            path and with the reason.
+            path, with the reason and what to do about it.
         unpushed:
           type: array
           items: {$ref: "#/components/schemas/UnpushedWork"}
@@ -2575,10 +2575,14 @@ components:
         repository: {type: string}
         branch:
           type: [string, "null"]
-          description: Null for a commit on a detached HEAD, which is never pushed.
+          description: |
+            Null for a commit on a detached HEAD, which is never pushed. In a clone the agent made
+            itself it can also be `stash`, or `tag` and the tag's name.
         commits:
           type: integer
-          description: Commits on HEAD in this state.
+          description: |
+            Commits on HEAD in this state; in a clone the agent made itself those on any ref. A
+            stash is two or three commits.
     AgentImage:
       type: object
       required: [path]
