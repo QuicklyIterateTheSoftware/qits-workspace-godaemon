@@ -18,7 +18,9 @@ import (
 )
 
 // CapabilityVersion is the capability announced in Hello frames (DaemonProtocol.CAPABILITY_VERSION).
-const CapabilityVersion = 14
+//
+// 15: several workers can share the workspace (qits-5553). qits-workspaces puts no second one beside an older daemon.
+const CapabilityVersion = 15
 
 // TunnelCapabilityVersion is the first capability whose daemon serves a reverse-tunnel stream.
 const TunnelCapabilityVersion = 4

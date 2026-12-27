@@ -150,8 +150,8 @@ func TestCodecBuiltFramesMatchJavaFixtures(t *testing.T) {
 }
 
 func TestCodecNullVsEmptyStringAndCapabilityVersion(t *testing.T) {
-	if CapabilityVersion != 14 {
-		t.Fatalf("CapabilityVersion = %d, want 14", CapabilityVersion)
+	if CapabilityVersion != 15 {
+		t.Fatalf("CapabilityVersion = %d, want 15", CapabilityVersion)
 	}
 	h := Hello{
 		WorkspaceID:       S(""),
@@ -162,7 +162,7 @@ func TestCodecNullVsEmptyStringAndCapabilityVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"type":"hello","workspaceId":"","repoId":null,"branch":null,"parent":null,"capabilityVersion":14,"daemonVersion":null,"daemonBuildTime":null}`
+	want := `{"type":"hello","workspaceId":"","repoId":null,"branch":null,"parent":null,"capabilityVersion":15,"daemonVersion":null,"daemonBuildTime":null}`
 	if string(encoded) != want {
 		t.Errorf("\n got %s\nwant %s", encoded, want)
 	}

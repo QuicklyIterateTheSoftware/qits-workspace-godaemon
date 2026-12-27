@@ -96,6 +96,14 @@ func classifyRemoteRejection(status string, host []string) pushRejection {
 	return rejectionRefused
 }
 
+// The host's words for a branch that is not the agent's. A commit subject in a refusal cannot begin like it.
+var outOfScopeLine = regexp.MustCompile(`(?m)^(refs/\S+: )?(refused with the whole push, because )?refs/\S+ is outside the push scope`)
+
+// isOutOfScope: the refusal, as pushRefusalReason has it, is of the token and not of what was pushed.
+func isOutOfScope(reason string) bool {
+	return outOfScopeLine.MatchString(reason) || strings.Contains(reason, forbiddenAnswerMark)
+}
+
 // pushOutputLines parts what the host wrote ("remote:" taken off) from git's own lines. Blank lines
 // are left out.
 func pushOutputLines(output string) (host, own []string) {

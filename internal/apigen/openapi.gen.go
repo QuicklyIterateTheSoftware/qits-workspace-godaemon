@@ -1309,6 +1309,8 @@ type UnpushedWork struct {
 	Commits int64 `json:"commits"`
 	// The project of the repository; left out for the workspace's own.
 	ProjectSlug string `json:"projectSlug,omitempty"`
+	// The worktree that has the branch of a base clone checked out; left out when none has.
+	Worktree string `json:"worktree,omitempty"`
 }
 
 // AgentProjects is the document's schema.

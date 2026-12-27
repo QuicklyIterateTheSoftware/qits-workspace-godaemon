@@ -130,7 +130,8 @@ type OriginSync struct {
 
 	stateMu  sync.Mutex
 	handled  map[string]string
-	pushers  map[string]string // the standing agent whose token pushed an item's branch last
+	pushers  map[string]string  // the standing agent whose token pushed an item's branch last
+	tried    map[string]pushTry // what came last of a token that is not the only one
 	failing  map[string]failingHead
 	refused  map[string]string // the head whose refusal was reported
 	warnings map[string]syncWarning
@@ -207,6 +208,7 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 		stopCh:           make(chan struct{}),
 		handled:          make(map[string]string),
 		pushers:          make(map[string]string),
+		tried:            make(map[string]pushTry),
 		failing:          make(map[string]failingHead),
 		refused:          make(map[string]string),
 		warnings:         make(map[string]syncWarning),
@@ -495,7 +497,7 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 
 // pushOfItem is pushIfNew for the worktree of an item, which one of the standing agents holds. Which one is not known
 // here when workers share the workspace (qits-5553), but the git host lets only its token push the branch. So each is
-// tried, first the one that pushed the branch last. A refusal is told only when none could push: to that one, else to all.
+// tried, first the one that pushed the branch last. A refusal is told only when none could push (toldOf).
 func (s *OriginSync) pushOfItem(target syncTarget, standing []string, branch, head string) *AgentBranchPushed {
 	if len(standing) == 1 {
 		return s.pushIfNew(target, standing[0], branch, head)
@@ -512,7 +514,8 @@ func (s *OriginSync) pushOfItem(target syncTarget, standing []string, branch, he
 		}
 		return 0
 	})
-	refused, unsure := map[string]func(){}, false
+	var tries []pushTry
+	unsure, fresh := false, false
 	for _, agentID := range standing {
 		try := s.tryPush(target, agentID, branch, head, false)
 		if try.pushed != nil {
@@ -521,45 +524,92 @@ func (s *OriginSync) pushOfItem(target syncTarget, standing []string, branch, he
 		if try.settled {
 			return try.pushed
 		}
-		if try.refused != nil {
-			refused[agentID] = try.refused
-		}
-		unsure = unsure || try.unanswered
+		unsure = unsure || try.answer == notAnswered
+		fresh = fresh || try.fresh
+		tries = append(tries, try)
 	}
-	if unsure {
-		return nil // the one that got no answer may be the holder
-	}
-	if tell := refused[last]; tell != nil {
-		tell()
-		return nil
-	}
-	for _, agentID := range standing {
-		if tell := refused[agentID]; tell != nil {
-			tell()
+	if fresh {
+		for _, try := range toldOf(tries, last, unsure) {
+			try.refused()
 		}
 	}
 	return nil
 }
 
+// toldOf are the tries whose agents hear that the host refused the branch. Nobody hears of it who may have nothing to do
+// with it, or it would go and repair the worktree of another.
+func toldOf(tries []pushTry, last string, unsure bool) []pushTry {
+	with := func(a pushAnswer) (out []pushTry) {
+		for _, try := range tries {
+			if try.answer == a {
+				out = append(out, try)
+			}
+		}
+		return out
+	}
+	if holders := with(refusedHolder); len(holders) > 0 {
+		return holders
+	}
+	if unsure {
+		return nil // the one that got no answer may be the holder
+	}
+	told := with(divergedPush)
+	if len(told) == 0 {
+		told = with(outOfScope)
+	}
+	if i := slices.IndexFunc(told, func(try pushTry) bool { return try.agentID == last }); i >= 0 {
+		return told[i : i+1]
+	}
+	return told
+}
+
+type pushAnswer int
+
+const (
+	notAnswered   pushAnswer = iota // or not asked yet
+	outOfScope                      // the branch is not the agent's
+	divergedPush                    // git says so before the host looks at the token
+	refusedHolder                   // the host lets the agent push the branch, but not this
+)
+
 // pushTry is what came of a push with one agent's token.
 type pushTry struct {
-	pushed     *AgentBranchPushed
-	settled    bool   // no other token is needed for this head
-	unanswered bool   // the host did not answer
-	refused    func() // logs and reports that the host refused it
+	agentID, head string
+	pushed        *AgentBranchPushed
+	settled       bool // no other token is needed for this head
+	fresh         bool // the host was asked now, not in an earlier cycle
+	answer        pushAnswer
+	refused       func() // logs and reports that the host refused it
 }
 
 // tryPush pushes head with the token of the agent, unless that is done, or waits after a failure. only: no other token
 // is tried after it.
 func (s *OriginSync) tryPush(target syncTarget, agentID, branch, head string, only bool) (try pushTry) {
 	key := agentID + "\x00" + target.project + "\x00" + target.path + "\x00" + branch
+	if !only {
+		defer func() {
+			if try.answer != notAnswered || try.fresh {
+				earlier := try
+				earlier.fresh = false
+				s.tried[key] = earlier
+			} else if try.settled {
+				delete(s.tried, key)
+			}
+		}()
+	}
 	s.stateMu.Lock()
 	if s.handled[key] == head {
 		s.stateMu.Unlock()
+		if earlier, ok := s.tried[key]; ok && !only && earlier.head == head {
+			return earlier // diverged
+		}
 		return pushTry{settled: true}
 	}
 	if f, ok := s.failing[key]; ok && f.head == head && s.now().Before(f.retryAt) {
 		s.stateMu.Unlock()
+		if earlier, ok := s.tried[key]; ok && !only && earlier.head == head {
+			return earlier
+		}
 		return try
 	}
 	s.stateMu.Unlock()
@@ -652,15 +702,19 @@ func (s *OriginSync) tryPush(target syncTarget, agentID, branch, head string, on
 		}
 		if res.Outcome != PushOutcomeRefused {
 			warn()
-			return pushTry{unanswered: true}
+			return pushTry{agentID: agentID, head: head, fresh: true}
 		}
-		return pushTry{refused: func() {
+		answer := refusedHolder
+		if isOutOfScope(res.Reason) {
+			answer = outOfScope
+		}
+		return pushTry{agentID: agentID, head: head, fresh: true, answer: answer, refused: func() {
 			warn()
 			s.reportRefused(key, PushRefused, target, agentID, branch, head, res.Reason)
 		}}
 	}
 	if res.Outcome == PushOutcomeDiverged {
-		return pushTry{refused: func() { s.reportRefused(key, PushDiverged, target, agentID, branch, head, res.Reason) }}
+		return pushTry{agentID: agentID, head: head, fresh: true, answer: divergedPush, refused: func() { s.reportRefused(key, PushDiverged, target, agentID, branch, head, res.Reason) }}
 	}
 	return pushTry{settled: true, pushed: &AgentBranchPushed{
 		AgentID:     S(agentID),

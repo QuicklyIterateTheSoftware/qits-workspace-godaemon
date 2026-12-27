@@ -104,3 +104,71 @@ func TestABranchThatNoWorkerMayPushIsToldToAll(t *testing.T) {
 		t.Fatalf("told %q", told)
 	}
 }
+
+// The one that holds the item got no answer yet, or another one: the other worker hears nothing.
+func TestARefusalForScopeIsNotToldToAnotherThanTheHolder(t *testing.T) {
+	t.Run("the holder waits", func(t *testing.T) {
+		f := twoWorkers(t)
+		f.hostLetsPush(map[string]string{"qits-1": "token-of-worker-b"})
+		covOSCommitFile(t, f.item("qits-1"), "one.txt", "one", "one")
+		clock := f.now
+		f.sync.now = func() time.Time { return clock }
+		head := filepath.Join(f.origin, "HEAD")
+		away := true
+		f.sync.agentEnvironment = func(id string) (map[string]string, bool) {
+			if id == "worker-b" && away { // its push takes 12 s and finds the host away
+				clock = clock.Add(12 * time.Second)
+				_ = os.Rename(head, head+".away")
+			}
+			return map[string]string{AgentCredentialEnv: "token-of-" + id}, true
+		}
+		f.sync.PushCycle()
+		away = false
+		if err := os.Rename(head+".away", head); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(20 * time.Second) // the other one is due again, the holder is not
+		f.sync.PushCycle()
+		if got := f.refusals(); len(got) != 0 {
+			t.Fatalf("told %s: %s", V(got[0].AgentID), V(got[0].Reason))
+		}
+		clock = clock.Add(OriginFailureBackoffMax)
+		if pushed := f.sync.PushCycle(); len(pushed) != 1 || V(pushed[0].AgentID) != "worker-b" || len(f.refusals()) != 0 {
+			t.Fatalf("pushed %+v, refused %+v", pushed, f.refusals())
+		}
+	})
+	t.Run("the holder's commit is refused", func(t *testing.T) {
+		f := twoWorkers(t)
+		hook := filepath.Join(f.origin, "hooks", "pre-receive")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\nread old new ref\n[ \"$QITS_TOKEN\" = token-of-worker-b ] && "+
+			"echo \"$ref: commit message matches no accepted form; x is outside the push scope\" >&2 || echo \"$ref is outside the push scope: no\" >&2\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		covOSCommitFile(t, f.item("qits-1"), "one.txt", "one", "one")
+		f.sync.PushCycle()
+		if got := f.refusals(); len(got) != 1 || V(got[0].AgentID) != "worker-b" || !strings.Contains(V(got[0].Reason), "commit message") {
+			t.Fatalf("told %+v", got)
+		}
+	})
+}
+
+// A branch with an odd name does not tell whose commits it has, but its worktree does.
+func TestTheCheckNamesTheWorktreeOfABranch(t *testing.T) {
+	f := twoWorkers(t)
+	dir := f.item("qits-1")
+	mustGit(t, dir, "switch", "-c", "fix-foo")
+	covOSCommitFile(t, dir, "one.txt", "one", "one")
+	mustGit(t, f.sync.worktrees.Base(), "branch", "no-worktree", "fix-foo")
+	covOSCommitFile(t, dir, "two.txt", "two", "two")
+	work := f.sync.worktrees.lookIntoBase(time.Now().Add(5*time.Second), func() map[string]bool { return nil })
+	got := map[string]string{}
+	for _, l := range work.unpushed {
+		got[V(l.Branch)] = l.Worktree
+	}
+	if at, ok := got["no-worktree"]; got["fix-foo"] != dir || at != "" || !ok {
+		t.Fatalf("%q", got)
+	}
+}

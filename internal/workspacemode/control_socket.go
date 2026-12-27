@@ -32,7 +32,7 @@ type ControlSocketHandlers struct {
 }
 
 // ControlSocket manages the persistent outbound WebSocket control connection
-// (CapabilityVersion = 14) and reverse HTTP tunnel manager.
+// (CapabilityVersion = 15) and reverse HTTP tunnel manager.
 //
 // 1:1 port of Java's ControlSocket's framing, sticky buffering, and dispatch.
 type ControlSocket struct {

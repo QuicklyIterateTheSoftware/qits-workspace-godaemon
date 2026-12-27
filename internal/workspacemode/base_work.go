@@ -161,11 +161,11 @@ func (w *AgentWorktrees) lookAt(c baseCheckout, until time.Time, checked func() 
 			work.dirty = append(work.dirty, name)
 		}
 	}
-	holders := map[string]string{} // by branch
+	holders := map[string]worktreeOf{} // by branch
 	if clone {
 		for _, wt := range worktreesOf(c.gitDir) {
 			if wt.branch != "" {
-				holders[wt.branch] = wt.gitDir
+				holders[wt.branch] = wt
 			}
 			// Those in an agent's directory are its own, and its own check looks at them.
 			if !strings.HasPrefix(wt.dir, w.agentsRoot+"/") && filepath.Clean(namedGitDir(wt.dir)) == wt.gitDir {
@@ -175,7 +175,7 @@ func (w *AgentWorktrees) lookAt(c baseCheckout, until time.Time, checked func() 
 	}
 	left, err := onlyHere(name, c.gitDir, clone)
 	others := func(l Leftover) bool {
-		holder := holders[V(l.Branch)]
+		holder := holders[V(l.Branch)].gitDir
 		return holder != "" && checked()[holder]
 	}
 	if left = slices.DeleteFunc(left, others); err == nil && slices.ContainsFunc(left, func(l Leftover) bool { return V(l.Branch) != inStash }) {
@@ -188,6 +188,9 @@ func (w *AgentWorktrees) lookAt(c baseCheckout, until time.Time, checked func() 
 	}
 	if err != nil {
 		unread(err.Error())
+	}
+	for i, l := range left { // or nobody could tell whose they are when the branch has an odd name
+		left[i].Worktree = holders[V(l.Branch)].dir
 	}
 	work.unpushed = left
 	return work, more

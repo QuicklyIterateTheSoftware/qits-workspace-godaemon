@@ -2690,6 +2690,9 @@ components:
         projectSlug:
           type: string
           description: The project of the repository; left out for the workspace's own.
+        worktree:
+          type: string
+          description: The worktree that has the branch of a base clone checked out; left out when none has.
     AgentProjects:
       type: object
       required: [projects]
