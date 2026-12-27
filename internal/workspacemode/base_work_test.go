@@ -151,6 +151,11 @@ func TestTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 			a.git(a.other, "worktree", "add", "--quiet", "-b", "ticket/x", filepath.Join(a.base, "worktrees/x/other"))
 			writeTestFile(a.t, filepath.Join(a.base, "worktrees/x/other/m"), "")
 		}, "dirty %b/worktrees/x/other"},
+		"a worktree anywhere else": {func(a *lastAgent) {
+			d := filepath.Join(filepath.Dir(a.base), "wt/x")
+			a.git(a.other, "worktree", "add", "--quiet", "--detach", d)
+			writeTestFile(a.t, filepath.Join(d, "m"), "")
+		}, "dirty %b/../wt/x"},
 		"a branch in a worktree beside": {func(a *lastAgent) {
 			a.git(a.other, "worktree", "add", "--quiet", "-b", "ticket/x", filepath.Join(a.base, "worktrees/x/other"))
 			a.commit(filepath.Join(a.base, "worktrees/x/other"), "m")
@@ -268,6 +273,7 @@ func TestTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 			a.logs.Reset()
 			c.do(a)
 			want := strings.NewReplacer("%w", a.whole, "%p", a.part, "%u", a.webui, "%o", a.other, "%b", a.base).Replace(c.want)
+			want = strings.ReplaceAll(want, a.base+"/..", filepath.Dir(a.base))
 			said := saidBy(a.wt.CleanupCheckOfLast("a1", false))
 			once := !strings.Contains(said, "\n") || strings.Contains(want, "could not be read") // the agent's worktree neither
 			if c.want == "" && said != "" || !strings.Contains(said, want) || !once {

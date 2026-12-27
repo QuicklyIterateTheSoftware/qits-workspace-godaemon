@@ -15,8 +15,7 @@ import (
 )
 
 // The base clones are deleted with the workspace, which ends with its last agent (qits-5499). So the check of that one also
-// looks for work in them: in every wrapper with its submodules, and in the worktrees that qits worktree makes beside
-// them. A false alarm would keep every workspace from ending, so nothing counts that the filling, the start or a fetch
+// looks for work in them: in every wrapper with its submodules, and in their worktrees, wherever those are. A false alarm would keep every workspace from ending, so nothing counts that the filling, the start or a fetch
 // can leave: only edited files, commits on a local branch, stashes, and commits on a detached HEAD that were made here.
 
 // looksAtOnce is how many checkouts are looked at at once.
@@ -54,11 +53,6 @@ func (w *AgentWorktrees) wrappers() []*repositoryList {
 		lists = append(lists, list)
 	}
 	return lists
-}
-
-// worktreesRoot is where qits worktree makes its worktrees, beside the checkout.
-func (w *AgentWorktrees) worktreesRoot() string {
-	return filepath.Join(filepath.Dir(w.base), "worktrees") + "/"
 }
 
 // lookIntoBase looks at everything in the base clones, and asks origins until the time until. checked waits for the
@@ -173,7 +167,7 @@ func (w *AgentWorktrees) lookAt(c baseCheckout, until time.Time, checked func() 
 				holders[wt.branch] = wt.gitDir
 			}
 			// Those in an agent's directory are its own, and its own check looks at them.
-			if strings.HasPrefix(wt.dir, w.worktreesRoot()) && filepath.Clean(namedGitDir(wt.dir)) == wt.gitDir {
+			if !strings.HasPrefix(wt.dir, w.agentsRoot+"/") && filepath.Clean(namedGitDir(wt.dir)) == wt.gitDir {
 				more = append(more, baseCheckout{wt.dir, wt.gitDir, c.origin})
 			}
 		}
