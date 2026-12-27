@@ -312,6 +312,23 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
   - A harness that runs keeps its directory. `agent.json` holds the project's slug, for the file and view routes
     after a restart of the daemon.
 
+## Reading a command's log (qits-5544)
+
+`GET …/commands/{commandId}/log` answers all lines the log has, up to 16 MiB of each channel, with a
+`cursor`. A caller that sends it back as `?cursor=` gets only what came since, with `reset: false`; it adds
+these lines to what it has. With `reset: true` the lines take the place of what it has. The Chat tab of the
+web app reads a running agent's transcript so, every 3 seconds.
+
+- A cursor counts the lines in the order they were appended (`CommandLogBuffer.Read`), not by `sequence`:
+  the error lines of a chat's output have lower sequences than its transcript, and an import starts the
+  sequences again. It is opaque; do not build or read one.
+- It ends, and the next answer is a reset, when the transcript was cleared for an import (at the agent's exit,
+  or when its file was replaced), when a chat changes from its plain output to its transcript, for another
+  `channel` or `severity`, for another command, and when a line after it was dropped for lack of room.
+- Lines dropped after the caller got them need no reset: the caller may have more than the log.
+- A line in a log is never changed. A line of the transcript is appended when it is complete, and it is
+  redacted before that. A secret learned later masks older lines only with the next import.
+
 ## Memory files
 
 Claude Code keeps its memory in `<claude mount>/.claude/projects/<folder>/memory/*.md`, on the sessions volume

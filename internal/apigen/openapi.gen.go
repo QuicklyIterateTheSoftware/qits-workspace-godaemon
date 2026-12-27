@@ -511,11 +511,20 @@ func (e *AgentSessionSource) UnmarshalText(text []byte) (err error) {
 // CommandLog is the document's schema.
 type CommandLog struct {
 	Lines []CommandLogLine `json:"lines"`
+	// Opaque. Send it with the next call of the same `channel` and `severity`, to get only what
+	// is new. Always there, but for a daemon from before it (qits-5544).
+	Cursor string `json:"cursor,omitempty"`
+	// `true`: `lines` is all there is and takes the place of what the caller has, as after an
+	// import of the transcript or when lines the caller never got were dropped. `false`: `lines`
+	// is what came since the cursor; add it to what is there and put all in order by `sequence`,
+	// as a new line of a chat can have a lower one. Missing means `true`.
+	Reset *bool `json:"reset,omitempty"`
 }
 
 // CommandLogLine is the document's schema.
 type CommandLogLine struct {
-	// The monotonic per-command ordinal, assigned at capture. The stable sort key.
+	// The per-command ordinal, assigned at capture. The stable sort key. An import of the
+	// transcript gives its lines new ones from the start.
 	Sequence int64      `json:"sequence"`
 	Channel  LogChannel `json:"channel"`
 	// The raw line, which may contain ANSI escapes.
@@ -1551,6 +1560,16 @@ func (c GetCommandLogCall) Severity() (LogSeverity, error) {
 func (c GetCommandLogCall) Channel() (LogChannel, error) {
 	return apicall.OrZero(c.isGetCommandLogCall, "query", "channel", ParseLogChannel)
 }
+
+// Cursor is the query parameter cursor. The `cursor` of the answer the caller has
+// (qits-5544): only the lines after it are sent, with `reset: false`. A cursor that fits the
+// pattern but is not one of this log as it is now gets all lines, with `reset: true`;
+// anything else is a `400`. A daemon from before this parameter ignores it and answers all
+// lines, without `cursor` and `reset`.
+func (c GetCommandLogCall) Cursor() string { return c.isGetCommandLogCall.Text("query", "cursor") }
+
+// HasCursor reports whether the call has the parameter cursor, be it empty.
+func (c GetCommandLogCall) HasCursor() bool { return c.isGetCommandLogCall.Given("query", "cursor") }
 
 // GetCommandLogAnswer is an answer of getCommandLog. Only the functions below make one.
 type GetCommandLogAnswer struct{ isGetCommandLogAnswer apicall.Answer }

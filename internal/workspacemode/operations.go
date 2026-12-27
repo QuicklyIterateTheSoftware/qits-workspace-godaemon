@@ -161,21 +161,25 @@ func (a *WorkspaceAPI) GetCommand(_ context.Context, call apigen.GetCommandCall)
 
 func (a *WorkspaceAPI) GetCommandLog(_ context.Context, call apigen.GetCommandLogCall) (apigen.GetCommandLogAnswer, error) {
 	service, _ := a.commandService()
-	lines, err := func() ([]commands.CommandLogLine, error) {
+	page, err := func() (none commands.LogPage, _ error) {
 		given, wrong := call.Severity()
 		severity, err := filter(wrong, given, commands.ParseLogSeverity)
 		if err != nil {
-			return nil, err
+			return none, err
 		}
 		from, wrong := call.Channel()
 		channel, err := filter(wrong, from, commands.ParseLogChannel)
 		if err != nil {
-			return nil, err
+			return none, err
 		}
-		return service.Log(call.CommandID(), severity, channel)
+		cursor := call.Cursor()
+		if isJavaBlank(cursor) {
+			cursor = ""
+		}
+		return service.Log(call.CommandID(), commands.LogQuery{Severity: severity, Channel: channel, Cursor: cursor})
 	}()
 	return refusals[apigen.GetCommandLogAnswer]{400: apigen.GetCommandLog400, 404: apigen.GetCommandLog404}.of(
-		apigen.GetCommandLog200(commands.ToCommandLogResponse(lines)), err)
+		apigen.GetCommandLog200(commands.ToCommandLogResponse(page)), err)
 }
 
 func (a *WorkspaceAPI) TerminateCommand(_ context.Context, call apigen.TerminateCommandCall) (none apigen.TerminateCommandAnswer, _ error) {
