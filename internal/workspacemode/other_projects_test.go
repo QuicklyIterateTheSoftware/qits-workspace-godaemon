@@ -180,7 +180,7 @@ func TestOnlyThePlatformsOwnProjectHasTheOthers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rt.checkOutOtherProjects()
+		rt.checkOutOtherProjects(nil)
 		if got := rt.otherProjects != nil; got != want {
 			t.Errorf("%q: %v", repository, got)
 		}

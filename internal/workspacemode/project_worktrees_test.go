@@ -46,6 +46,7 @@ func (x *manyProjects) restart() {
 	x.t.Helper()
 	x.rt, _, _, _, _ = covARNewHarness(x.t, x.fx, nil, nil, false)
 	own := NewAgentWorktrees(x.path("whole"), x.fx.agentsRoot, "whole-whole")
+	own.Filled()
 	x.rt.worktrees, x.rt.projects = own, NewProjectWorktrees(own, "whole", x.bases, "file://"+x.git, nil)
 	x.api = NewWorkspaceAPI(nil)
 	x.api.WireWorktrees(own, nil)
@@ -90,7 +91,7 @@ func (x *manyProjects) commit(dir string) string {
 
 func (x *manyProjects) check() CleanupCheck {
 	x.t.Helper()
-	check, err := x.rt.CleanupCheck("agent-1")
+	check, err := x.rt.CleanupCheck("agent-1", nil)
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -227,8 +228,10 @@ func TestAProjectWithoutAWorktreeStopsNoStart(t *testing.T) {
 			if there(x.agent("linked-linked")) || there(filepath.Join(outside(x), ".git")) || there(x.path("other", ".git/worktrees")) {
 				t.Error("a worktree was made")
 			}
-			if check := x.check(); !check.Clean() || check.Busy {
-				t.Errorf("%+v", check)
+			// The base clones, which are broken here on purpose, are the last agent's to answer for otherwise.
+			stays := false
+			if check, err := x.rt.CleanupCheck("agent-1", &stays); err != nil || !check.Clean() || check.Busy {
+				t.Errorf("%+v %v", check, err)
 			}
 		})
 	}
@@ -349,7 +352,7 @@ func TestWorkInAnotherProjectKeepsTheAgent(t *testing.T) {
 			if c.unpushed != "" && (len(check.Unpushed) != 1 || check.Unpushed[0].Repository != c.unpushed || check.Unpushed[0].ProjectSlug != "other") {
 				t.Errorf("unpushed: %+v", check.Unpushed)
 			}
-			if refused, err := x.rt.Remove("agent-1", false); err != nil || refused == nil || !there(x.agent("other-other")) {
+			if refused, err := x.rt.Remove("agent-1", false, nil); err != nil || refused == nil || !there(x.agent("other-other")) {
 				t.Errorf("removed: %+v, %v", refused, err)
 			}
 			if view, err := x.rt.View("agent-1"); err != nil || !toAgentWorktreeJSON(view).Dirty && !toAgentWorktreeJSON(view).Unpushed &&
@@ -357,10 +360,107 @@ func TestWorkInAnotherProjectKeepsTheAgent(t *testing.T) {
 				t.Errorf("the view knows nothing of it: %v", err)
 			}
 			// A person can discard it all the same.
-			if refused, err := x.rt.Remove("agent-1", true); err != nil || refused != nil || there(x.agent()) {
+			if refused, err := x.rt.Remove("agent-1", true, nil); err != nil || refused != nil || there(x.agent()) {
 				t.Errorf("force: %+v, %v", refused, err)
 			}
 		})
+	}
+}
+
+// The base clones of all projects go with the last agent, and with the whole workspace every agent (qits-5499). Work in
+// another project's worktree is named then too, as that of its agent, and not once more as the base clone's.
+func TestTheEndOfTheWorkspaceNamesWorkInOtherProjectsOnce(t *testing.T) {
+	x := newManyProjects(t)
+	x.begin("other")
+	if _, err := x.rt.Start(AgentStartRequest{AgentID: "agent-2", WorkID: "w-2", WrapperBranch: "epic/whole-2", Projects: []string{"other"}}); err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	check := func(id string, whole *bool) CleanupCheck {
+		t.Helper()
+		c, err := x.rt.CleanupCheck(id, whole)
+		if err != nil || c.Busy {
+			t.Fatalf("%+v %v", c, err)
+		}
+		return c
+	}
+	for _, id := range []string{"agent-1", "agent-2"} {
+		if c := check(id, &yes); !c.Delivered() {
+			t.Fatalf("nothing is there: %+v", c)
+		}
+	}
+	x.commit(x.agent("other-other", "components/part/webui"))
+	x.commit(x.agent("other-other"))
+	writeTestFile(t, x.agent("other-other", "components/part/a"), "a")
+
+	is := func(when string, c CleanupCheck, of string) {
+		t.Helper()
+		if !slices.Equal(c.Dirty, []string{"other: part" + of}) || len(c.Unpushed) != 2 ||
+			c.Unpushed[0].Repository != "other-other"+of || c.Unpushed[1].Repository != "nested"+of ||
+			c.Unpushed[0].ProjectSlug != "other" || c.Unpushed[1].ProjectSlug != "other" {
+			t.Fatalf("%s: %+v", when, c)
+		}
+	}
+	is("not the last one", check("agent-1", nil), "")
+	is("all of it goes", check("agent-1", &yes), "")
+	is("all of it goes, asked of the other one", check("agent-2", &yes), " (agent agent-1)")
+	if c := check("agent-2", nil); !c.Clean() {
+		t.Fatalf("the other one has nothing itself: %+v", c)
+	}
+	if refused, err := x.rt.Remove("agent-2", false, &yes); err != nil || refused == nil || !there(x.agent("other-other")) {
+		t.Fatalf("removed: %+v %v", refused, err)
+	}
+	if refused, err := x.rt.Remove("agent-2", false, nil); err != nil || refused != nil {
+		t.Fatalf("%+v %v", refused, err)
+	}
+	is("the last one", check("agent-1", nil), "")
+	// What is only in the base clone of the other project is found beside it.
+	writeTestFile(t, x.path("other", "b"), "b")
+	if c := check("agent-1", nil); !slices.Equal(c.Dirty, []string{"other: part", x.path("other")}) || len(c.Unpushed) != 2 {
+		t.Fatalf("with work in the base clone: %+v", c)
+	}
+	if refused, err := x.rt.Remove("agent-1", false, nil); err != nil || refused == nil || !there(x.agent("other-other")) {
+		t.Fatalf("removed: %+v %v", refused, err)
+	}
+}
+
+// Worktrees that are still being made hold up the end of the workspace.
+func TestTheEndOfTheWorkspaceWaitsForAnotherAgentsWorktrees(t *testing.T) {
+	x := newManyProjects(t)
+	x.begin()
+	if _, err := x.rt.Start(AgentStartRequest{AgentID: "agent-2", WorkID: "w-2", WrapperBranch: "epic/whole-2"}); err != nil {
+		t.Fatal(err)
+	}
+	x.rt.projects.making["agent-1\x00other"] = 1
+	yes := true
+	for whole, busy := range map[*bool]bool{&yes: true, nil: false} {
+		if c, err := x.rt.CleanupCheck("agent-2", whole); err != nil || c.Busy != busy {
+			t.Errorf("whole %v: %+v %v", whole != nil, c, err)
+		}
+	}
+}
+
+// A submodule stands at a release: a commit that only a tag of its origin has.
+func TestAWorktreeOfAnotherProjectAtAReleaseIsNoWork(t *testing.T) {
+	x := newManyProjects(t)
+	w := filepath.Join(t.TempDir(), "w")
+	runTestGit(t, "", "clone", "--quiet", x.url("p-2/part"), w)
+	runTestGit(t, w, "commit", "--quiet", "--allow-empty", "-m", "release")
+	runTestGit(t, w, "push", "--quiet", "origin", "HEAD:refs/tags/v0")
+	released := x.head(w)
+	x.bump("p-2/other-other", "components/part", released)
+	x.begin("other")
+	part := x.agent("other-other", "components/part")
+	runTestGit(t, part, "fetch", "--quiet", "origin", "refs/tags/v0")
+	runTestGit(t, part, "checkout", "--quiet", "--detach", released)
+	yes := true
+	for _, whole := range []*bool{nil, &yes} {
+		if c, err := x.rt.CleanupCheck("agent-1", whole); err != nil || !c.Clean() || c.Busy {
+			t.Errorf("%+v %v", c, err)
+		}
+	}
+	if refused, err := x.rt.Remove("agent-1", false, &yes); err != nil || refused != nil {
+		t.Errorf("%+v %v", refused, err)
 	}
 }
 
@@ -393,7 +493,7 @@ func TestARemovalTakesTheWorktreesOutOfEveryBase(t *testing.T) {
 	x := newManyProjects(t)
 	x.begin("other")
 	runTestGit(t, x.agent("other-other", "components/part"), "switch", "--quiet", "-c", itsBranch+"-part")
-	if refused, err := x.rt.Remove("agent-1", false); err != nil || refused != nil {
+	if refused, err := x.rt.Remove("agent-1", false, nil); err != nil || refused != nil {
 		t.Fatalf("%+v, %v", refused, err)
 	}
 	if there(x.agent()) {
@@ -478,7 +578,7 @@ func TestTheCheckoutOfAGoneProjectStaysForAWorktree(t *testing.T) {
 	if !there(x.path("other", "README.md")) || !o.heard("is a worktree of it") {
 		t.Fatalf("deleted: %v", o.said)
 	}
-	if _, err := x.rt.Remove("agent-1", true); err != nil {
+	if _, err := x.rt.Remove("agent-1", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	o.o.pass()
@@ -513,7 +613,7 @@ PATH="`+path+`" exec git "$@"`)+string(os.PathListSeparator)+path)
 		t.Errorf("%d %s", status, body)
 	}
 	for _, force := range []bool{false, true} {
-		if refused, err := x.rt.Remove("agent-1", force); err != nil || refused == nil || !refused.Busy {
+		if refused, err := x.rt.Remove("agent-1", force, nil); err != nil || refused == nil || !refused.Busy {
 			t.Errorf("removed while a worktree was being made (force %v): %+v, %v", force, refused, err)
 		}
 	}

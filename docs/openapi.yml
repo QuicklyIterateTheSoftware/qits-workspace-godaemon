@@ -591,6 +591,15 @@ paths:
           required: false
           schema: {type: boolean, default: false}
           description: Remove even when the cleanup check finds work.
+        - name: whole
+          in: query
+          required: false
+          schema: {type: boolean}
+          description: |
+            What the caller knows of the workspace (qits-5499). `true`: all of it is deleted, so the check
+            is also for the base clones and for every other agent directory, whatever agents are there.
+            `false`: it stays, so the base clones are left out. Without it the last agent, by the agent
+            directories, answers for the base clones. A daemon from before that ignores it.
       responses:
         "200":
           description: Removed.
@@ -919,6 +928,10 @@ paths:
         release reaches the default branch. Anything else: `unpushed`. Before it counts, the check
         fetches the default branch, the tags and the agent's branch, best effort.
 
+        The last agent of the workspace also answers for the base clones of all projects, as they are
+        deleted with it (qits-5499): an entry from there has the path as its `repository`. A standing
+        agent answers for nothing else. While the agent is busy, they are not looked at.
+
         `busy` is the harness, not git: its hooks say a turn is running, or that its last `Stop`
         left a background task going: a subagent, a monitor or a session cron until a later hook
         says otherwise, or background shells alone until their grace expires. It is true too while
@@ -927,6 +940,15 @@ paths:
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: "#/components/parameters/AgentId"
+        - name: whole
+          in: query
+          required: false
+          schema: {type: boolean}
+          description: |
+            What the caller knows of the workspace (qits-5499). `true`: all of it is deleted, so the check
+            is also for the base clones and for every other agent directory, whatever agents are there.
+            `false`: it stays, so the base clones are left out. Without it the last agent, by the agent
+            directories, answers for the base clones. A daemon from before that ignores it.
       responses:
         "200":
           description: The check.
@@ -2625,9 +2647,10 @@ components:
           type: array
           items: {type: string}
           description: |
-            The repositories with uncommitted changes, by name, and those that could not be read, by
-            path, with the reason and what to do about it. For a repository of another project than the
-            workspace's own the text begins with that project's slug and a colon.
+            The repositories with uncommitted changes, by name, in the base clones by path, and those
+            that could not be read, by path, with the reason and what to do about it. For a repository
+            of another project than the workspace's own, in an agent's worktree, the text begins with
+            that project's slug and a colon.
         unpushed:
           type: array
           items: {$ref: "#/components/schemas/UnpushedWork"}
@@ -2643,6 +2666,11 @@ components:
             The agent's running harness has work in flight by its hooks — a turn, or a background
             task left running after a `Stop`. Independent of `clean`; a removal without `force` is
             refused while it is true. A daemon before qits-1233 omits it, which reads as false.
+        whole:
+          type: boolean
+          description: |
+            True when the check is for all of the workspace, as `whole=true` asks, left out otherwise. An entry
+            of another agent ends in `(agent <id>)`.
     UnpushedWork:
       type: object
       required: [repository, branch, commits]
@@ -2657,8 +2685,8 @@ components:
         commits:
           type: integer
           description: |
-            Commits on HEAD in this state; in a clone the agent made itself those on any ref. A
-            stash is two or three commits.
+            Commits on HEAD in this state; in a clone the agent made itself those on any ref, in a
+            base clone those on its branches and in its stash. A stash is two or three commits.
         projectSlug:
           type: string
           description: The project of the repository; left out for the workspace's own.

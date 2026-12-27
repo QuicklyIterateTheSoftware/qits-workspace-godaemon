@@ -469,7 +469,12 @@ func toCleanupCheckJSON(c CleanupCheck) cleanupCheckJSON {
 	if inRelease == nil {
 		inRelease = []Leftover{}
 	}
+	var whole *bool
+	if c.Whole {
+		whole = &c.Whole
+	}
 	return cleanupCheckJSON{
+		Whole:     whole,
 		Clean:     c.Clean(),
 		Delivered: c.Delivered(),
 		Dirty:     dirty,

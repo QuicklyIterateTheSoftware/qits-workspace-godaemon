@@ -1279,9 +1279,10 @@ type CleanupCheck struct {
 	// `clean`, and `inRelease` is empty too: all the work is on the default branch. The cleanup
 	// waits for it. A daemon before qits-1688 omits it.
 	Delivered bool `json:"delivered"`
-	// The repositories with uncommitted changes, by name, and those that could not be read, by
-	// path, with the reason and what to do about it. For a repository of another project than the
-	// workspace's own the text begins with that project's slug and a colon.
+	// The repositories with uncommitted changes, by name, in the base clones by path, and those
+	// that could not be read, by path, with the reason and what to do about it. For a repository
+	// of another project than the workspace's own, in an agent's worktree, the text begins with
+	// that project's slug and a colon.
 	Dirty    []string       `json:"dirty"`
 	Unpushed []UnpushedWork `json:"unpushed"`
 	// Commits the git host holds on a branch or in a tag, but not on the default branch yet: in a
@@ -1291,6 +1292,9 @@ type CleanupCheck struct {
 	// task left running after a `Stop`. Independent of `clean`; a removal without `force` is
 	// refused while it is true. A daemon before qits-1233 omits it, which reads as false.
 	Busy bool `json:"busy"`
+	// True when the check is for all of the workspace, as `whole=true` asks, left out otherwise.
+	// An entry of another agent ends in `(agent <id>)`.
+	Whole *bool `json:"whole,omitempty"`
 }
 
 // UnpushedWork is the document's schema.
@@ -1300,8 +1304,8 @@ type UnpushedWork struct {
 	// itself it can also be `stash`, `tag` and the tag's name, or a remote's name and branch.
 	// `reflog` is for commits on a detached HEAD that a checkout moved away from.
 	Branch *string `json:"branch"`
-	// Commits on HEAD in this state; in a clone the agent made itself those on any ref. A stash
-	// is two or three commits.
+	// Commits on HEAD in this state; in a clone the agent made itself those on any ref, in a base
+	// clone those on its branches and in its stash. A stash is two or three commits.
 	Commits int64 `json:"commits"`
 	// The project of the repository; left out for the workspace's own.
 	ProjectSlug string `json:"projectSlug,omitempty"`
@@ -2020,6 +2024,15 @@ func (c RemoveAgentWorktreeCall) Force() (*bool, error) {
 	return apicall.Optional(c.isRemoveAgentWorktreeCall, "query", "force", apicall.Bool)
 }
 
+// Whole is the query parameter whole. What the caller knows of the workspace (qits-5499).
+// `true`: all of it is deleted, so the check is also for the base clones and for every other
+// agent directory, whatever agents are there. `false`: it stays, so the base clones are left
+// out. Without it the last agent, by the agent directories, answers for the base clones. A
+// daemon from before that ignores it.
+func (c RemoveAgentWorktreeCall) Whole() (*bool, error) {
+	return apicall.Optional(c.isRemoveAgentWorktreeCall, "query", "whole", apicall.Bool)
+}
+
 // RemoveAgentWorktreeAnswer is an answer of removeAgentWorktree. Only the functions below make one.
 type RemoveAgentWorktreeAnswer struct{ isRemoveAgentWorktreeAnswer apicall.Answer }
 
@@ -2497,6 +2510,15 @@ func (c AgentCleanupCheckCall) WorkspaceID() string {
 // UUID). It names a directory, so any other shape is refused.
 func (c AgentCleanupCheckCall) AgentID() string {
 	return c.isAgentCleanupCheckCall.Text("path", "agentId")
+}
+
+// Whole is the query parameter whole. What the caller knows of the workspace (qits-5499).
+// `true`: all of it is deleted, so the check is also for the base clones and for every other
+// agent directory, whatever agents are there. `false`: it stays, so the base clones are left
+// out. Without it the last agent, by the agent directories, answers for the base clones. A
+// daemon from before that ignores it.
+func (c AgentCleanupCheckCall) Whole() (*bool, error) {
+	return apicall.Optional(c.isAgentCleanupCheckCall, "query", "whole", apicall.Bool)
 }
 
 // AgentCleanupCheckAnswer is an answer of agentCleanupCheck. Only the functions below make one.

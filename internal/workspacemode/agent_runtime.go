@@ -833,33 +833,52 @@ func (r *AgentRuntime) Entity(agentID string) (codingagents.EntityFacts, error) 
 	return agent.launch.Entity(), nil
 }
 
-// CleanupCheck returns git leftover state plus whether the harness is busy.
-func (r *AgentRuntime) CleanupCheck(agentID string) (CleanupCheck, error) {
+// CleanupCheck returns git leftover state plus whether the harness is busy. whole is what the caller knows of the
+// workspace: true when all of it is deleted, false when it stays, nil when the daemon is to tell by its agents.
+func (r *AgentRuntime) CleanupCheck(agentID string, whole *bool) (CleanupCheck, error) {
 	if err := r.requireExists(agentID); err != nil {
 		return CleanupCheck{}, err
 	}
-	if r.IsStanding(agentID) {
-		return CleanupCheck{
-			Dirty:     []string{},
-			Unpushed:  []Leftover{},
-			InRelease: []Leftover{},
-			Busy:      r.isBusy(agentID),
-		}, nil
+	return r.leftovers(agentID, r.IsStanding(agentID), r.isBusy(agentID), whole), nil
+}
+
+// leftovers is the git part of the check. The last agent also answers for the base clones, as they go with it. A
+// standing agent has nothing else. A busy one is refused anyway and asked about every few seconds, so the base clones, which
+// are many, are not read for it.
+func (r *AgentRuntime) leftovers(agentID string, standing, busy bool, whole *bool) CleanupCheck {
+	check := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}
+	if all := whole != nil && *whole; !busy && !r.projects.makingOf(agentID, "") && (all || whole == nil && !r.othersThan(agentID)) {
+		var others []string
+		if all {
+			others = slices.DeleteFunc(r.worktrees.AgentIDs(), func(id string) bool { return id == agentID || !r.worktrees.Exists(id) })
+		}
+		check = r.projects.CleanupCheckOfLast(agentID, standing, others...)
+		for _, id := range others {
+			if r.configs != nil && r.configs.Dirty(id) {
+				check.Dirty = append(check.Dirty, ofAgent(AgentConfigRepository, id))
+			}
+		}
+		check.Whole = all
+	} else if !standing {
+		check = r.projects.CleanupCheck(agentID)
 	}
-	check := r.projects.CleanupCheck(agentID)
-	if r.configs != nil && r.configs.Dirty(agentID) {
-		dirty := make([]string, len(check.Dirty), len(check.Dirty)+1)
-		copy(dirty, check.Dirty)
-		dirty = append(dirty, AgentConfigRepository)
-		check.Dirty = dirty
+	if !standing && r.configs != nil && r.configs.Dirty(agentID) {
+		check.Dirty = append(check.Dirty, AgentConfigRepository)
 	}
-	return check.WithBusy(check.Busy || r.isBusy(agentID)), nil
+	return check.WithBusy(check.Busy || busy)
+}
+
+// othersThan tells whether the workspace has another agent, whether that one runs or not.
+func (r *AgentRuntime) othersThan(agentID string) bool {
+	return slices.ContainsFunc(r.worktrees.AgentIDs(), func(id string) bool {
+		return id != agentID && (r.worktrees.Exists(id) || r.standingExists(id))
+	})
 }
 
 // Remove stops the agent's harness and deletes its worktrees and local branches
 // unless uncommitted/unpushed work or a busy harness refuses it (and !force).
-// Returns (refusalCheck, true, nil) when refused with 409.
-func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error) {
+// Returns (refusalCheck, true, nil) when refused with 409. whole is as for CleanupCheck.
+func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*CleanupCheck, error) {
 	if force && !r.projects.made(agentID, waitForMaking) {
 		// Its removal would wait for git and hold up every other agent meanwhile.
 		return &CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}, Busy: true}, nil
@@ -874,21 +893,7 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		r.configs.Sync(agentID)
 	}
 	if !force {
-		var check CleanupCheck
-		if standing {
-			check = CleanupCheck{
-				Dirty:     []string{},
-				Unpushed:  []Leftover{},
-				InRelease: []Leftover{},
-				Busy:      r.isBusyLocked(agentID),
-			}
-		} else {
-			check = r.projects.CleanupCheck(agentID)
-			if r.configs != nil && r.configs.Dirty(agentID) {
-				check.Dirty = append(check.Dirty, AgentConfigRepository)
-			}
-			check = check.WithBusy(check.Busy || r.isBusyLocked(agentID))
-		}
+		check := r.leftovers(agentID, standing, r.isBusyLocked(agentID), whole)
 		if !check.Clean() || check.Busy {
 			return &check, nil
 		}

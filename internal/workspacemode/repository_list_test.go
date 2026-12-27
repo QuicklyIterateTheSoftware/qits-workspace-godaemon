@@ -234,7 +234,7 @@ func TestAnAgentWithWorkBehindABrokenSubmoduleIsNotRemoved(t *testing.T) {
 		rt, _, _, _, wt := covARNewHarness(t, covARRepoFixture{tmp: f.tmp, base: f.base, agentsRoot: f.wt.AgentsRoot(),
 			claudeMount: filepath.Join(f.tmp, "claude")}, nil, nil, false)
 		wt.SetLogger(slog.New(slog.NewTextHandler(f.logs, nil)))
-		check, err := rt.Remove("a1", false)
+		check, err := rt.Remove("a1", false, nil)
 		if err != nil || (check != nil) != (want != "") {
 			t.Fatalf("removed: %v, %+v %v\n%s", check == nil, check, err, f.logs)
 		}

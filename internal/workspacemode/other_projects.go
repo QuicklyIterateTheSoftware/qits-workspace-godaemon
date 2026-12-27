@@ -55,6 +55,8 @@ type OtherProjectsConfig struct {
 	Interval  time.Duration
 	TermGrace time.Duration
 	Log       func(level, message string)
+	// Passed is called after each pass that made or looked at the checkouts.
+	Passed func()
 }
 
 // OtherProjects keeps the checkouts of the other projects. Whatever fails in it is logged and
@@ -152,6 +154,9 @@ func (o *OtherProjects) pass() {
 		if err := o.keep(slug, id); err != nil {
 			o.log("WARN", "no checkout of project "+slug+"; tried again in "+o.cfg.Interval.String()+": "+err.Error())
 		}
+	}
+	if o.cfg.Passed != nil {
+		o.cfg.Passed()
 	}
 }
 

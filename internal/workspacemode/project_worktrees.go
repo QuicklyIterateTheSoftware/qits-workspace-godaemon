@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,14 +46,9 @@ type ProjectWorktrees struct {
 	logger  *slog.Logger
 
 	mu     sync.Mutex
-	others map[string]*otherProject
+	others map[string]*AgentWorktrees
 	making map[string]int           // agent and project, while the worktrees are being made
 	agents map[string]*sync.RWMutex // held for writing by the removal of an agent, else for reading
-}
-
-type otherProject struct {
-	worktrees *AgentWorktrees
-	guards    sync.Once
 }
 
 // ProjectWorktree is an agent's worktree in one project.
@@ -69,7 +65,7 @@ func NewProjectWorktrees(own *AgentWorktrees, ownSlug, bases, gitBase string, lo
 		gitBase = TrimTrailingSlash(gitBase) + "/"
 	}
 	return &ProjectWorktrees{own: own, bases: bases, gitBase: gitBase, logger: logger,
-		others: map[string]*otherProject{}, making: map[string]int{}, agents: map[string]*sync.RWMutex{}}
+		others: map[string]*AgentWorktrees{}, making: map[string]int{}, agents: map[string]*sync.RWMutex{}}
 }
 
 // projectsOr is projects, or the workspace's own project alone.
@@ -119,13 +115,13 @@ func (p *ProjectWorktrees) other(slug string) (*AgentWorktrees, error) {
 		}
 		p.mu.Lock()
 		if known = p.others[slug]; known == nil {
-			known = &otherProject{worktrees: p.unchecked(slug)}
+			known = p.unchecked(slug)
 			p.others[slug] = known
 		}
 		p.mu.Unlock()
+		p.own.GuardOthers() // one that came since has none yet
 	}
-	known.guards.Do(known.worktrees.InstallGuards)
-	return known.worktrees, nil
+	return known, nil
 }
 
 // unchecked is other for a checkout that may be gone.
@@ -351,12 +347,55 @@ func (p *ProjectWorktrees) Status(agentID string) []RepoState {
 // CleanupCheck is AgentWorktrees.CleanupCheck for all projects. The texts of another project's repositories begin
 // with its slug. Worktrees that are being made keep the agent busy.
 func (p *ProjectWorktrees) CleanupCheck(agentID string) CleanupCheck {
+	check, _ := p.checkAll(agentID, time.Now().Add(askOrigins))
+	return check
+}
+
+// CleanupCheckOfLast is CleanupCheck for the last agent of the workspace, with which the base clones go too. standing is
+// an agent that works in those and has no worktree. others are further agents that the workspace is deleted with; what is
+// theirs has their id, and worktrees of theirs that are being made make it busy too. Both parts run at once, and share the time for the origins.
+func (p *ProjectWorktrees) CleanupCheckOfLast(agentID string, standing bool, others ...string) CleanupCheck {
+	until := time.Now().Add(askOrigins)
+	check, checked := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}, map[string]bool{}
+	own, base := make(chan struct{}), make(chan baseWork, 1)
+	go func() {
+		base <- p.own.lookIntoBase(until, func() map[string]bool { <-own; return checked })
+	}()
+	func() {
+		defer close(own) // a panic must not leave the other one waiting
+		if !standing {
+			check, checked = p.checkAll(agentID, until)
+		}
+		for _, id := range others { // one after the other: they share the clones that they fetch in
+			its, seen := p.checkAll(id, until)
+			maps.Copy(checked, seen)
+			check.Busy = check.Busy || its.Busy
+			for _, d := range its.Dirty {
+				check.Dirty = append(check.Dirty, ofAgent(d, id))
+			}
+			for _, l := range its.Unpushed {
+				l.Repository = ofAgent(l.Repository, id)
+				check.Unpushed = append(check.Unpushed, l)
+			}
+			for _, l := range its.InRelease {
+				l.Repository = ofAgent(l.Repository, id)
+				check.InRelease = append(check.InRelease, l)
+			}
+		}
+	}()
+	work := <-base
+	check.Dirty, check.Unpushed = append(check.Dirty, work.dirty...), append(check.Unpushed, work.unpushed...)
+	return check
+}
+
+// ofAgent marks an entry of a check as that of another agent. qits-workspaces looks for the mark.
+func ofAgent(entry, agentID string) string { return entry + " (agent " + agentID + ")" }
+
+// checkAll is CleanupCheck whose fetches end at the time until. It lists the git directories it looked at.
+func (p *ProjectWorktrees) checkAll(agentID string, until time.Time) (CleanupCheck, map[string]bool) {
 	slugs := p.othersOf(agentID)
-	if len(slugs) == 0 {
-		return p.own.CleanupCheck(agentID).WithBusy(p.makingOf(agentID, ""))
-	}
 	// At the same time, as the caller waits 30 s for all of them.
-	checks := make([]CleanupCheck, len(slugs))
+	checks, looked := make([]CleanupCheck, len(slugs)), make([]map[string]bool, len(slugs))
 	var checking sync.WaitGroup
 	for i, slug := range slugs {
 		checking.Add(1)
@@ -367,23 +406,24 @@ func (p *ProjectWorktrees) CleanupCheck(agentID string) CleanupCheck {
 					checks[i] = CleanupCheck{Dirty: []string{slug + ": " + notRead("", daemonlog.Panic(r))}}
 				}
 			}()
-			checks[i] = p.checkOther(agentID, slug)
+			checks[i], looked[i] = p.checkOther(agentID, slug, until)
 		}()
 	}
 	beside := slices.DeleteFunc(p.own.beside(agentID), func(dir string) bool {
 		return slices.Contains(slugs, slugOfWrapper(filepath.Base(dir)))
 	})
-	all := p.own.cleanupCheck(agentID, p.own.Repositories(), beside)
+	all, seen := p.own.cleanupCheck(agentID, p.own.Repositories(), beside, until)
 	checking.Wait()
-	for _, check := range checks {
+	for i, check := range checks {
 		all.Dirty = append(all.Dirty, check.Dirty...)
 		all.Unpushed = append(all.Unpushed, check.Unpushed...)
 		all.InRelease = append(all.InRelease, check.InRelease...)
+		maps.Copy(seen, looked[i])
 	}
-	return all.WithBusy(p.makingOf(agentID, ""))
+	return all.WithBusy(p.makingOf(agentID, "")), seen
 }
 
-func (p *ProjectWorktrees) checkOther(agentID, slug string) CleanupCheck {
+func (p *ProjectWorktrees) checkOther(agentID, slug string, until time.Time) (CleanupCheck, map[string]bool) {
 	var repos []Repo
 	w, err := p.other(slug)
 	if err != nil {
@@ -391,7 +431,7 @@ func (p *ProjectWorktrees) checkOther(agentID, slug string) CleanupCheck {
 	} else {
 		repos = w.Repositories()
 	}
-	check := w.cleanupCheck(agentID, repos, nil)
+	check, seen := w.cleanupCheck(agentID, repos, nil, until)
 	for i := range check.Dirty {
 		check.Dirty[i] = slug + ": " + check.Dirty[i]
 	}
@@ -400,7 +440,7 @@ func (p *ProjectWorktrees) checkOther(agentID, slug string) CleanupCheck {
 			left[i].ProjectSlug = slug
 		}
 	}
-	return check
+	return check, seen
 }
 
 // Remove deletes the agent's worktrees in all projects. The own one goes last: until then the agent is known, and

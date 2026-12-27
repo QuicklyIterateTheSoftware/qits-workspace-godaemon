@@ -343,6 +343,7 @@ func (s *OriginSync) guarded(what string, work func()) {
 // base clone, every submodule, and every agent-local submodule checkout. So it does for each other
 // project in which an agent has a worktree.
 func (s *OriginSync) FetchAll() int {
+	s.worktrees.GuardOthers()
 	var targets []syncTarget
 	for _, w := range s.inUse() {
 		for _, repo := range w.Repositories() {

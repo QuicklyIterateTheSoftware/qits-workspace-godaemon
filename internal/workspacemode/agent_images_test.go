@@ -91,7 +91,7 @@ func TestAnImageIsStoredPrivatelyOutsideEveryCheckout(t *testing.T) {
 			t.Errorf("modes %v %v %v", mode(t, path), mode(t, filepath.Dir(path)), mode(t, d.dir))
 		}
 	}
-	if check, err := d.rt.CleanupCheck("one"); err != nil || !check.Clean() {
+	if check, err := d.rt.CleanupCheck("one", nil); err != nil || !check.Clean() {
 		t.Errorf("the images are in a checkout: %+v %v", check, err)
 	}
 	for _, shared := range []string{ProvisionWorkspaceDir, DefaultClaudeMount} {
@@ -193,7 +193,7 @@ func TestAnAgentsImagesGoWithIt(t *testing.T) {
 	}
 	// Also when the daemon came up again since and knows the agent only from its worktree.
 	delete(d.rt.agents, "one")
-	if refused, err := d.rt.Remove("one", false); err != nil || refused != nil {
+	if refused, err := d.rt.Remove("one", false, nil); err != nil || refused != nil {
 		t.Fatalf("%+v %v", refused, err)
 	}
 	if _, err := os.Lstat(filepath.Join(d.dir, "one")); !os.IsNotExist(err) {

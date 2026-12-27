@@ -428,14 +428,14 @@ func TestTheDesksFilledCheckoutsAreFollowed(t *testing.T) {
 	}
 }
 
-// The command that qits-workspaces runs on the node, on a mirror of this git host: what it leaves is what
-// this daemon takes for a filled workspace, with nothing to clone and nothing to warn of.
-func TestTheLayoutOfTheFillingCommand(t *testing.T) {
-	x := newFilledWorkspace(t)
-	root := t.TempDir()
+// fill has the real command fill the workspace ws-7 below root from a mirror of the git host, which url serves.
+func (x *filledWorkspace) fill() (root, url string) {
+	x.t.Helper()
+	t := x.t
+	root = t.TempDir()
 	host := httptest.NewServer(&cgi.Handler{Path: filepath.Join(strings.TrimSpace(runTestGit(t, "", "--exec-path")), "git-http-backend"),
 		Env: []string{"GIT_PROJECT_ROOT=" + x.git, "GIT_HTTP_EXPORT_ALL=1"}})
-	defer host.Close()
+	t.Cleanup(host.Close)
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file:http")
 	for _, repo := range []string{"p-1/whole-whole", "p-1/part", "p-1/nested", "p-2/other-other"} {
 		runTestGit(t, "", "clone", "--quiet", "--mirror", x.url(repo), filepath.Join(root, "mirror/githost", repo+".git"))
@@ -450,12 +450,20 @@ func TestTheLayoutOfTheFillingCommand(t *testing.T) {
 	if out, err := fill.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
+	return root, host.URL
+}
+
+// The command that qits-workspaces runs on the node, on a mirror of this git host: what it leaves is what
+// this daemon takes for a filled workspace, with nothing to clone and nothing to warn of.
+func TestTheLayoutOfTheFillingCommand(t *testing.T) {
+	x := newFilledWorkspace(t)
+	root, url := x.fill()
 	part := x.bump("p-1/part", "webui", x.push("p-1/nested", newFile(t)))
 	whole := x.bump("p-1/whole-whole", "components/part", part)
 
 	base := filepath.Join(root, "workspaces/ws-7/base")
 	env := x.env()
-	env.GitBaseURL = host.URL
+	env.GitBaseURL = url
 	own := filledCheckout(base, env)
 	if own != filepath.Join(base, "whole") {
 		t.Fatalf("the workspace's own checkout is %q", own)
