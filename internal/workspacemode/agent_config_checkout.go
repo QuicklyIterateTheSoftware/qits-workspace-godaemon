@@ -372,7 +372,7 @@ func (c *AgentConfigCheckout) push(agentID string, agent rememberedAgentConfig) 
 	}
 	ref := "refs/heads/" + agent.branch
 	agentDir := filepath.Join(c.root, agentID)
-	pushed := GitNetwork(agentDir, agent.credential, "--git-dir="+gitDir, "push", "--quiet", "origin", ref+":"+ref)
+	pushed := GitNetwork(agentDir, agent.credential, "--git-dir="+gitDir, "push", "--no-recurse-submodules", "--quiet", "origin", ref+":"+ref)
 	if !pushed.OK() {
 		c.getLogger().Info("pushing agent config failed", "reason", gitReason(pushed), "agentId", agentID, "err", pushed.Message())
 		return

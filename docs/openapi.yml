@@ -2577,7 +2577,8 @@ components:
           type: [string, "null"]
           description: |
             Null for a commit on a detached HEAD, which is never pushed. In a clone the agent made
-            itself it can also be `stash`, or `tag` and the tag's name.
+            itself it can also be `stash`, `tag` and the tag's name, or a remote's name and branch.
+            `reflog` is for commits on a detached HEAD that a checkout moved away from.
         commits:
           type: integer
           description: |

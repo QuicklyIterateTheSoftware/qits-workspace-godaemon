@@ -251,7 +251,7 @@ func unusable(dir string) error {
 var headText = regexp.MustCompile(`^(ref:\s*refs/|[0-9a-f]{40})`)
 
 func repoOriginURL(repo string) string {
-	out := Git(repo, "config", "--get", "remote.origin.url")
+	out := Git(repo, "--work-tree=.", "config", "--get", "remote.origin.url") // its core.worktree can be gone
 	if out.OK() && out.Line() != "" {
 		return out.Line()
 	}
@@ -365,7 +365,7 @@ func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) err
 	Git(w.base, "worktree", "prune")
 	if tampered := GitConfigViolations(w.base, wrapper.OriginURL); len(tampered) == 0 {
 		GitNetwork(w.base, WorkspaceCredential(),
-			"fetch", "--quiet", "origin",
+			"fetch", "--no-recurse-submodules", "--quiet", "origin",
 			"+refs/heads/"+wrapperBranch+":refs/remotes/origin/"+wrapperBranch)
 	} else {
 		w.logger.Warn("not fetching branch: base clone config tampered", "branch", wrapperBranch, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
@@ -632,8 +632,11 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 			} else if submodule && st.InReleaseCommits > 0 && w.refreshOrigin(repo, wt, V(st.Branch), until) {
 				st.InReleaseCommits = notOnDefaultCount(repo, wt)
 			}
-		} else if listed && st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, w.DirOf(repo), V(st.Branch), time.Time{}) {
+		} else if listed && st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, w.DirOf(repo), V(st.Branch), until) {
 			st = repoWorktreeState(repo, wt)
+		}
+		if left := leftBehind(gitDir); len(left) > 0 && !ownClone(gitDir) {
+			unpushed = append(unpushed, Leftover{Repository: st.Repository, Branch: S(inReflog), Commits: int64(len(left))})
 		}
 		if st.Dirty && ownClone(gitDir) && !isThere(gitDir, "index") {
 			st.Repository += " (git was killed while it made this checkout; delete " + wt + " if no file there was edited)"
@@ -705,20 +708,20 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 	return CleanupCheck{Dirty: append(dirty, unread...), Unpushed: unpushed, InRelease: inRelease}
 }
 
-// refreshOrigin fetches repo's default branch, tags and branch into repository. It ends at the time until, the zero
-// time is no limit of its own.
+// refreshOrigin fetches repo's default branch, tags and branch into repository, until the time until. The guard does not
+// look at the configs of submodules, so git must not fetch those.
 func (w *AgentWorktrees) refreshOrigin(repo Repo, repository, branch string, until time.Time) bool {
 	if tampered := GitConfigViolations(repository, repo.OriginURL); len(tampered) > 0 {
 		w.logger.Warn("not fetching repo: config tampered", "repository", repo.Name, "reason", daemonlog.GitConfigTampered, "configKeys", gitConfigKeyNames(tampered))
 		return false
 	}
 	fetched := GitNetworkTimeout(repository, WorkspaceCredential(), timeLeft(until),
-		"fetch", "--quiet", "origin",
+		"fetch", "--no-recurse-submodules", "--quiet", "origin",
 		"+refs/heads/"+repo.DefaultBranch+":refs/remotes/origin/"+repo.DefaultBranch,
 		OriginTagsRefspec).OK()
 	if branch != "" && branch != repo.DefaultBranch {
 		if GitNetworkTimeout(repository, WorkspaceCredential(), timeLeft(until),
-			"fetch", "--quiet", "origin",
+			"fetch", "--no-recurse-submodules", "--quiet", "origin",
 			"+refs/heads/"+branch+":refs/remotes/origin/"+branch).OK() {
 			fetched = true
 		}

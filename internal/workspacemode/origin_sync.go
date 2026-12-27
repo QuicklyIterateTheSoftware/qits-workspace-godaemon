@@ -356,7 +356,7 @@ func (s *OriginSync) FetchAll() int {
 		}
 		s.cleared("fetch:" + target.where)
 		fetched := GitNetworkTimeout(target.dir, WorkspaceCredential(), s.gitTimeout,
-			"fetch", "--prune", "--quiet", "origin",
+			"fetch", "--no-recurse-submodules", "--prune", "--quiet", "origin",
 			"+refs/heads/*:refs/remotes/origin/*",
 			OriginTagsRefspec)
 		if fetched.OK() {
@@ -610,7 +610,7 @@ func (s *OriginSync) Push(repository string, credential map[string]string, branc
 	refspec := "refs/heads/" + branch + ":refs/heads/" + branch
 	msg := "not attempted: the origin sync is closing"
 	for attempt := 1; attempt <= s.maxAttempts && !s.closed.Load(); attempt++ {
-		res := GitNetworkTimeout(repository, credential, s.gitTimeout, "push", "origin", refspec)
+		res := GitNetworkTimeout(repository, credential, s.gitTimeout, "push", "--no-recurse-submodules", "origin", refspec)
 		if res.OK() {
 			return PushResult{Outcome: PushOutcomePushed}
 		}

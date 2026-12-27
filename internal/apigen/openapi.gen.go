@@ -1292,7 +1292,8 @@ type CleanupCheck struct {
 type UnpushedWork struct {
 	Repository string `json:"repository"`
 	// Null for a commit on a detached HEAD, which is never pushed. In a clone the agent made
-	// itself it can also be `stash`, or `tag` and the tag's name.
+	// itself it can also be `stash`, `tag` and the tag's name, or a remote's name and branch.
+	// `reflog` is for commits on a detached HEAD that a checkout moved away from.
 	Branch *string `json:"branch"`
 	// Commits on HEAD in this state; in a clone the agent made itself those on any ref. A stash
 	// is two or three commits.

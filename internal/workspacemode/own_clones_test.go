@@ -2,6 +2,7 @@ package workspacemode
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,29 @@ func TestTheCleanupCheckLooksIntoTheAgentsOwnClones(t *testing.T) {
 		mustGit(t, a.tmp, "clone", "--quiet", filepath.Join(a.tmp, "one"), dir)
 		return dir
 	}
+	// inner is an origin in the agent's directory.
+	inner := func(t *testing.T, a agent) string {
+		dir := filepath.Join(filepath.Dir(a.wrapper), "inner")
+		mustGit(t, a.tmp, "init", "--bare", dir)
+		mustGit(t, a.one, "checkout", "-b", "mine", "origin/main")
+		commit(t, a.one)
+		return dir
+	}
+	// left makes a commit on a detached HEAD of dir and moves away from it; then does the rest.
+	left := func(dir func(agent) string, then ...[]string) func(*testing.T, agent) {
+		return func(t *testing.T, a agent) {
+			d := dir(a)
+			mustGit(t, d, "checkout", "--detach", "origin/main")
+			covOSCommitFile(t, d, "left.txt", "l\n", "left")
+			mustGit(t, d, "commit", "--amend", "--no-edit", "--date=2020-01-01T00:00:00Z") // no other commit has that second
+			mustGit(t, d, "tag", "left")
+			for _, args := range append(then, []string{"tag", "-d", "left"}) {
+				mustGit(t, d, args...)
+			}
+		}
+	}
+	one, two := func(a agent) string { return a.one }, func(a agent) string { return a.two }
+	away := []string{"checkout", "--detach", "origin/main"}
 	for name, c := range map[string]struct {
 		do   func(t *testing.T, a agent)
 		want string // in the check; "" is delivered
@@ -73,6 +97,104 @@ func TestTheCleanupCheckLooksIntoTheAgentsOwnClones(t *testing.T) {
 			commit(t, a.one)
 			mustGit(t, a.one, "checkout", "origin/main")
 		}, "unpushed 1 in one on mine"},
+		"a commit that only another remote has": {func(t *testing.T, a agent) {
+			dir := inner(t, a)
+			mustGit(t, a.one, "remote", "add", "scratch", dir)
+			mustGit(t, a.one, "push", "scratch", "mine")
+			remove(t, dir)
+		}, "unpushed 1 in one on "},
+		"a commit fetched from another remote": {func(t *testing.T, a agent) {
+			dir := filepath.Join(a.tmp, "scratch")
+			mustGit(t, a.tmp, "clone", "--quiet", a.one, dir)
+			commit(t, dir)
+			mustGit(t, dir, "branch", "mine")
+			mustGit(t, a.one, "fetch", "--quiet", dir, "mine:refs/remotes/scratch/mine")
+			mustGit(t, a.one, "checkout", "scratch/mine")
+		}, "unpushed 1 in one on "},
+		"an ignored clone whose commit only another remote has": {func(t *testing.T, a agent) {
+			dir := ignored(t, a, filepath.Join(a.wrapper, "build", "clone"))
+			commit(t, dir)
+			mustGit(t, a.tmp, "init", "--bare", filepath.Join(a.tmp, "scratch"))
+			mustGit(t, dir, "push", filepath.Join(a.tmp, "scratch"), "main")
+			mustGit(t, dir, "remote", "add", "scratch", filepath.Join(a.tmp, "scratch"))
+			mustGit(t, dir, "fetch", "--quiet", "scratch")
+		}, "unpushed 1 in build/clone on "},
+		"an origin in the agent's directory": {func(t *testing.T, a agent) {
+			dir := inner(t, a)
+			mustGit(t, a.one, "remote", "set-url", "origin", "file://"+dir)
+			mustGit(t, a.one, "push", "origin", "mine")
+		}, "in inner (its origin could not be asked) on mine"},
+		"an origin that was in the agent's directory": {func(t *testing.T, a agent) {
+			dir := inner(t, a)
+			mustGit(t, a.one, "remote", "set-url", "origin", dir)
+			mustGit(t, a.one, "push", "origin", "mine")
+			remove(t, dir)
+		}, "in inner (its origin could not be asked) on mine"},
+		"an origin in the agent's directory, and no checkout": {func(t *testing.T, a agent) {
+			dir := inner(t, a)
+			mustGit(t, a.one, "remote", "set-url", "origin", dir)
+			mustGit(t, a.one, "push", "origin", "mine")
+			remove(t, a.one)
+		}, "on mine"},
+		"a clone of the agent's clone, which is ahead by now": {func(t *testing.T, a agent) {
+			dir := ignored(t, a, filepath.Join(a.wrapper, "build", "clone"))
+			mustGit(t, dir, "remote", "set-url", "origin", a.one)
+			mustGit(t, dir, "fetch", "--quiet", "--tags", "origin")
+			seed := filepath.Join(a.tmp, "seed-one")
+			mustGit(t, seed, "checkout", "main")
+			commit(t, seed)
+			mustGit(t, seed, "push", "origin", "main")
+			mustGit(t, a.one, "fetch", "--quiet", "origin")
+		}, ""},
+		"a commit in a clone of the agent's clone": {func(t *testing.T, a agent) {
+			dir := ignored(t, a, filepath.Join(a.wrapper, "build", "clone"))
+			mustGit(t, dir, "remote", "set-url", "origin", a.one)
+			commit(t, dir)
+			mustGit(t, dir, "push", "origin", "HEAD:refs/heads/mine")
+		}, "unpushed 1 in build/clone on "},
+		"its checkout is deleted": {func(t *testing.T, a agent) {
+			if err := os.RemoveAll(a.one); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"an ignored clone --no-checkout": {func(t *testing.T, a agent) {
+			dir := filepath.Join(a.wrapper, "build", "clone")
+			ignored(t, a, dir+"2")
+			mustGit(t, a.tmp, "clone", "--quiet", "--no-checkout", filepath.Join(a.tmp, "one"), dir)
+		}, ""},
+		"a commit in an ignored clone --no-checkout": {func(t *testing.T, a agent) {
+			dir := filepath.Join(a.wrapper, "build", "clone")
+			ignored(t, a, dir+"2")
+			mustGit(t, a.tmp, "clone", "--quiet", "--no-checkout", filepath.Join(a.tmp, "one"), dir)
+			mustGit(t, dir, "commit", "--allow-empty", "-m", "work")
+		}, "unpushed 1 in build/clone on main"},
+		"left by submodule update": {func(t *testing.T, a agent) {
+			commit(t, a.one)
+			mustGit(t, a.wrapper, "submodule", "update", "components/one")
+		}, "unpushed 1 in one on reflog"},
+		"left in a worktree of the base clone": {left(two, away), "unpushed 1 in two on reflog"},
+		"left, then rebased and left": {left(one, []string{"-c", "rebase.autoStash=false", "rebase", "--force-rebase", "HEAD~1"}, []string{"commit", "--amend", "-m", "again"}, away),
+			"unpushed 1 in one on reflog"},
+		"not left: amended":              {left(two, []string{"commit", "--amend", "-m", "again"}, []string{"reset", "--hard", "origin/main"}), ""},
+		"not left: reset":                {left(two, []string{"reset", "--hard", "origin/main"}, away), ""},
+		"not left: a branch, then reset": {left(two, []string{"checkout", "-b", "mine"}, []string{"reset", "--hard", "origin/main"}, away), ""},
+		"not left: on a branch that is squashed": {left(two, []string{"checkout", "-b", "mine"}, []string{"commit", "--allow-empty", "-m", "more"},
+			[]string{"reset", "--soft", "origin/main"}, []string{"commit", "-m", "squashed"}, []string{"push", "origin", "mine"}), "inRelease 1 in two on mine"},
+		"not left: picked": {left(two, away, []string{"checkout", "-b", "mine"}, []string{"commit", "--allow-empty", "-m", "before"},
+			[]string{"cherry-pick", "left"}, []string{"push", "origin", "mine"}), "inRelease 2 in two on mine"},
+		"not left: rebased": {left(two, []string{"branch", "mine"}, away, []string{"commit", "--allow-empty", "-m", "before"}, []string{"tag", "t"},
+			[]string{"rebase", "HEAD", "mine"}, []string{"push", "origin", "mine"}, []string{"tag", "-d", "t"}), "inRelease 2 in two on mine"},
+		"not left: pulled": {left(two, []string{"push", "origin", "HEAD:main"}, []string{"reset", "--hard", "HEAD~1"},
+			[]string{"pull", "origin", "main"}, away), ""},
+		"not left: a release that only its commit names": {func(t *testing.T, a agent) {
+			seed := filepath.Join(a.tmp, "seed-two")
+			covOSCommitFile(t, seed, "release.txt", "r\n", "release")
+			mustGit(t, seed, "commit", "--amend", "--no-edit", "--date=2019-01-01T00:00:00Z")
+			mustGit(t, seed, "push", "origin", "HEAD:refs/tags/v2")
+			mustGit(t, a.two, "fetch", "--quiet", "--no-tags", filepath.Join(a.tmp, "two"), "refs/tags/v2")
+			mustGit(t, a.two, "checkout", "--detach", "FETCH_HEAD")
+			mustGit(t, a.two, "checkout", "--detach", "origin/main")
+		}, ""},
 		"a stash": {func(t *testing.T, a agent) {
 			writeTestFile(t, filepath.Join(a.one, "one.txt"), "MINE\n")
 			mustGit(t, a.one, "stash")
@@ -131,6 +253,7 @@ func TestTheCleanupCheckLooksIntoTheAgentsOwnClones(t *testing.T) {
 			seed := filepath.Join(a.tmp, "seed-one")
 			mustGit(t, seed, "checkout", "--detach")
 			covOSCommitFile(t, seed, "release.txt", "r\n", "release")
+			mustGit(t, seed, "commit", "--amend", "--no-edit", "--date=2019-01-01T00:00:00Z")
 			mustGit(t, seed, "tag", "v1")
 			mustGit(t, seed, "push", "origin", "v1")
 			mustGit(t, a.base, "update-index", "--cacheinfo", "160000,"+mustGit(t, seed, "rev-parse", "HEAD")+",components/one")
@@ -158,6 +281,9 @@ func TestTheCleanupCheckLooksIntoTheAgentsOwnClones(t *testing.T) {
 			}
 			if all := strings.Join(said, "\n"); !strings.Contains(all, c.want) || c.want == "" && all != "" {
 				t.Fatalf("the check says %q, want %q\n%s", all, c.want, a.logs)
+			}
+			if strings.HasPrefix(name, "not left") && strings.Contains(strings.Join(said, "\n"), "reflog") {
+				t.Fatalf("%q", said)
 			}
 			if c.want == "" && !check.Delivered() {
 				t.Fatalf("%+v", check)
@@ -201,5 +327,94 @@ func TestTheSearchForClonesHasALimit(t *testing.T) {
 	}
 	if _, all := checkoutsBelow([]string{root}, 9, time.Now().Add(-time.Second)); all {
 		t.Fatal("it says that it looked everywhere after its time")
+	}
+}
+
+// The base clone has the submodule two, whose config the agent wrote. The daemon does not fetch or push two with the
+// workspace's credential, and git must not do it on the way when the commit that the wrapper records for it moves.
+func TestNoCredentialForASubmoduleWithAConfigOfTheAgents(t *testing.T) {
+	for name, do := range map[string]func(t *testing.T, f *outsideSubmodules){
+		"cleanup check": func(t *testing.T, f *outsideSubmodules) { f.wt.CleanupCheck("a1") },
+		"cleanup check, by the branch": func(t *testing.T, f *outsideSubmodules) {
+			mustGit(t, filepath.Join(f.tmp, "origin.git"), "update-ref", "refs/heads/main", "main~1")
+			f.wt.CleanupCheck("a1")
+		},
+		"new agent": func(t *testing.T, f *outsideSubmodules) {
+			if _, err := f.wt.Ensure("a2", "ticket/x"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"fetch": func(t *testing.T, f *outsideSubmodules) { f.sync.FetchAll() },
+		"push": func(t *testing.T, f *outsideSubmodules) {
+			f.sync.Push(f.base, map[string]string{AgentCredentialEnv: "tok"}, "external/a1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newOutsideSubmodules(t)
+			t.Setenv(AgentCredentialEnv, "tok")
+			two := f.initOutside(t, "two")
+			wrapper, err := f.wt.Ensure("a1", "external/a1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			covOSCommitFile(t, filepath.Join(wrapper, "components", "two"), "work.txt", "w\n", "work")
+			mustGit(t, filepath.Join(wrapper, "components", "two"), "branch", "external/a1")
+			mustGit(t, two, "checkout", "external/a1")
+			mustGit(t, wrapper, "commit", "-am", "work")
+
+			seed := filepath.Join(f.tmp, "seed-two")
+			covOSCommitFile(t, seed, "new.txt", "n\n", "new")
+			mustGit(t, seed, "push", "origin", "main")
+			mover := filepath.Join(f.tmp, "mover")
+			mustGit(t, f.tmp, "clone", "--quiet", mustGit(t, f.base, "config", "remote.origin.url"), mover)
+			mustGit(t, mover, "update-index", "--cacheinfo", "160000,"+mustGit(t, seed, "rev-parse", "HEAD")+",components/two")
+			mustGit(t, mover, "commit", "-m", "two moves")
+			mustGit(t, mover, "push", "origin", "main", "main:ticket/x", "main:external/a1")
+
+			ran, ssh := filepath.Join(f.tmp, "ran"), filepath.Join(f.tmp, "ssh")
+			writeTestFile(t, ssh, "#!/bin/sh\necho \"${"+AgentCredentialEnv+":+with the credential}\" >> "+ran+"\nexit 1\n")
+			if err := os.Chmod(ssh, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustGit(t, two, "config", "core.sshCommand", ssh)
+			mustGit(t, two, "remote", "set-url", "origin", "ssh://host.invalid/two")
+			mustGit(t, f.base, "config", "push.recurseSubmodules", "on-demand")
+			do(t, f)
+			if said, err := os.ReadFile(ran); err == nil {
+				t.Fatalf("the agent's program ran: %q", said)
+			}
+		})
+	}
+}
+
+// The caller of the check waits 30 s.
+func TestTheCleanupCheckDoesNotWaitForAnOriginThatHangs(t *testing.T) {
+	f := newOutsideSubmodules(t)
+	two := f.initOutside(t, "two")
+	wrapper, err := f.wt.Ensure("a1", "external/a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covOSCommitFile(t, filepath.Join(wrapper, "components", "two"), "work.txt", "w\n", "work")
+	l, err := net.Listen("tcp", "127.0.0.1:0") // nobody accepts
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	mustGit(t, two, "remote", "set-url", "origin", "http://"+l.Addr().String()+"/two")
+	f.wt.Refresh()
+	defer func(d time.Duration) { askOrigins = d }(askOrigins)
+	askOrigins = time.Second
+	done := make(chan CleanupCheck, 1)
+	go func() { done <- f.wt.CleanupCheck("a1") }()
+	select {
+	case check := <-done:
+		if len(check.Unpushed) != 1 || check.Unpushed[0].Commits != 1 {
+			t.Fatalf("%+v", check)
+		}
+	case <-time.After(20 * time.Second):
+		l.Close()
+		<-done
+		t.Fatal("it waits for the origin")
 	}
 }

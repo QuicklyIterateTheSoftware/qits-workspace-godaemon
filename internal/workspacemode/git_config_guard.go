@@ -18,6 +18,7 @@ var deniedGitConfigPrefixes = []string{
 	"includeif.",
 	"core.sshcommand",
 	"core.askpass",
+	"core.alternaterefscommand",
 	"core.gitproxy",
 	"core.hookspath",
 	"core.fsmonitor",
@@ -41,11 +42,12 @@ func GitConfigViolations(repository, expectedOrigin string) []string {
 }
 
 // GitConfigViolationsMulti checks repository's --local and --worktree configs allowing any URL
-// in acceptedOrigins for remote.origin.url. A nil acceptedOrigins skips origin URL checking.
+// in acceptedOrigins for remote.origin.url. A nil acceptedOrigins skips origin URL checking. git takes the work tree from
+// the command line, as it reads no config of a repository whose core.worktree is gone.
 func GitConfigViolationsMulti(repository string, acceptedOrigins []string) []string {
 	var found []string
 	for _, scope := range []string{"--local", "--worktree"} {
-		out := Git(repository, "config", scope, "--includes", "--null", "--list")
+		out := Git(repository, "--work-tree=.", "config", scope, "--includes", "--null", "--list")
 		if out.OK() {
 			checkGitConfigList(out.Stdout, acceptedOrigins, &found)
 		}
