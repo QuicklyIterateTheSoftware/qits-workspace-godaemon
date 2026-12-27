@@ -777,7 +777,9 @@
             "instants": [
               "$.lines[*].timestamp"
             ],
-            "strings": [],
+            "strings": [
+              "$.cursor"
+            ],
             "numbers": [],
             "listFilteredTo": null
           }
@@ -1278,6 +1280,280 @@
               "$.modifiedAt"
             ],
             "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent at rest",
+      "slug": "a-workspace-daemon-with-an-agent-at-rest",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-at-rest/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [
+              "$.agentId"
+            ],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent in a turn",
+      "slug": "a-workspace-daemon-with-an-agent-in-a-turn",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-in-a-turn/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose background shell runs on",
+      "slug": "a-workspace-daemon-with-an-agent-whose-background-shell-runs-on",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-whose-background-shell-runs-on/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent in a dialog",
+      "slug": "a-workspace-daemon-with-an-agent-in-a-dialog",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-in-a-dialog/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent with a half-typed prompt",
+      "slug": "a-workspace-daemon-with-an-agent-with-a-half-typed-prompt",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-with-a-half-typed-prompt/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent that is starting",
+      "slug": "a-workspace-daemon-with-an-agent-that-is-starting",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-that-is-starting/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose input line is taken",
+      "slug": "a-workspace-daemon-with-an-agent-whose-input-line-is-taken",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-whose-input-line-is-taken/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent in another session",
+      "slug": "a-workspace-daemon-with-an-agent-in-another-session",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "yieldIdleAgent",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/yield-idle",
+          "body": {
+            "sessionId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+          },
+          "status": 409,
+          "file": "a-workspace-daemon-with-an-agent-in-another-session/yieldIdleAgent.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent whose harness was stopped",
+      "slug": "a-workspace-daemon-with-an-agent-whose-harness-was-stopped",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "startAgentWorktree",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees",
+          "body": {
+            "agentId": "00000000-0000-4000-8000-0000000000a1",
+            "standing": true,
+            "harness": "CLAUDE",
+            "env": {},
+            "surface": "project.agent",
+            "mode": "INTERACTIVE",
+            "newSession": true
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-whose-harness-was-stopped/startAgentWorktree.json",
+          "frozen": {
+            "ids": [
+              "$.agentId",
+              "$.commandId",
+              "$.sessionId"
+            ],
+            "instants": [],
+            "strings": [
+              "$.path"
+            ],
             "numbers": [],
             "listFilteredTo": null
           }

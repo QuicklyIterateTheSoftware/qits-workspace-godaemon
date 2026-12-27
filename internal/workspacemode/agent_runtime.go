@@ -53,14 +53,16 @@ type AgentStartRequest struct {
 	WrapperBranch string
 	Harness       apigen.AgentType
 	SessionID     string
-	Env           map[string]string
-	Instruction   string
-	Surface       apigen.AgentSurface
-	Mode          apigen.AgentLaunchMode
-	Entity        *codingagents.EntityFacts
-	AgentConfig   *AgentConfig
-	Restorable    bool
-	Standing      bool
+	// NewSession starts an empty session, whatever the agent had (qits-5513). A harness that runs stays.
+	NewSession  bool
+	Env         map[string]string
+	Instruction string
+	Surface     apigen.AgentSurface
+	Mode        apigen.AgentLaunchMode
+	Entity      *codingagents.EntityFacts
+	AgentConfig *AgentConfig
+	Restorable  bool
+	Standing    bool
 	// Adhoc is an agent a person leads (qits-4756): a worktree of its own as a work agent has, but
 	// WorkID may be blank, now or for good.
 	Adhoc bool
@@ -203,6 +205,8 @@ type runtimeAgent struct {
 	mode          apigen.AgentLaunchMode
 	standing      bool
 	commandID     string
+	launching     string // the command of a launch that has not returned yet
+	launches      int    // how many of them there are
 	directory     string
 	project       string // whose checkout directory is, "" for the workspace's own or a worktree
 	launch        *codingagents.AgentLaunchService
@@ -270,6 +274,7 @@ type AgentRuntime struct {
 	agyReadySettle time.Duration
 
 	messagePatience time.Duration
+	restSettle      time.Duration
 
 	mu            sync.Mutex
 	closed        bool
@@ -316,6 +321,8 @@ type AgentRuntimeConfig struct {
 	// AgyReadySettle overrides DefaultAgyReadySettle when positive. It is also how long the input line
 	// has to stay on the screen before text is typed into it.
 	AgyReadySettle time.Duration
+	// RestSettle overrides DefaultRestSettle when positive.
+	RestSettle time.Duration
 }
 
 // NewAgentRuntime constructs an AgentRuntime.
@@ -339,6 +346,10 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	agyReadySettle := cfg.AgyReadySettle
 	if agyReadySettle <= 0 {
 		agyReadySettle = DefaultAgyReadySettle
+	}
+	restSettle := cfg.RestSettle
+	if restSettle <= 0 {
+		restSettle = DefaultRestSettle
 	}
 	r := &AgentRuntime{
 		worktrees:      cfg.Worktrees,
@@ -365,6 +376,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		agyReadySettle: agyReadySettle,
 
 		messagePatience: DefaultMessagePatience,
+		restSettle:      restSettle,
 
 		agents:        make(map[string]*runtimeAgent),
 		stopped:       make(map[string]*KillWatchOwner),
@@ -404,6 +416,9 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 	}
 	if !isJavaBlank(req.SessionID) && !runtimeSessionIDPattern.MatchString(req.SessionID) {
 		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "Invalid sessionId")
+	}
+	if req.NewSession && !isJavaBlank(req.SessionID) {
+		return AgentStarted{}, newAgentWorktreeError(http.StatusBadRequest, "newSession and sessionId exclude each other")
 	}
 	if known := r.agents[req.AgentID]; !ValidAgentID(req.AgentID) || (known != nil && r.runningLocked(known) != nil) {
 		return r.startLocked(context.Background(), req) // nothing to start
@@ -518,7 +533,14 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 			agent.harness = parsed
 		}
 	}
-	if !isJavaBlank(req.SessionID) {
+	if req.NewSession && agent.launches > 0 { // that launch may be on the old session
+		return AgentStarted{}, newAgentWorktreeError(http.StatusServiceUnavailable, "The agent is being started right now. Start it again.")
+	}
+	if req.NewSession && r.runningLocked(agent) == nil {
+		// Forgotten here and on disk, before the launch: also when it fails, no later start resumes it. A
+		// late hook of the old command finds another one.
+		agent.sessionID, agent.commandID = "", ""
+	} else if !isJavaBlank(req.SessionID) {
 		agent.sessionID = req.SessionID
 	} else if agent.sessionID == "" && hasStored && stored.SessionID != nil {
 		agent.sessionID = *stored.SessionID
@@ -730,6 +752,9 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 		return AgentTurnResult{}, err
 	}
 	cmd := r.runningLocked(agent)
+	if err := r.chatStoppingLocked(cmd); err != nil {
+		return AgentTurnResult{}, err
+	}
 	if agent.adhoc && cmd != nil && cmd.Kind == apigen.CommandKindTerminal {
 		return r.personTurn(agent, cmd, text), nil
 	}
@@ -1141,7 +1166,8 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.personGoalLocked(agent, commandID, activity)
 		r.heardLocked(agent, commandID, activity)
 	}
-	if agent != nil && activity.SessionID != nil && *activity.SessionID != "" &&
+	// Only the agent's present command tells its session: a late hook of an older one names the old session.
+	if agent != nil && (commandID == agent.commandID || commandID == agent.launching) && V(activity.SessionID) != "" &&
 		*activity.SessionID != agent.sessionID {
 		agent.sessionID = *activity.SessionID
 		r.writeMetadata(agent)
@@ -1274,9 +1300,12 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		r.giveLocked(agent, said, "")
 		said.giving = true
 	}
+	agent.launches++
 	r.mu.Unlock()
 	cmd, err := launch.Launch(req)
 	r.mu.Lock()
+	agent.launches--
+	agent.launching = ""
 	if said != nil {
 		said.giving = false
 	}
@@ -1386,6 +1415,7 @@ func (r *AgentRuntime) seatFor(agent *runtimeAgent, entity *codingagents.EntityF
 			}
 			r.mu.Lock()
 			r.commandAgents[commandID] = agent.agentID
+			agent.launching = commandID // its hooks may come before the launch returns
 			r.mu.Unlock()
 		},
 		typed: r.terminalTurns.Type,

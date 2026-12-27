@@ -46,6 +46,11 @@ type personTurns struct {
 	interrupts uint64    // commands.Interrupts, as far as it was looked at
 	closed     time.Time // when an Esc closed a dialog
 
+	// For YieldIdle: when idle was set, when the platform last wrote into the terminal, and whether
+	// something may run in the background, as the last Stop told. That is not known during a turn.
+	idleAt, wrote time.Time
+	background    bool
+
 	// line is held while a piece of text is written, and while a hook is taken in: no dialog opens in
 	// between. It is taken before AgentRuntime.mu.
 	line sync.Mutex
@@ -121,6 +126,11 @@ func (r *AgentRuntime) UnlessDialog(commandID string, write func()) bool {
 		if dialog != "" {
 			return false
 		}
+		defer func() {
+			r.mu.Lock()
+			agent.person.wrote = time.Now()
+			r.mu.Unlock()
+		}()
 	}
 	write()
 	return true
@@ -218,6 +228,7 @@ func (r *AgentRuntime) interruptedLocked(agent *runtimeAgent, commandID string) 
 	r.askedLocked(p, commandID, "")
 	r.unnamedEndedLocked(p, commandID)
 	p.idle, p.closed = true, time.Now()
+	p.idleAt, p.background = p.closed, true // the turn ends without a Stop
 	if !p.asks() {
 		r.dialogsEndedLocked(agent, commandID)
 	}
@@ -259,8 +270,10 @@ func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) strin
 // observePersonLocked learns from one hook whether the harness is idle at its prompt.
 func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string, hook HarnessHook) {
 	p := &agent.person
-	if p.hooked != commandID {
+	first := p.hooked != commandID
+	if first {
 		p.hooked, p.asking, p.dialog = commandID, nil, false
+		p.background = true
 		p.idle, p.interrupts = false, r.registry.Interrupts(commandID)
 	}
 	r.interruptedLocked(agent, commandID) // it came before this hook
@@ -303,11 +316,14 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 		r.askedLocked(p, commandID, "")
 		r.unnamedEndedLocked(p, commandID)
+		if first { // a new process; after a /clear its background work may go on
+			p.background = false
+		}
 		if !p.opening {
 			away = ""
 		}
 	case "UserPromptSubmit", "PreInvocation":
-		p.opening = false
+		p.opening, p.background = false, true
 		// The person pressed Enter on a turn that was left in the input line.
 		if len(p.held) > 0 {
 			turn := p.held[0]
@@ -321,6 +337,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 			}
 		}
 	case "Stop", "StopFailure":
+		p.background = hook.Background
 		r.askedLocked(p, commandID, "")
 		if !hook.Subagents {
 			for id := range p.asking { // a subagent that is stopped sends no hook
@@ -335,7 +352,9 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 	default:
 		return
 	}
-	p.away, p.idle = away, away != apigen.AgentTurnResultReasonWorking.String()
+	if p.away, p.idle = away, away != apigen.AgentTurnResultReasonWorking.String(); p.idle {
+		p.idleAt = time.Now()
+	}
 	if away == "" {
 		p.atPrompt, p.keys = commandID, r.registry.OtherKeys(commandID)
 	} else if p.atPrompt == commandID {
@@ -474,6 +493,9 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		return
 	}
 	if cmd.Kind == apigen.CommandKindChat { // the agent's next session was started as a chat
+		if r.stoppingLocked(cmd.ID) {
+			return
+		}
 		for len(p.held) > 0 && r.registry.ChatSend(cmd.ID, p.held[0].text) {
 			m := agent.messageOfTurn(p.held[0])
 			p.held = p.held[1:]

@@ -169,17 +169,17 @@ func (p *AgyStreamJsonChatProtocol) Close() error {
 // lines into the Claude stream-json envelope format expected by ChatSession and
 // the frontend. Stateful and single-threaded per live session.
 type AgyStreamNormalizer struct {
-	sessionID        string
-	sessionReported  bool
-	onSessionID      func(sessionID string)
-	activeStepIndex  int
-	hasActiveStep    bool
-	textBuf          strings.Builder
-	thinkingBuf      strings.Builder
-	emittedTextTurn  bool
-	toolUseEmitted   map[int]bool
-	toolResultEmit   map[int]bool
-	resultCounter    int
+	sessionID       string
+	sessionReported bool
+	onSessionID     func(sessionID string)
+	activeStepIndex int
+	hasActiveStep   bool
+	textBuf         strings.Builder
+	thinkingBuf     strings.Builder
+	emittedTextTurn bool
+	toolUseEmitted  map[int]bool
+	toolResultEmit  map[int]bool
+	resultCounter   int
 }
 
 // NewAgyStreamNormalizer constructs an AgyStreamNormalizer.

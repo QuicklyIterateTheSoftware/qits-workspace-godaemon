@@ -86,6 +86,8 @@ type HarnessHook struct {
 	// What a Stop tells of the background work. Subagents: one may still run. Unwatched: something
 	// runs whose dialogs no hook announces, or the hook does not say what runs.
 	Subagents, Unwatched bool
+	// Background: anything may still run, whatever it is and however long it does, or the hook does not say.
+	Background bool
 }
 
 func (h *HookWebhook) isClaudeCommand(commandID string, body map[string]json.RawMessage) bool {
@@ -119,6 +121,7 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage,
 		At:           h.now(),
 		Subagents:    claude && mayHaveBackgroundAgent(body) || !claude && agyBackground(body),
 		Unwatched:    claude && unwatchedBackground(body),
+		Background:   claude && !nothingInBackground(body) || !claude && string(body["fullyIdle"]) != "true",
 	}
 }
 
@@ -659,6 +662,13 @@ func unwatchedBackground(body map[string]json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+// nothingInBackground reports whether Claude Code's Stop lists no background task and no schedule.
+func nothingInBackground(body map[string]json.RawMessage) bool {
+	tasks, told := rawJSONArray(body, "background_tasks")
+	crons, cronsTold := rawJSONArray(body, "session_crons")
+	return told && cronsTold && len(tasks) == 0 && len(crons) == 0
 }
 
 func awaitingInputForNotification(body map[string]json.RawMessage) *bool {

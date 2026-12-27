@@ -35,6 +35,17 @@ const (
 	wsMemoryFiles           = "a workspace daemon with memory files"
 	wsMemoryFileSkipped     = "a workspace daemon with a memory file that cannot be copied"
 	wsNoMemoryFiles         = "a workspace daemon without memory files"
+
+	// For a harness that is stopped at rest, and started with a new session (qits-5513).
+	wsAgentAtRest    = "a workspace daemon with an agent at rest"
+	wsAgentInTurn    = "a workspace daemon with an agent in a turn"
+	wsAgentWithShell = "a workspace daemon with an agent whose background shell runs on"
+	wsAgentInDialog  = "a workspace daemon with an agent in a dialog"
+	wsAgentWithDraft = "a workspace daemon with an agent with a half-typed prompt"
+	wsAgentStarting  = "a workspace daemon with an agent that is starting"
+	wsAgentLineBusy  = "a workspace daemon with an agent whose input line is taken"
+	wsAgentElsewhere = "a workspace daemon with an agent in another session"
+	wsAgentStopped   = "a workspace daemon with an agent whose harness was stopped"
 )
 
 // Workspace state constants matching qits-workspace-daemon's ProviderStates.java.
@@ -88,6 +99,15 @@ var workspaceStateNames = map[string]bool{
 	wsMemoryFiles:           true,
 	wsMemoryFileSkipped:     true,
 	wsNoMemoryFiles:         true,
+	wsAgentAtRest:           true,
+	wsAgentInTurn:           true,
+	wsAgentWithShell:        true,
+	wsAgentInDialog:         true,
+	wsAgentWithDraft:        true,
+	wsAgentStarting:         true,
+	wsAgentLineBusy:         true,
+	wsAgentElsewhere:        true,
+	wsAgentStopped:          true,
 }
 
 func isWorkspaceState(name string) bool { return workspaceStateNames[name] }
@@ -102,6 +122,8 @@ type wsInstance struct {
 	commands    *commands.CommandService
 	logs        *commands.CommandLogService
 	runtime     *workspacemode.AgentRuntime
+	registry    *commands.CommandRegistry
+	hooks       *workspacemode.HookWebhook
 	signedIn    bool
 	harnessBusy bool
 }
@@ -158,6 +180,7 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 		ClaudeMount:  claudeMount,
 		ImagesDir:    inst.imagesDir(),
 		ReadyTimeout: workspacemode.DefaultAgentReadyTimeout,
+		RestSettle:   time.Nanosecond,
 		InFlight:     func(string) bool { return inst.harnessBusy },
 		Factory: func(seat workspacemode.AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(seat.Commands, auth, transcripts, tail, defaults, mcp, wsCtx, claudeMount, wsHooksPort, "")
@@ -200,6 +223,11 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 	inst.commands = cmdSvc
 	inst.logs = logs
 	inst.runtime = rt
+	inst.registry = reg
+	inst.hooks = workspacemode.NewHookWebhook(workspacemode.HookWebhookOptions{
+		Send:   func(m workspacemode.Message) { rt.Tag(m) },
+		OnHook: rt.ObserveHook,
+	})
 
 	t.Cleanup(inst.close)
 	params := inst.setUp(t, state)
@@ -214,6 +242,9 @@ func (i *wsInstance) close() {
 	}
 	if i.runtime != nil {
 		i.runtime.Close()
+	}
+	if i.hooks != nil {
+		i.hooks.Close()
 	}
 	_ = os.RemoveAll(i.dir)
 }
@@ -341,6 +372,9 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 		return wsBaseParams()
 	case wsNoMemoryFiles:
 		return wsBaseParams()
+	case wsAgentAtRest, wsAgentInTurn, wsAgentWithShell, wsAgentInDialog, wsAgentWithDraft, wsAgentStarting,
+		wsAgentLineBusy, wsAgentElsewhere, wsAgentStopped:
+		return i.standingAgent(t, state)
 	default:
 		t.Fatalf("unknown workspace provider state %q", state)
 		return nil
@@ -693,4 +727,54 @@ func (i *wsInstance) writeMemory(t testing.TB) string {
 		}
 	}
 	return dir
+}
+
+// standingAgent starts the project's agent on the stored session wsRestoredSession, or on another one, and
+// brings it into the state.
+func (i *wsInstance) standingAgent(t testing.TB, state string) map[string]string {
+	t.Helper()
+	req := workspacemode.AgentStartRequest{
+		AgentID: wsAgentID, Standing: true, Harness: apigen.AgentTypeClaude, SessionID: wsRestoredSession,
+		Env: map[string]string{}, Surface: apigen.AgentSurfaceProjectAgent, Mode: apigen.AgentLaunchModeInteractive,
+	}
+	folder := strings.NewReplacer("/", "-", ".", "-").Replace(filepath.Join(i.volume, "base"))
+	mustWrite(t, filepath.Join(i.claudeMount, ".claude", "projects", folder, wsRestoredSession+".jsonl"), "{}\n")
+	if state == wsAgentElsewhere {
+		req.SessionID = ""
+	}
+	started, err := i.runtime.Start(req)
+	if err != nil || started.Resumed != (state != wsAgentElsewhere) {
+		t.Fatalf("start the standing agent: %+v %v", started, err)
+	}
+	id := started.CommandID
+	hook := func(event, body string) {
+		i.hooks.HandleRaw(id, []byte(`{"hook_event_name":"`+event+`",`+body+`}`))
+	}
+	if state != wsAgentStarting {
+		hook("SessionStart", `"source":"resume"`)
+		hook("UserPromptSubmit", `"prompt":"Look at the queue."`)
+	}
+	switch state {
+	case wsAgentStarting, wsAgentInTurn:
+	case wsAgentWithShell:
+		hook("Stop", `"background_tasks":[{"type":"shell"}],"session_crons":[]`)
+	default:
+		hook("Stop", `"background_tasks":[],"session_crons":[]`)
+	}
+	switch state {
+	case wsAgentInDialog:
+		hook("Notification", `"notification_type":"permission_prompt"`)
+	case wsAgentWithDraft:
+		i.registry.PersonInput(id, []byte("Look"))
+	case wsAgentLineBusy:
+		if _, ok := i.registry.BeginTyping(id); !ok {
+			t.Fatalf("the input line is taken already")
+		}
+	case wsAgentStopped:
+		if stopped, err := i.runtime.Yield(wsAgentID); err != nil || !stopped {
+			t.Fatalf("stop the standing agent: %v %v", stopped, err)
+		}
+		return wsBaseParams()
+	}
+	return wsParamsWithCommand(id)
 }

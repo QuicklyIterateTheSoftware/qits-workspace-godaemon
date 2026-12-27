@@ -193,6 +193,15 @@ paths:
           description: |
             `TRANSCRIPT` is the imported agent transcript — the lasting record of a chat, as
             distinct from the live socket. An unparseable value is a `400`.
+        - name: cursor
+          in: query
+          required: false
+          schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,100}$"}
+          description: |
+            The `cursor` of the answer the caller has (qits-5544): only the lines after it are sent, with
+            `reset: false`. A cursor that fits the pattern but is not one of this log as it is now gets
+            all lines, with `reset: true`; anything else is a `400`. A daemon from before this parameter
+            ignores it and answers all lines, without `cursor` and `reset`.
       responses:
         "200":
           description: The lines.
@@ -485,7 +494,7 @@ paths:
         **Resume.** With a `sessionId` whose files the harness still has (they live on the shared
         harness volume, keyed by the worktree's path, so they outlive a container restart), the
         harness resumes that session (`resumed: true`). Without them it starts a new one; the
-        answer's `sessionId` is then the new id.
+        answer's `sessionId` is then the new id. With `newSession: true` it always starts a new one.
 
         **Restore** (qits-2088). With `restorable: true` — the host holds a copy of that session —
         a Claude session whose files are missing is not started fresh: the start answers `409`
@@ -520,7 +529,7 @@ paths:
         "400":
           description: |
             A missing `agentId`, `workId` or `wrapperBranch`; `adhoc` with `standing`; an `agentId` that is not a safe
-            directory name; a `wrapperBranch` that is not a valid branch, starts with `-`, or is the
+            directory name; `newSession` with a `sessionId`; a `wrapperBranch` that is not a valid branch, starts with `-`, or is the
             default branch; an unknown `harness`, `mode` or `surface`; an `env` that is not an
             object of strings; `projects` that is not a list of strings.
           content:
@@ -633,6 +642,48 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/AgentYielded"}
         "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/yield-idle:
+    post:
+      tags: [agent worktrees]
+      operationId: yieldIdleAgent
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Stop the agent's harness only if it is at rest.
+      description: |
+        As `yield`, but the harness is stopped only while nothing is lost by it (qits-5513). The daemon
+        holds the input line from the check until the harness has ended, so neither a key nor a text of the
+        platform gets in between. On a `409` nothing is changed: ask again later.
+
+        The answer comes once the harness has ended. A second call then answers `200` too, with
+        `yielded: false`, and so does one for an agent that this process has not started. A daemon from
+        before this operation answers `404` without a `code`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AgentYieldIdle"}
+      responses:
+        "200":
+          description: The harness was stopped, or none runs.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentYielded"}
+        "400":
+          description: No `sessionId`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "409":
+          description: The harness is not at rest, or runs another session. It goes on.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentNotAtRest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
@@ -1808,6 +1859,18 @@ components:
         lines:
           type: array
           items: {$ref: "#/components/schemas/CommandLogLine"}
+        cursor:
+          type: string
+          description: |
+            Opaque. Send it with the next call of the same `channel` and `severity`, to get only what
+            is new. Always there, but for a daemon from before it (qits-5544).
+        reset:
+          type: boolean
+          description: |
+            `true`: `lines` is all there is and takes the place of what the caller has, as after an import
+            of the transcript or when lines the caller never got were dropped. `false`: `lines` is what
+            came since the cursor; add it to what is there and put all in order by `sequence`, as a
+            new line of a chat can have a lower one. Missing means `true`.
     CommandLogLine:
       type: object
       required: [sequence, channel, content, timestamp]
@@ -1815,7 +1878,9 @@ components:
         sequence:
           type: integer
           format: int64
-          description: The monotonic per-command ordinal, assigned at capture. The stable sort key.
+          description: |
+            The per-command ordinal, assigned at capture. The stable sort key. An import of the
+            transcript gives its lines new ones from the start.
         channel: {$ref: "#/components/schemas/LogChannel"}
         content:
           type: string
@@ -2478,6 +2543,13 @@ components:
           description: |
             The host holds a copy of `sessionId` (qits-2088): a Claude session whose files are
             missing answers `409` `SessionMissing` instead of starting fresh. Omit for false.
+        newSession:
+          type: boolean
+          description: |
+            True to begin an empty session (qits-5513): the agent's stored session is forgotten and not
+            resumed, now or by a later start without a `sessionId`. Its files stay. A harness that runs is
+            left running, and its session is answered; while one is being started it is a `503`. `400` together
+            with `sessionId`. Omit for false.
         env:
           type: object
           additionalProperties: {type: string}
@@ -2732,6 +2804,30 @@ components:
         yielded:
           type: boolean
           description: A running harness was stopped; false when none was running.
+    AgentYieldIdle:
+      # Checked in the daemon's own words.
+      x-qits-raw: true
+      type: object
+      required: [sessionId]
+      properties:
+        sessionId:
+          type: string
+          description: The session that is to end. While the harness runs another one, it is not stopped.
+    AgentNotAtRest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [WORKING, BACKGROUND_WORK, DIALOG, DRAFT, STARTING, LINE_BUSY, OTHER_SESSION]
+          description: |
+            Why the harness was not stopped. `WORKING`: a turn runs, or may begin any moment, as the last
+            one ended or a text was typed only seconds ago. `BACKGROUND_WORK`: the last `Stop` listed a
+            shell, a subagent, a monitor or a schedule, however old it is, or nothing tells what runs; Kimi
+            never tells after its first turn. `DIALOG`: a dialog is open, or a key of the person may have
+            opened a menu. `DRAFT`: a person has unsent text in the terminal. `STARTING`: no hook of the
+            harness has come yet, or its session is not known. `LINE_BUSY`: another text is being typed.
+            `OTHER_SESSION`: it runs another session than `sessionId`.
     AgentRemoved:
       type: object
       required: [agentId, removed]

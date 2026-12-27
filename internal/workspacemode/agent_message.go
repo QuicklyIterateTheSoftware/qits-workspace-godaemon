@@ -193,6 +193,9 @@ func (r *AgentRuntime) sayLocked(agentID, id, text string, goal bool) (AgentTurn
 	if cmd == nil {
 		return r.openWithLocked(agent, m)
 	}
+	if err := r.chatStoppingLocked(cmd); err != nil {
+		return AgentTurnResult{}, err
+	}
 	if cmd.Kind == apigen.CommandKindChat {
 		if !r.registry.ChatSend(cmd.ID, m.text) {
 			return r.openWithLocked(agent, m)

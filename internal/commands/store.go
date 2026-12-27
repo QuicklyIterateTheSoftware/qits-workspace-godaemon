@@ -572,18 +572,22 @@ func (s *CommandService) Get(commandID string) (Command, error) {
 	return cmd, nil
 }
 
-// Log returns captured lines for commandID, optionally filtered by severity and channel.
-// For CHAT commands with channel==TRANSCRIPT, returns the merged transcript + error results
-// (falling back to OUTPUT while the transcript has not yet been imported).
-func (s *CommandService) Log(commandID string, severity apigen.LogSeverity, channel apigen.LogChannel) ([]CommandLogLine, error) {
+// cursorPattern is every cursor there may be, those of other versions too. What fits and is none of
+// the log gets a reset, not a refusal: a caller has no other use for a cursor it was given.
+var cursorPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
+// Log answers q from commandID's log. For a CHAT command, LogChannelTranscript is the merged
+// transcript with its error results (LogQuery.Chat).
+func (s *CommandService) Log(commandID string, q LogQuery) (LogPage, error) {
+	if q.Cursor != "" && !cursorPattern.MatchString(q.Cursor) {
+		return LogPage{}, NewInvalidCommandRequestError("Invalid cursor")
+	}
 	cmd, err := s.Get(commandID)
 	if err != nil {
-		return nil, err
+		return LogPage{}, err
 	}
-	if channel == apigen.LogChannelTranscript && cmd.Kind == apigen.CommandKindChat {
-		return s.logService.ChatLog(commandID, severity), nil
-	}
-	return s.logService.Log(commandID, severity, channel), nil
+	q.Chat = q.Channel == apigen.LogChannelTranscript && cmd.Kind == apigen.CommandKindChat
+	return s.logService.Read(commandID, q), nil
 }
 
 // ReportAgentSession validates sessionID and records the SessionStart hook report.
