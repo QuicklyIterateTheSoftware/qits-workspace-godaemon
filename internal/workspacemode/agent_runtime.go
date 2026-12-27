@@ -71,6 +71,9 @@ type AgentStartRequest struct {
 	// Projects are the slugs of other projects in which the agent needs a worktree (qits-5430). None that
 	// it has already goes when it is not among them.
 	Projects []string
+	// Project is the slug of the project in whose checkout a standing agent starts (room_directory.go), ""
+	// for the workspace's own.
+	Project string
 }
 
 // AgentStarted is the result of POST /agent-worktrees.
@@ -201,6 +204,7 @@ type runtimeAgent struct {
 	standing      bool
 	commandID     string
 	directory     string
+	project       string // whose checkout directory is, "" for the workspace's own or a worktree
 	launch        *codingagents.AgentLaunchService
 	configDir     string
 	restoreAsked  string
@@ -234,6 +238,7 @@ type agentMetadata struct {
 	LastTaken     string  `json:"lastTakenMessage,omitempty"`
 	LastTakenAt   string  `json:"lastTakenAt,omitempty"`
 	SessionName   string  `json:"sessionName,omitempty"`
+	Project       string  `json:"project,omitempty"`
 }
 
 // AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
@@ -252,6 +257,7 @@ type AgentRuntime struct {
 	sessionFiles   *SessionFiles
 	memory         *MemoryFiles
 	formerBase     string
+	otherProjects  string // the directory of the other projects' checkouts, or blank
 	images         *AgentImages
 	terminalTurns  *TerminalTurnGate
 	configs        *AgentConfigCheckout
@@ -289,6 +295,8 @@ type AgentRuntimeConfig struct {
 	// not: what Claude Code keeps for it is taken over (former_folder.go), the memory through Memory.
 	FormerBase string
 	Memory     *MemoryFiles
+	// OtherProjectsDir holds the checkouts of the other projects, blank where there are none.
+	OtherProjectsDir string
 	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
 	ImagesDir string
 	// ReadyTimeout is how long a harness may take to its first hook. After that a turn without an id
@@ -344,6 +352,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		sessionFiles:   NewSessionFiles(cfg.ClaudeMount),
 		memory:         cfg.Memory,
 		formerBase:     cfg.FormerBase,
+		otherProjects:  cfg.OtherProjectsDir,
 		images:         NewAgentImages(cfg.ImagesDir),
 		terminalTurns:  NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
 		configs:        cfg.Configs,
@@ -436,7 +445,6 @@ func startReason(err error) daemonlog.Reason {
 func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (AgentStarted, error) {
 	var directory string
 	if req.Standing {
-		directory = r.worktrees.Base()
 		agentDir, err := r.worktrees.AgentDir(req.AgentID)
 		if err != nil {
 			return AgentStarted{}, err
@@ -485,7 +493,6 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	entityChanged := agent.entityID != req.EntityID
 	agent.entityID = req.EntityID
 	agent.wrapperBranch = req.WrapperBranch
-	agent.directory = directory
 	prevCred := agentCredential(agent.env)
 	if req.Env == nil {
 		agent.env = map[string]string{}
@@ -516,8 +523,16 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	} else if agent.sessionID == "" && hasStored && stored.SessionID != nil {
 		agent.sessionID = *stored.SessionID
 	}
+	prevDir, prevProject := agent.directory, agent.project
+	if !ok {
+		prevProject = stored.Project
+	}
+	if req.Standing {
+		directory = r.standingDirectoryLocked(agent, req.Project)
+	}
+	agent.directory = directory
 
-	if agent.launch == nil || (agentCredential(agent.env) != prevCred && r.runningLocked(agent) == nil) {
+	if agent.launch == nil || ((agentCredential(agent.env) != prevCred || directory != prevDir) && r.runningLocked(agent) == nil) {
 		agent.launch = r.factory(r.seatFor(agent, req.Entity))
 	}
 	if req.Entity != nil {
@@ -533,6 +548,9 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	}
 	r.writeMetadata(agent)
 	r.takeOverFormerFolder(agent) // before the session's file is looked at
+	if req.Standing && (req.Project != "" || prevProject != "") {
+		r.bringSession(agent)
+	}
 
 	var said *agentMessage
 	if !isJavaBlank(req.InstructionID) && !isJavaBlank(req.Instruction) {
@@ -964,12 +982,11 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 		adhoc = stored.Adhoc
 	}
 	standing := r.isStandingLocked(agentID)
+	path := r.standingPathLocked(agentID)
 	r.mu.Unlock()
 
-	var path string
 	var repos []RepoState
 	if standing {
-		path = r.worktrees.Base()
 		repos = []RepoState{}
 	} else {
 		path, _ = r.worktrees.WrapperDir(agentID)
@@ -1000,7 +1017,7 @@ func (r *AgentRuntime) StandingAgentID() string {
 	return ""
 }
 
-// IsStanding reports whether agentID is a standing project agent rooted at base.
+// IsStanding reports whether agentID is a standing project agent, which has no worktree.
 func (r *AgentRuntime) IsStanding(agentID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1559,6 +1576,7 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		LastTaken:     agent.lastTaken,
 		LastTakenAt:   agent.lastTakenAt,
 		SessionName:   agent.carriedName,
+		Project:       agent.project,
 	}
 	raw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

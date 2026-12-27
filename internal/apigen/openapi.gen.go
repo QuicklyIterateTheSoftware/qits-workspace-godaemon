@@ -1236,7 +1236,7 @@ type AgentWorktree struct {
 	// agent without a work item, and when the start named the item by its UUID alone.
 	WorkQualifiedID *string `json:"workQualifiedId"`
 	WrapperBranch   *string `json:"wrapperBranch"`
-	// The agent's wrapper worktree.
+	// The agent's wrapper worktree, or the checkout that an agent without one works in.
 	Path           string `json:"path"`
 	HarnessRunning bool   `json:"harnessRunning"`
 	// The harness's last command, while this process knows it.

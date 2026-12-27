@@ -46,6 +46,7 @@ const (
 )
 
 type agentFilesBundle struct {
+	root         string // a standing agent's can be another after a start
 	browser      *files.Browser
 	detection    *detection.DetectionService
 	componentMap *detection.ComponentMapService
@@ -554,6 +555,10 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("projects must be a list of strings")
 	}
+	project, ok := objNullableString(obj, "project")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("project must be a string")
+	}
 	workID, _ := objString(obj, "workId")
 	entityID, _ := objString(obj, "entityId")
 	sessionID, _ := objString(obj, "sessionId")
@@ -586,6 +591,7 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		InstructionID: V(instructionID),
 		SessionName:   V(sessionName),
 		Projects:      projects,
+		Project:       V(project),
 	}, nil
 }
 

@@ -576,7 +576,7 @@ func (a *WorkspaceAPI) UploadAgentImage(w http.ResponseWriter, r *http.Request) 
 // errNoFiles is the 404 of an agent without a worktree.
 var errNoFiles = errors.New("No such agent")
 
-// filesOf reads the agent's worktree, the base clone for a standing agent.
+// filesOf reads the agent's worktree, or the checkout that a standing agent works in.
 func (a *WorkspaceAPI) filesOf(agentID string) (bundle *agentFilesBundle, root string, err error) {
 	a.mu.RLock()
 	worktrees, agents, declared := a.worktrees, a.agents, a.declaredFrameworks
@@ -586,16 +586,21 @@ func (a *WorkspaceAPI) filesOf(agentID string) (bundle *agentFilesBundle, root s
 	if !standing && !worktrees.Exists(agentID) {
 		return nil, "", errNoFiles
 	}
-	root = worktrees.Base()
-	if !standing {
+	if standing {
+		root = agents.StandingPath(agentID)
+		if root != worktrees.Base() {
+			declared = nil // those are of the workspace's own project
+		}
+	} else {
 		root, _ = worktrees.WrapperDir(agentID)
 	}
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if bundle = a.agentFiles[agentID]; bundle == nil {
+	if bundle = a.agentFiles[agentID]; bundle == nil || bundle.root != root {
 		local := files.NewLocalWorkspaceFiles(root)
 		bundle = &agentFilesBundle{
+			root:         root,
 			browser:      files.NewBrowser(local),
 			detection:    detection.NewDetectionServiceWithDeclared(local, declared),
 			componentMap: detection.NewComponentMapService(local),

@@ -499,15 +499,8 @@ func (r *Runtime) checkOutOtherProjects() {
 	if r.cfg.RepoName != PlatformProject+"-"+PlatformProject || r.cfg.ProjectID == "" || r.cfg.GitBaseURL == "" {
 		return
 	}
-	dir := r.opts.OtherProjectsDir
-	if dir == "" {
-		dir = OtherProjectsDir
-		if r.filled {
-			dir = filepath.Dir(r.baseDir)
-		}
-	}
 	others := NewOtherProjects(OtherProjectsConfig{
-		Dir: dir, OwnProjectID: r.cfg.ProjectID, GitBaseURL: r.cfg.GitBaseURL, Binary: r.opts.CheckoutBinary,
+		Dir: r.otherProjectsDir(), OwnProjectID: r.cfg.ProjectID, GitBaseURL: r.cfg.GitBaseURL, Binary: r.opts.CheckoutBinary,
 		TermGrace: time.Duration(r.cfg.TermGraceMS) * time.Millisecond,
 		Log:       func(level, message string) { r.sendControl(DaemonLog{Level: S(level), Message: S(message)}) },
 	})
@@ -518,6 +511,17 @@ func (r *Runtime) checkOutOtherProjects() {
 		return
 	}
 	others.Start()
+}
+
+// otherProjectsDir is where checkOutOtherProjects keeps the checkouts.
+func (r *Runtime) otherProjectsDir() string {
+	switch {
+	case r.opts.OtherProjectsDir != "":
+		return r.opts.OtherProjectsDir
+	case r.filled:
+		return filepath.Dir(r.baseDir)
+	}
+	return OtherProjectsDir
 }
 
 // syncOrigin keeps the base clone current and pushes what the agents commit.
@@ -638,7 +642,13 @@ func (r *Runtime) wireAgents(
 	agentConfigs.SetLogger(r.logger)
 	agentConfigs.SetProject(r.cfg.ProjectID, r.ownSlug())
 
+	otherProjects := ""
+	if r.otherProjects != nil {
+		otherProjects = r.otherProjectsDir()
+	}
 	agents := NewAgentRuntime(AgentRuntimeConfig{
+		OtherProjectsDir: otherProjects,
+
 		Worktrees:    worktrees,
 		Projects:     r.projects,
 		ReadOnly:     r.cfg.ReleaseCheckout,

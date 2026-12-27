@@ -2408,10 +2408,20 @@ components:
         standing:
           type: boolean
           description: |
-            True for a standing project-scoped agent (qits-4213): runs in `/workspace/base`,
+            True for a standing project-scoped agent (qits-4213): runs in the workspace's own
+            checkout, or in that of `project`,
             defaults `surface` to `project.agent`, sets `QITS_WORKTREE_CHECKOUT` and
             `QITS_WORKTREE_WRAPPER`, and allows omitting `workId` and `wrapperBranch`.
             Omit for false.
+        project:
+          type: string
+          description: |
+            The slug of the project in whose checkout a `standing` agent starts, instead of the
+            workspace's own (qits-5430): a refinement session of another project's item. Only the
+            platform project's read-only workspace has such checkouts. Without one, or with a value that is
+            no slug, the agent starts in the workspace's own, with a warning. So does a Kimi agent, which
+            could not resume its session elsewhere, and one sent without `harness`, both without a warning.
+            Any other agent ignores it.
         adhoc:
           type: boolean
           description: |
@@ -2551,7 +2561,7 @@ components:
         wrapperBranch: {type: [string, "null"]}
         path:
           type: string
-          description: The agent's wrapper worktree.
+          description: The agent's wrapper worktree, or the checkout that an agent without one works in.
         harnessRunning: {type: boolean}
         commandId:
           type: [string, "null"]

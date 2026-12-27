@@ -261,6 +261,15 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
 - Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
   A list that cannot be read, or that lacks this container's own project, deletes nothing. Nor is one deleted
   while somebody has a worktree of it.
+- The refinement sessions of all projects run in this workspace too (qits-5430). `project` on the start names the
+  project of the session's item, and the agent starts in that project's checkout (`internal/workspacemode/room_directory.go`).
+  When it is not there, the agent starts in the workspace's own, with a WARN; the next start looks again.
+  - Claude Code keeps a session under the directory it ran in. Before each launch the session is hard-linked from
+    wherever it is to the directory of this start, so it goes on in either.
+  - Its memory is that of the project's folder. What the session remembered in the workspace's own folder stays there.
+  - A Kimi session cannot move, so Kimi always starts in the workspace's own checkout.
+  - A harness that runs keeps its directory. `agent.json` holds the project's slug, for the file and view routes
+    after a restart of the daemon.
 
 ## Memory files
 
