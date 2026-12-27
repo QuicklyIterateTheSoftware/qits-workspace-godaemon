@@ -777,7 +777,9 @@
             "instants": [
               "$.lines[*].timestamp"
             ],
-            "strings": [],
+            "strings": [
+              "$.cursor"
+            ],
             "numbers": [],
             "listFilteredTo": null
           }

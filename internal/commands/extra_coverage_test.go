@@ -224,7 +224,7 @@ func TestCommandTypesAndEnumsExtra(t *testing.T) {
 	if len(list.Entries) != 1 {
 		t.Error("unexpected ToListCommandsResponse")
 	}
-	logResp := ToCommandLogResponse([]CommandLogLine{{Sequence: 1, Channel: apigen.LogChannelOutput, Content: "x", Severity: apigen.LogSeverityInfo, Timestamp: now}})
+	logResp := ToCommandLogResponse(LogPage{Lines: []CommandLogLine{{Sequence: 1, Channel: apigen.LogChannelOutput, Content: "x", Severity: apigen.LogSeverityInfo, Timestamp: now}}})
 	if len(logResp.Lines) != 1 {
 		t.Error("unexpected ToCommandLogResponse")
 	}
@@ -435,10 +435,10 @@ func TestStoreAndCommandServiceExtra(t *testing.T) {
 	if _, err := cs.ReportAgentSession(launched.ID, "kimi-session_1", "/tmp/k.jsonl"); err != nil {
 		t.Fatalf("ReportAgentSession valid: %v", err)
 	}
-	if _, err := cs.Log(launched.ID, apigen.LogSeverity{}, apigen.LogChannelOutput); err != nil {
+	if _, err := cs.Log(launched.ID, LogQuery{Channel: apigen.LogChannelOutput}); err != nil {
 		t.Fatalf("Log: %v", err)
 	}
-	if _, err := cs.Log("missing", apigen.LogSeverity{}, apigen.LogChannelOutput); err == nil {
+	if _, err := cs.Log("missing", LogQuery{Channel: apigen.LogChannelOutput}); err == nil {
 		t.Error("expected Log not found error")
 	}
 	if len(cs.List(apigen.CommandStatus{})) == 0 || len(cs.List(apigen.CommandStatusExited)) < 0 {
@@ -475,7 +475,7 @@ func TestStoreAndCommandServiceExtra(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchChat: %v", err)
 	}
-	if _, err := cs.Log(chatCmd.ID, apigen.LogSeverity{}, apigen.LogChannelTranscript); err != nil {
+	if _, err := cs.Log(chatCmd.ID, LogQuery{Channel: apigen.LogChannelTranscript}); err != nil {
 		t.Fatalf("Chat transcript log: %v", err)
 	}
 	_, _ = cs.Terminate(chatCmd.ID)

@@ -213,6 +213,8 @@ type CommandLogLine struct {
 	Content   string
 	Severity  apigen.LogSeverity
 	Timestamp time.Time
+
+	position int64 // its place in the order of a log's lines, given by Append
 }
 
 // ResolvedAction is a declared action ready to launch.
@@ -380,10 +382,10 @@ func ToCommandResponse(c Command, workspaceID string) CommandEnvelope {
 	return CommandEnvelope{Command: c.ToJSON(workspaceID)}
 }
 
-// ToCommandLogResponse converts captured lines into {"lines": [...]}.
-func ToCommandLogResponse(lines []CommandLogLine) CommandLogResponse {
-	out := make([]CommandLogLineJSON, len(lines))
-	for i, l := range lines {
+// ToCommandLogResponse converts an answer into {"lines": [...], "cursor": ..., "reset": ...}.
+func ToCommandLogResponse(page LogPage) CommandLogResponse {
+	out := make([]CommandLogLineJSON, len(page.Lines))
+	for i, l := range page.Lines {
 		out[i] = CommandLogLineJSON{
 			Sequence:  l.Sequence,
 			Channel:   l.Channel,
@@ -392,7 +394,7 @@ func ToCommandLogResponse(lines []CommandLogLine) CommandLogResponse {
 			Severity:  l.Severity,
 		}
 	}
-	return CommandLogResponse{Lines: out}
+	return CommandLogResponse{Lines: out, Cursor: page.Cursor, Reset: &page.Reset}
 }
 
 // IsErrorResultLine mirrors Java's ErrorResultLines.isErrorResult:

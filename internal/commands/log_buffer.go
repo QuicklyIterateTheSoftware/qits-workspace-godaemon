@@ -1,12 +1,16 @@
 package commands
 
 import (
+	"cmp"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
@@ -263,6 +267,12 @@ type CommandLogBuffer struct {
 	bytes    map[apigen.LogChannel]int
 	nextSeq  int64
 	dropped  int64
+
+	// A cursor (Read) counts in positions, the order in which the lines were appended: sequences start
+	// again at an import, and a line of one channel can come after one of another with a higher sequence.
+	position int64                       // of the last line appended
+	evicted  map[apigen.LogChannel]int64 // the last position each channel lost
+	epoch    string                      // random, and another one after each ClearChannel
 }
 
 // NewCommandLogBuffer creates a CommandLogBuffer with the given line capacity
@@ -275,6 +285,8 @@ func NewCommandLogBuffer(capacity int) *CommandLogBuffer {
 		capacity: capacity,
 		bytes:    make(map[apigen.LogChannel]int),
 		nextSeq:  1,
+		evicted:  make(map[apigen.LogChannel]int64),
+		epoch:    uuid.NewString(),
 	}
 }
 
@@ -294,10 +306,13 @@ func (b *CommandLogBuffer) Append(line CommandLogLine) {
 	defer b.mu.Unlock()
 	if len(b.lines) >= b.capacity {
 		b.bytes[b.lines[0].Channel] -= len(b.lines[0].Content)
+		b.evicted[b.lines[0].Channel] = b.lines[0].position
 		b.lines[0] = CommandLogLine{} // the array under the slice would keep the text
 		b.lines = b.lines[1:]
 		b.dropped++
 	}
+	b.position++
+	line.position = b.position
 	b.lines = append(b.lines, line)
 	b.bytes[line.Channel] += len(line.Content)
 	if b.bytes[line.Channel] > MaxLogChannelBytes {
@@ -343,10 +358,89 @@ func (b *CommandLogBuffer) ChannelBefore(channel apigen.LogChannel, sequenceExcl
 	return out
 }
 
-// ClearChannel drops every line on channel, returning how many were removed.
+// LogQuery is what a caller asks a log for. The zero one is everything.
+type LogQuery struct {
+	Severity apigen.LogSeverity
+	Channel  apigen.LogChannel
+	// Chat shows the transcript with the error results of the output, by their timestamps, and the
+	// output while there is no transcript. It is for LogChannelTranscript.
+	Chat bool
+	// Cursor is the one of the answer that the caller has; empty for none.
+	Cursor string
+}
+
+// LogPage is the answer to a LogQuery.
+type LogPage struct {
+	Lines []CommandLogLine
+	// Cursor asks for what comes after these lines.
+	Cursor string
+	// Reset says that Lines is all there is, in place of what the caller has. Without it, Lines is
+	// what was appended since the query's cursor.
+	Reset bool
+}
+
+// Read answers q. Only what came after q's cursor is in the answer, unless the cursor is not one of
+// this log, of the same question and of the same import, or a line after it was evicted. A line never
+// changes once it is appended, so what the caller has stays right. Lines evicted after the caller got
+// them need no reset.
+func (b *CommandLogBuffer) Read(q LogQuery) LogPage {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	view, merged := q.Channel.String(), false
+	if q.Chat {
+		merged = slices.ContainsFunc(b.lines, func(line CommandLogLine) bool { return line.Channel == apigen.LogChannelTranscript })
+		if view = "CHAT"; !merged {
+			view, q.Channel = "CHAT-OUTPUT", apigen.LogChannelOutput
+		}
+	}
+	reads := func(channel apigen.LogChannel) bool {
+		return q.Channel.IsZero() || channel == q.Channel || merged && channel == apigen.LogChannelOutput
+	}
+
+	mine := b.epoch + "." + view + "." + q.Severity.String() + "."
+	after, known := b.afterLocked(q.Cursor, mine)
+	for channel, position := range b.evicted {
+		known = known && (position <= after || !reads(channel))
+	}
+	if !known {
+		after = 0
+	}
+	start, _ := slices.BinarySearchFunc(b.lines, after+1, func(line CommandLogLine, position int64) int {
+		return cmp.Compare(line.position, position)
+	})
+	lines, errs := make([]CommandLogLine, 0, len(b.lines)-start), []CommandLogLine(nil)
+	for _, line := range b.lines[start:] {
+		switch {
+		case !reads(line.Channel) || !q.Severity.IsZero() && line.Severity != q.Severity:
+		case !merged || line.Channel == apigen.LogChannelTranscript:
+			lines = append(lines, line)
+		case IsErrorResultLine(line.Content):
+			errs = append(errs, line)
+		}
+	}
+	return LogPage{
+		Lines:  mergeLogLinesByTimestamp(lines, errs),
+		Cursor: mine + strconv.FormatInt(b.position, 10),
+		Reset:  !known,
+	}
+}
+
+// afterLocked is the position in cursor, false for a cursor that does not begin with mine.
+func (b *CommandLogBuffer) afterLocked(cursor, mine string) (int64, bool) {
+	raw, ok := strings.CutPrefix(cursor, mine)
+	if !ok {
+		return 0, false
+	}
+	position, err := strconv.ParseInt(raw, 10, 64)
+	return position, err == nil && position >= 0 && position <= b.position
+}
+
+// ClearChannel drops every line on channel, returning how many were removed. All cursors end with it,
+// also when nothing was left to remove: a caller may have lines of channel that were evicted since.
 func (b *CommandLogBuffer) ClearChannel(channel apigen.LogChannel) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.epoch = uuid.NewString()
 	return b.trimLocked(channel, -1)
 }
 
@@ -357,6 +451,7 @@ func (b *CommandLogBuffer) trimLocked(channel apigen.LogChannel, size int) int64
 	for _, line := range b.lines {
 		if line.Channel == channel && b.bytes[channel] > size {
 			b.bytes[channel] -= len(line.Content)
+			b.evicted[channel] = line.position
 			removed++
 			continue
 		}
@@ -497,53 +592,21 @@ func (s *CommandLogService) OutputLinesBefore(commandID string, sequenceExclusiv
 	return out
 }
 
+// Read answers q from a command's log.
+func (s *CommandLogService) Read(commandID string, q LogQuery) LogPage {
+	return s.store.Log(commandID).Read(q)
+}
+
 // Log returns a command's captured log, optionally filtered by severity and/or channel.
 func (s *CommandLogService) Log(commandID string, severity apigen.LogSeverity, channel apigen.LogChannel) []CommandLogLine {
-	buf := s.store.Log(commandID)
-	var lines []CommandLogLine
-	if !channel.IsZero() {
-		lines = buf.Channel(channel)
-	} else {
-		lines = buf.All()
-	}
-	if severity.IsZero() {
-		return lines
-	}
-	var filtered []CommandLogLine
-	for _, line := range lines {
-		if line.Severity == severity {
-			filtered = append(filtered, line)
-		}
-	}
-	return filtered
+	return s.Read(commandID, LogQuery{Severity: severity, Channel: channel}).Lines
 }
 
 // ChatLog returns a chat's conversation: imported TRANSCRIPT lines interleaved
 // with recorded error-result OUTPUT lines by timestamp, falling back to full
 // OUTPUT when no TRANSCRIPT lines exist yet.
 func (s *CommandLogService) ChatLog(commandID string, severity apigen.LogSeverity) []CommandLogLine {
-	buf := s.store.Log(commandID)
-	transcript := buf.Channel(apigen.LogChannelTranscript)
-	if len(transcript) == 0 {
-		return s.Log(commandID, severity, apigen.LogChannelOutput)
-	}
-	var errs []CommandLogLine
-	for _, line := range buf.Channel(apigen.LogChannelOutput) {
-		if IsErrorResultLine(line.Content) {
-			errs = append(errs, line)
-		}
-	}
-	merged := mergeLogLinesByTimestamp(transcript, errs)
-	if severity.IsZero() {
-		return merged
-	}
-	var filtered []CommandLogLine
-	for _, line := range merged {
-		if line.Severity == severity {
-			filtered = append(filtered, line)
-		}
-	}
-	return filtered
+	return s.Read(commandID, LogQuery{Severity: severity, Channel: apigen.LogChannelTranscript, Chat: true}).Lines
 }
 
 func mergeLogLinesByTimestamp(transcript, errs []CommandLogLine) []CommandLogLine {
