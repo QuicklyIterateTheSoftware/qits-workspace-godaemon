@@ -16,8 +16,10 @@ ARG GONOSUMDB
 ARG QITS_VERSION=dev
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /src
-COPY go.mod go.sum ./
-RUN --mount=type=secret,id=qits-client-id \
+COPY . .
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=secret,id=qits-client-id \
     --mount=type=secret,id=qits-client-secret \
     set -eu; \
     GOPROXY="${GOPROXY:-https://registry.qits.$QITS_DOMAIN/artifacts/go/go,https://registry.qits.$QITS_DOMAIN/artifacts/go/golang,off}"; \
@@ -33,9 +35,7 @@ RUN --mount=type=secret,id=qits-client-id \
     status=0; \
     go mod download || status=$?; \
     rm -f /tmp/qits-netrc; \
-    exit "$status"
-COPY . .
-RUN --mount=type=cache,target=/root/.cache/go-build \
+    [ "$status" = 0 ] || exit "$status"; \
     BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
  && GOPROXY=off go build -trimpath \
     -ldflags "-s -w -X qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo.Version=${QITS_VERSION} -X qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo.BuildTime=${BUILD_TIME}" \
