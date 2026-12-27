@@ -92,6 +92,7 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 			updateFilled(filepath.Dir(own), gitBase, move, env, emit)
 			return ""
 		}
+		_ = os.RemoveAll(scratchOf(own))
 		if captureGit(HeadCommitArgv(own)).exit != 0 {
 			return UnusableCheckoutPrefix + own + " is not a usable checkout: it has no HEAD commit"
 		}
@@ -101,6 +102,9 @@ func provisionFilled(ctx context.Context, spans *telemetry.Spans, own string, mo
 			} else if !AlignExistingCheckoutOrigin(own, gitBase, env, emit) {
 				return "could not align the existing checkout with its project-scoped origin"
 			}
+		}
+		if why := completeRoot(own, emit); why != "" {
+			return why
 		}
 		updateFilled(filepath.Dir(own), gitBase, move, env, emit)
 		return ""

@@ -119,12 +119,17 @@ func provisionWith(ctx context.Context, spans *telemetry.Spans, workspaceDir str
 func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gitBase string, env ProvisionEnv, emit func(Message)) string {
 	gitPath := filepath.Join(workspaceDir, ".git")
 	if _, err := os.Stat(gitPath); err == nil {
+		_ = os.RemoveAll(scratchOf(workspaceDir)) // its files are no config, but one can have the name
 		emit(DaemonLog{
 			Level:   S("INFO"),
 			Message: S(workspaceDir + " already checked out — skipping root clone, re-checking submodules."),
 		})
 		tampered := GitConfigViolationsUnder(gitPath)
 		if len(tampered) > 0 {
+			if neverCheckedOut(workspaceDir) {
+				return UnusableCheckoutPrefix + workspaceDir + " is a clone that was cut off during its checkout, and it is not" +
+					fmt.Sprintf(" completed, as its git config carries settings the daemon never writes: %v", tampered)
+			}
 			emit(DaemonLog{
 				Level:   S("WARN"),
 				Message: S(fmt.Sprintf("the base clone's git config carries settings the daemon never writes, so it is not re-checked: %v", tampered)),
@@ -138,6 +143,9 @@ func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gi
 		}
 		if !AlignExistingCheckoutOrigin(workspaceDir, gitBase, env, emit) {
 			return "could not align the existing checkout with its project-scoped origin"
+		}
+		if why := completeRoot(workspaceDir, emit); why != "" {
+			return why
 		}
 		captureGit(CompleteFetchesArgv(workspaceDir))
 		provisionSubmodules(ctx, spans, gitBase, env, workspaceDir, emit)
@@ -155,6 +163,27 @@ func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gi
 	}
 	captureGit(CompleteFetchesArgv(workspaceDir))
 	provisionSubmodules(ctx, spans, gitBase, env, workspaceDir, emit)
+	return ""
+}
+
+// completeRoot completes the clone at workspaceDir if it was cut off during its checkout, and says why
+// it could not. A clone that is whole costs one look for its index.
+func completeRoot(workspaceDir string, emit func(Message)) string {
+	if !neverCheckedOut(workspaceDir) {
+		return ""
+	}
+	clone := NewAgentWorktrees(workspaceDir, "", filepath.Base(workspaceDir))
+	did, err := completeCheckout(workspaceDir, scratchOf(workspaceDir), func(commit string) {
+		clone.fetchMissing(Repo{Name: filepath.Base(workspaceDir), OriginURL: repoOriginURL(workspaceDir)}, commit)
+	})
+	if err != nil {
+		return UnusableCheckoutPrefix + workspaceDir +
+			" is a clone that was cut off during its checkout, and it could not be completed: " + RedactURLUserInfo(err.Error())
+	}
+	emit(DaemonLog{
+		Level:   S("WARN"),
+		Message: S("the clone at " + workspaceDir + " was cut off during its checkout and is now completed: " + did),
+	})
 	return ""
 }
 
@@ -393,7 +422,10 @@ func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string
 	for try := 0; ; try++ {
 		var said strings.Builder
 		argv := SubmoduleUpdateArgv(rel, sub.Path)
-		if neverCheckedOut(filepath.Join(rel, sub.Path)) {
+		if dir := filepath.Join(rel, sub.Path); neverCheckedOut(dir) {
+			if try == 0 {
+				_ = removeStaleLock(gitDirOf(dir)) // what cannot be removed, git names below
+			}
 			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--checkout", "--force")
 		}
 		exit := RunStreaming(argv, func(m Message) {
@@ -411,20 +443,6 @@ func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string
 		})
 		time.Sleep(submoduleRetryPauses[try])
 	}
-}
-
-// neverCheckedOut tells a submodule that was cloned but has no index: its checkout broke off, or
-// never began, and nobody has worked in it, since the first git add writes one.
-func neverCheckedOut(path string) bool {
-	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
-		return false
-	}
-	index := captureGit([]string{"git", "-C", path, "rev-parse", "--path-format=absolute", "--git-path", "index"})
-	if index.exit != 0 {
-		return false
-	}
-	_, err := os.Lstat(strings.TrimSpace(index.stdout))
-	return os.IsNotExist(err)
 }
 
 // gitsWord is why git gave up: its last fatal line, else its last line; progress rewrites one

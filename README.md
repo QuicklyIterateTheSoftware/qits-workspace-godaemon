@@ -164,6 +164,23 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
   - An agent below `/workspace/agents` keeps its path. Antigravity names nothing by path. Kimi refuses a
     session of another directory, so its agent starts a new one.
 
+## A checkout that was cut off
+
+A start that finds a checkout takes it over: it clones nothing and changes no file. Except when git was killed
+while it checked the files out (qits-5459, `internal/workspacemode/cut_off_checkout.go`). git writes the index
+last, so a checkout with a commit and no index is one that was cut off, and nobody has staged or committed
+anything in it.
+
+- The daemon fetches what a partial clone lacks, adds the missing files, and writes the index last. It logs one
+  WARN, `the clone at … was cut off during its checkout and is now completed`, with the numbers.
+- A file that is there stays as it is, since standing agents work in the base clone. Only a file that holds
+  just the beginning of the committed text is written again: git leaves one like that. An emptied file is one too.
+- What cannot be completed is refused with the reason, and the next start tries again. So is a cut-off clone
+  whose git config carries settings the daemon never writes.
+- A checkout with an index is never looked at further, whatever is missing in it: that is somebody's work.
+- An agent's worktree that was cut off is completed the same way when the agent starts. A submodule of the base
+  clone is checked out again by force, as before, and a lock that the killed git left is removed first.
+
 ## Checkouts of the other projects
 
 The platform has one delivery desk, that of the project `qits`, and it serves every project

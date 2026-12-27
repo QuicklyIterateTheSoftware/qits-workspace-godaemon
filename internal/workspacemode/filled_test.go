@@ -326,6 +326,24 @@ func TestAWrapperThatTheFillingLeftOutIsCloned(t *testing.T) {
 	}
 }
 
+func TestAFilledWorkspacesOwnCloneThatWasCutOffIsCompleted(t *testing.T) {
+	x := newFilledWorkspace(t)
+	own := x.path("whole")
+	for _, gone := range []string{".git/index", ".gitmodules", "README.md"} {
+		if err := os.Remove(filepath.Join(own, gone)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head := x.push("p-1/whole-whole", newFile(t))
+	x.start(true)
+	if said := x.warnings(); len(said) != 1 || !strings.Contains(said[0], "is now completed: 2 missing files added") {
+		t.Errorf("warnings %q", said)
+	}
+	if status := runTestGit(t, own, "status", "--porcelain"); status != "" || x.head(own) != head {
+		t.Errorf("at %s, want %s, status %q", x.head(own), head, status)
+	}
+}
+
 func TestWhatIsNoFilledWorkspace(t *testing.T) {
 	x := newFilledWorkspace(t)
 	stranger := x.env()

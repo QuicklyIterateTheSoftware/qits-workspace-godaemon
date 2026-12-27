@@ -271,7 +271,8 @@ func (w *AgentWorktrees) DirOf(repo Repo) string {
 }
 
 // Ensure creates agentID's wrapper worktree on wrapperBranch and detached submodule
-// worktrees from the base clone. Idempotent: existing worktrees are left untouched.
+// worktrees from the base clone. Idempotent: existing worktrees are left untouched, but one whose
+// checkout was cut off is completed.
 func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -302,11 +303,27 @@ func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
 		if err := w.addWrapper(dir, wrapperBranch, wrapper); err != nil {
 			return "", err
 		}
+	} else if err := w.completeWorktree(dir, wrapper); err != nil {
+		return "", newAgentWorktreeError(http.StatusConflict,
+			"the wrapper worktree was cut off while it was made, and it could not be completed: "+err.Error())
 	}
 	for _, repo := range repos[1:] {
 		w.addSubmodule(dir, repo)
 	}
 	return dir, nil
+}
+
+// completeWorktree completes repo's worktree at dir if git worktree add was cut off.
+func (w *AgentWorktrees) completeWorktree(dir string, repo Repo) error {
+	if !neverCheckedOut(dir) {
+		return nil
+	}
+	did, err := completeCheckout(dir, scratchOf(w.base), func(commit string) { w.fetchMissing(repo, commit) })
+	if err != nil {
+		return err
+	}
+	w.logger.Warn("a worktree that was cut off is completed", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", dir, "err", did)
+	return nil
 }
 
 func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
@@ -340,6 +357,9 @@ func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) err
 func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
 	target := filepath.Join(wrapperDir, repo.Path)
 	if _, err := os.Stat(filepath.Join(target, ".git")); err == nil {
+		if err := w.completeWorktree(target, repo); err != nil {
+			w.logger.Warn("could not complete a worktree that was cut off", "reason", daemonlog.GitFailed, "repository", repo.Name, "path", repo.Path, "target", target, "err", err)
+		}
 		return
 	}
 	if !isDirEmpty(target) {
