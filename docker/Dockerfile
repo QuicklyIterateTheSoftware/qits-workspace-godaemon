@@ -35,7 +35,8 @@ RUN --mount=type=secret,id=qits-client-id \
     rm -f /tmp/qits-netrc; \
     exit "$status"
 COPY . .
-RUN BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
  && GOPROXY=off go build -trimpath \
     -ldflags "-s -w -X qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo.Version=${QITS_VERSION} -X qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo.BuildTime=${BUILD_TIME}" \
     -o /out/qits-workspace-daemon ./cmd/qits-workspace-daemon
