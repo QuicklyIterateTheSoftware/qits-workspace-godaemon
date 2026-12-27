@@ -462,8 +462,9 @@ func TestWorkInASubmoduleWithoutAnIndexStays(t *testing.T) {
 					if !strings.Contains(files, "MY WORK") {
 						t.Errorf("the edit is gone: %s", files)
 					}
+					// By date, commits of the same second can come in any order.
 					seen = append(seen, files+runTestGit(t, sub, "status", "--porcelain=v1", "--branch")+
-						runTestGit(t, sub, "log", "--format=%s %T", "--all", "HEAD"))
+						runTestGit(t, sub, "log", "--topo-order", "--format=%s %T", "--all", "HEAD"))
 				}
 				if seen[0] != seen[1] {
 					t.Errorf("with an index:\n%s\nwithout:\n%s", seen[0], seen[1])
