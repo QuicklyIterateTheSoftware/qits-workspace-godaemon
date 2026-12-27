@@ -490,6 +490,14 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		return nil
 	}
 	s.cleared("push:" + target.where)
+	if !HasRef(target.dir, "refs/remotes/origin/"+branch) && s.givenUp(target, token, branch, head) {
+		s.stateMu.Lock()
+		s.handled[key] = head
+		s.stateMu.Unlock()
+		s.logger.Info("not pushing a given-up branch back", "branch", branch,
+			"repository", target.name, "target", target.where, "agentId", agentID)
+		return nil
+	}
 
 	ctx, span := s.spans.Start(context.Background(), telemetry.Push,
 		"agentId", agentID, "repository", target.name, "branch", branch)
@@ -553,6 +561,27 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 		}
 	}
 	return nil
+}
+
+// givenUp reports whether the git host keeps head as refs/qits/given-up/<branch>/<head>: the branch
+// was given up there, and pushing it back would undo that (qits-5452). qits-githost hides refs/qits/
+// only for protocol v0/v1 and push advertisements, so v2 is forced. An unanswered question pushes as
+// today: the push then goes into the failure backoff, and as the head is not handled the question is
+// asked again next time. A new commit is a new head with no kept ref, so it is pushed: that is how a
+// branch is taken back.
+func (s *OriginSync) givenUp(target syncTarget, token, branch, head string) bool {
+	ref := "refs/qits/given-up/" + branch + "/" + head
+	out := GitNetworkTimeout(target.dir, map[string]string{AgentCredentialEnv: token}, s.gitTimeout,
+		"-c", "protocol.version=2", "ls-remote", "--exit-code", "origin", ref)
+	if !out.OK() {
+		return false
+	}
+	for _, line := range strings.Split(out.Stdout, "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[1] == ref {
+			return true
+		}
+	}
+	return false
 }
 
 // reportRefused tells qits-workspaces, once per head, that a push was refused for good. The head is
