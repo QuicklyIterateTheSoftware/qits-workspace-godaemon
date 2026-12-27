@@ -81,3 +81,25 @@ func TestOnlyAWorktreeOfACheckoutPutsItsProjectInUse(t *testing.T) {
 		t.Errorf("in use: %v, %v", projects, lost)
 	}
 }
+
+// The check of the whole workspace, which the end of a worker asks for, sees the worktrees of every project.
+func TestAnItemsWorkInAnotherProjectIsLeftOver(t *testing.T) {
+	x := newManyProjects(t)
+	x.commit(x.itemOf("other-4", "part", "other", "components/part"))
+	left := func() string {
+		check := x.rt.projects.CleanupCheckOfLast("stand-1", true)
+		var said []string
+		for _, l := range check.Unpushed {
+			said = append(said, l.Repository+" "+V(l.Branch))
+		}
+		return strings.Join(append(said, check.Dirty...), ", ")
+	}
+	if said := left(); !strings.Contains(said, "ticket/other-4") {
+		t.Errorf("left %q", said)
+	}
+	x.sync.SetStandingAgent(func() string { return "stand-1" })
+	x.sync.PushCycle()
+	if said := left(); said != "" {
+		t.Errorf("left after the push %q", said)
+	}
+}
