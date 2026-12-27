@@ -1275,7 +1275,8 @@ type CleanupCheck struct {
 	// `clean`, and `inRelease` is empty too: all the work is on the default branch. The cleanup
 	// waits for it. A daemon before qits-1688 omits it.
 	Delivered bool `json:"delivered"`
-	// The repositories with uncommitted changes, by name.
+	// The repositories with uncommitted changes, by name, and those that could not be read, by
+	// path and with the reason.
 	Dirty    []string       `json:"dirty"`
 	Unpushed []UnpushedWork `json:"unpushed"`
 	// Commits the git host holds on a branch or in a tag, but not on the default branch yet: in a

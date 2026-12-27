@@ -1,6 +1,8 @@
 package workspacemode
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -93,18 +95,15 @@ func (l *repositoryList) installGuard(repo Repo) {
 	InstallCommitGuard(filepath.Join(l.base, repo.Path), repo.DefaultBranch, l.agentsRoot, l.wrapperName)
 }
 
-// read asks git for the list. A failure keeps the last good list, logs a warning and is
+// read asks git for the list. A repository that cannot be read is left out with a warning, and is
 // tried again after a backoff, or as soon as the checkouts change.
 func (l *repositoryList) read(now map[string]checkoutStamp) {
 	l.seen = now
-	paths, err := submodulePaths(l.base)
-	if err != nil {
+	paths, unread := submodulePaths(l.base)
+	if len(unread) > 0 {
 		l.failures++
 		l.retryAt = l.now().Add(failureBackoff(l.failures))
-		l.warn(err.Error())
-		if l.repos != nil {
-			return
-		}
+		l.warn(strings.Join(unread, ", "))
 	} else {
 		l.failures = 0
 		l.warning = syncWarning{}
@@ -146,8 +145,8 @@ func (l *repositoryList) warn(reason string) {
 		return
 	}
 	l.warning = syncWarning{fingerprint: reason, at: now, count: l.warning.count + 1}
-	l.logger.Warn("could not read the repository list; using the last good one, else what git listed",
-		"reason", daemonlog.GitFailed, "hasLastGood", l.repos != nil, "base", l.base, "err", reason)
+	l.logger.Warn("not every repository could be read; those are not fetched or pushed, and new agents get no worktree of them",
+		"reason", daemonlog.GitFailed, "base", l.base, "err", reason)
 }
 
 // changed reports whether git may answer differently now than at the last read.
@@ -259,20 +258,47 @@ func fileStamp(path string) string {
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
-// submodulePaths lists the initialised submodules of base, outer ones first. With an error
-// it returns the ones git listed before it failed.
-func submodulePaths(base string) ([]string, error) {
-	status := Git(base, "submodule", "status", "--recursive")
-	var paths []string
-	for _, raw := range strings.Split(status.Stdout, "\n") {
-		if isJavaBlank(raw) || raw[0] == '-' {
-			continue
+// submodulePaths lists the submodules that have a checkout below base, outer ones first. git submodule status stops
+// at the first that is broken, so each is looked at by itself: one that cannot be used is not in the list but in
+// unread, with the reason, and the others are.
+func submodulePaths(base string) (paths, unread []string) {
+	var look func(repo string, depth int)
+	look = func(repo string, depth int) {
+		if depth >= MaxSubmoduleDepth {
+			return
 		}
-		parts := strings.Split(strings.TrimSpace(raw[1:]), " ")
-		if len(parts) >= 2 && IsConfinedSubmodulePath(parts[1]) {
-			paths = append(paths, parts[1])
+		links, err := readGitlinks(filepath.Join(base, repo))
+		if err != nil {
+			unread = append(unread, notRead(repo, err.Error()))
+			for _, sub := range declaredSubmodules(filepath.Join(base, repo)) {
+				if IsConfinedSubmodulePath(sub.Path) {
+					links[sub.Path] = ""
+				}
+			}
+		}
+		for link := range links {
+			path := filepath.Join(repo, link)
+			dir := filepath.Join(base, path)
+			if !hasGit(dir) {
+				continue
+			}
+			err := unusable(dir)
+			if err == nil && neverCheckedOut(dir) && captureGit(HeadCommitArgv(dir)).exit != 0 {
+				err = errors.New("it has no commit") // no guard and no fetch: dropHalfClones takes only what git clone left
+			}
+			if err != nil {
+				unread = append(unread, notRead(path, err.Error()))
+				continue
+			}
+			if origin, foreign := foreignOrigins.Load(dir); foreign && origin == repoOriginURL(dir) {
+				unread = append(unread, notRead(path, "its origin could not be set to that of the project"))
+				continue
+			}
+			paths = append(paths, path)
+			look(path, depth+1)
 		}
 	}
+	look("", 0)
 	sort.Slice(paths, func(i, j int) bool {
 		di := strings.Count(paths[i], "/")
 		dj := strings.Count(paths[j], "/")
@@ -281,10 +307,13 @@ func submodulePaths(base string) ([]string, error) {
 		}
 		return paths[i] < paths[j]
 	})
-	if !status.OK() {
-		return paths, fmt.Errorf("git submodule status: %s", RedactURLUserInfo(status.Message()))
-	}
-	return paths, nil
+	sort.Strings(unread)
+	return paths, unread
+}
+
+// notRead says why the repository at path below a wrapper is not known.
+func notRead(path, why string) string {
+	return cmp.Or(path, "the wrapper") + " (could not be read: " + RedactURLUserInfo(why) + ")"
 }
 
 func describeRepo(base, path, wrapperName string) Repo {

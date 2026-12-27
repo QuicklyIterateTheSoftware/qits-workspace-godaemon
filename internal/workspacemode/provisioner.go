@@ -141,10 +141,12 @@ func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gi
 				workspaceDir +
 				" is not a usable checkout: it has no HEAD commit, the trace of a clone that was cut off"
 		}
+		removeStaleConfigLock(gitDirOf(workspaceDir), emit)
+		dropHalfClones(workspaceDir, 0, emit) // git submodule sync fails on one
 		if !AlignExistingCheckoutOrigin(workspaceDir, gitBase, env, emit) {
 			return "could not align the existing checkout with its project-scoped origin"
 		}
-		if why := completeRoot(workspaceDir, emit); why != "" {
+		if why := completeRoot(workspaceDir, time.Time{}, emit); why != "" {
 			return why
 		}
 		captureGit(CompleteFetchesArgv(workspaceDir))
@@ -167,15 +169,12 @@ func provisionRoot(ctx context.Context, spans *telemetry.Spans, workspaceDir, gi
 }
 
 // completeRoot completes the clone at workspaceDir if it was cut off during its checkout, and says why
-// it could not. A clone that is whole costs one look for its index.
-func completeRoot(workspaceDir string, emit func(Message)) string {
+// it could not, in the time until then. A clone that is whole costs one look for its index.
+func completeRoot(workspaceDir string, until time.Time, emit func(Message)) string {
 	if !neverCheckedOut(workspaceDir) {
 		return ""
 	}
-	clone := NewAgentWorktrees(workspaceDir, "", filepath.Base(workspaceDir))
-	did, err := completeCheckout(workspaceDir, scratchOf(workspaceDir), func(commit string) {
-		clone.fetchMissing(Repo{Name: filepath.Base(workspaceDir), OriginURL: repoOriginURL(workspaceDir)}, commit)
-	})
+	did, err := completeClone(workspaceDir, "", until)
 	if err != nil {
 		return UnusableCheckoutPrefix + workspaceDir +
 			" is a clone that was cut off during its checkout, and it could not be completed: " + RedactURLUserInfo(err.Error())
@@ -322,7 +321,7 @@ func ResolveSubmoduleURL(rawURL, parentURL string) (string, bool) {
 }
 
 // AlignExistingCheckoutOrigin retargets a preserved checkout's origin to the project-scoped URL
-// and recursively syncs submodules.
+// and recursively syncs submodules. One submodule that git cannot sync does not take the checkout away.
 func AlignExistingCheckoutOrigin(workspaceDir, gitBase string, env ProvisionEnv, emit func(Message)) bool {
 	if !NameAddressed(env) {
 		return true
@@ -331,7 +330,55 @@ func AlignExistingCheckoutOrigin(workspaceDir, gitBase string, env ProvisionEnv,
 	if RunStreaming([]string{"git", "-C", workspaceDir, "remote", "set-url", "origin", scopedOrigin}, emit) != 0 {
 		return false
 	}
-	return RunStreaming([]string{"git", "-C", workspaceDir, "submodule", "sync", "--recursive"}, emit) == 0
+	if exit := RunStreaming([]string{"git", "-C", workspaceDir, "submodule", "sync", "--recursive"}, emit); exit != 0 {
+		if captureGit([]string{"git", "-C", workspaceDir, "ls-files", "--", ".gitmodules"}).exit != 0 {
+			return false // the checkout itself is broken
+		}
+		syncEach(workspaceDir, 0, emit)
+	}
+	return true
+}
+
+// foreignOrigins holds, by its directory, the origin of each submodule that could not be given its own. Its
+// repository is in no list while it still has that one, so nothing is pushed there.
+var foreignOrigins sync.Map
+
+// syncEach is git submodule sync --recursive for each submodule by itself: git stops at the first that fails, and
+// those after it would keep the origin of another project or host.
+func syncEach(repo string, depth int, emit func(Message)) {
+	if depth >= MaxSubmoduleDepth {
+		return
+	}
+	for _, sub := range declaredSubmodules(repo) {
+		dir := filepath.Join(repo, sub.Path)
+		if !IsConfinedSubmodulePath(sub.Path) || !hasGit(dir) {
+			continue
+		}
+		removeStaleConfigLock(gitDirOf(dir), emit)
+		synced := Git(repo, "submodule", "sync", "--", sub.Path)
+		if !synced.OK() {
+			url := captureGit([]string{"git", "config", "--file", filepath.Join(repo, ".gitmodules"), "--get", "submodule." + sub.Name + ".url"})
+			want, _ := ResolveSubmoduleURL(url.stdout, repoOriginURL(repo))
+			said := "git submodule sync fails for the submodule at " + dir + ": " + gitsWord(synced.Stderr)
+			if has := repoOriginURL(dir); has != want {
+				foreignOrigins.Store(dir, has)
+				said += "; its origin is not that of the project, so it is neither fetched nor pushed, and new agents get no worktree of it"
+			}
+			emit(DaemonLog{Level: S("WARN"), Message: S(RedactURLUserInfo(said))})
+		}
+		if has, foreign := foreignOrigins.Load(dir); !foreign || has != repoOriginURL(dir) {
+			syncEach(dir, depth+1, emit)
+		}
+	}
+}
+
+// declaredSubmodules are the entries of repo's .gitmodules.
+func declaredSubmodules(repo string) []Submodule {
+	gitmodules := filepath.Join(repo, ".gitmodules")
+	if !isThere(gitmodules) {
+		return nil
+	}
+	return ParseSubmodules(captureGit([]string{"git", "config", "--file", gitmodules, "--get-regexp", `^submodule\..*\.path$`}).stdout)
 }
 
 func materializeSubmodules(gitBase string, env ProvisionEnv, rel string, depth int, emit func(Message)) {
@@ -374,12 +421,8 @@ func materializeSubmodulesWhere(gitBase string, env ProvisionEnv, rel string, de
 		return
 	}
 	gitmodules := rel + "/.gitmodules"
-	listed := captureGit([]string{"git", "config", "--file", gitmodules, "--get-regexp", `^submodule\..*\.path$`})
-	if listed.exit != 0 || isJavaBlank(listed.stdout) {
-		return
-	}
 	var present []Submodule
-	for _, sub := range ParseSubmodules(listed.stdout) {
+	for _, sub := range declaredSubmodules(rel) {
 		if !pick(sub) {
 			continue
 		}
@@ -415,25 +458,32 @@ var submoduleRetryPauses = []time.Duration{time.Second, 3 * time.Second}
 
 // updateSubmodule updates sub, again when it fails: a clone or a fetch that breaks off once
 // leaves a submodule without its files, which keeps a checkout that follows the releases from
-// moving at all. One that was fetched but never checked out is checked out by force: git
+// moving at all. One that was fetched but never checked out is checked out by force while it is empty: git
 // takes it for up to date when its HEAD is the wanted commit already, and with `update = merge`,
-// which the wrapper's .gitmodules says, also when its HEAD is a later one. It returns the last exit code and git's last word on it.
+// which the wrapper's .gitmodules says, also when its HEAD is a later one. One with files is
+// completed first. It returns the last exit code and git's last word on it.
 func updateSubmodule(rel string, sub Submodule, emit func(Message)) (int, string) {
 	for try := 0; ; try++ {
 		var said strings.Builder
 		argv := SubmoduleUpdateArgv(rel, sub.Path)
-		if dir := filepath.Join(rel, sub.Path); neverCheckedOut(dir) {
+		var failed error
+		if dir := filepath.Join(rel, sub.Path); neverCheckedOut(dir) && neverMoved(gitDirOf(dir)) && onlyGit(dir) {
 			if try == 0 {
-				_ = removeStaleLock(gitDirOf(dir)) // what cannot be removed, git names below
+				_ = removeStaleLocks(gitDirOf(dir)) // what cannot be removed, git names below
 			}
 			argv = slices.Insert(argv, slices.Index(argv, "--init"), "--checkout", "--force")
+		} else if failed = completeSubmodule(rel, sub.Path, time.Time{}, emit); failed != nil {
+			said.WriteString(failed.Error())
 		}
-		exit := RunStreaming(argv, func(m Message) {
-			if c, ok := m.(CommandChunk); ok && c.Stream == StreamStderr {
-				said.WriteString(V(c.Text))
-			}
-			emit(m)
-		})
+		exit := 1
+		if failed == nil {
+			exit = RunStreaming(argv, func(m Message) {
+				if c, ok := m.(CommandChunk); ok && c.Stream == StreamStderr {
+					said.WriteString(V(c.Text))
+				}
+				emit(m)
+			})
+		}
 		if exit == 0 || try == len(submoduleRetryPauses) {
 			return exit, gitsWord(said.String())
 		}

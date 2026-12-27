@@ -185,17 +185,28 @@ func TestASubmoduleThatBreaksOffIsTriedAgain(t *testing.T) {
 	if _, err := os.Stat(file); err != nil || strings.Contains(logs, "WARN") {
 		t.Fatalf("%v, logs:\n%s", err, logs)
 	}
-	// Fetched but never checked out: the next start checks the named commit out, wherever HEAD is,
-	// and whatever files the broken checkout left.
+	// Fetched but never checked out: the next start checks the named commit out, also when the broken
+	// checkout left files of it. HEAD is where the clone put it, at the later commit.
 	part := filepath.Join(target, "parts", "sub")
+	gitDir := filepath.Join(target, ".git", "modules", "parts/sub")
 	for _, c := range []struct {
 		head  string
 		clear bool
 	}{{pinned, true}, {"origin/main", true}, {"origin/main", false}} {
-		runTestGit(t, part, "reset", "--quiet", "--hard", c.head)
-		if err := os.Remove(filepath.Join(target, ".git", "modules", "parts/sub", "index")); err != nil {
+		runTestGit(t, part, "checkout", "--quiet", "-B", "main", c.head)
+		if err := os.Remove(filepath.Join(gitDir, "index")); err != nil {
 			t.Fatal(err)
 		}
+		reflog, err := os.ReadFile(filepath.Join(gitDir, "logs", "HEAD"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, _, _ := strings.Cut(string(reflog), "\n")
+		if !strings.Contains(first, "\tclone: from ") {
+			t.Fatalf("git clone wrote %q", first)
+		}
+		writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), first+"\n")
+		writeTestFile(t, file, "hello\n")
 		if c.clear {
 			if err := os.Remove(file); err != nil {
 				t.Fatal(err)

@@ -3,6 +3,7 @@ package workspacemode
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -46,6 +48,8 @@ type RepoState struct {
 	UnpushedCommits  int
 	InReleaseCommits int
 	Pushed           bool
+
+	unread string // why git could not tell it
 }
 
 // The shapes of the API, as docs/openapi.yml has them.
@@ -98,6 +102,7 @@ type AgentWorktrees struct {
 	agentsRoot  string
 	wrapperName string
 	logger      *slog.Logger
+	until       time.Time // when fetchMissing has to end, if ever
 
 	mu   sync.Mutex
 	list *repositoryList
@@ -225,6 +230,25 @@ func (w *AgentWorktrees) Refresh() {
 	w.list.refresh()
 }
 
+// unusable is why git would not take the .git of dir for a repository, nil when it does. git then asks the
+// repository above dir instead, when there is one.
+func unusable(dir string) error {
+	gitDir := gitDirOf(dir)
+	head, _ := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	common := gitDir
+	if text, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		if common = strings.TrimSpace(string(text)); !filepath.IsAbs(common) {
+			common = filepath.Join(gitDir, common)
+		}
+	}
+	if gitDir == "" || !headText.Match(head) || !isThere(common, "objects") || !isThere(common, "refs") {
+		return errors.New("its .git is no repository")
+	}
+	return nil
+}
+
+var headText = regexp.MustCompile(`^(ref:\s*refs/|[0-9a-f]{40})`)
+
 func repoOriginURL(repo string) string {
 	out := Git(repo, "config", "--get", "remote.origin.url")
 	if out.OK() && out.Line() != "" {
@@ -299,6 +323,7 @@ func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
 		return "", err
 	}
+	w.dropScaffold(w.base, dir, wrapper)
 	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
 		if err := w.addWrapper(dir, wrapperBranch, wrapper); err != nil {
 			return "", err
@@ -318,12 +343,21 @@ func (w *AgentWorktrees) completeWorktree(dir string, repo Repo) error {
 	if !neverCheckedOut(dir) {
 		return nil
 	}
-	did, err := completeCheckout(dir, scratchOf(w.base), func(commit string) { w.fetchMissing(repo, commit) })
+	did, err := completeCheckout(dir, scratchOf(w.base), "", time.Time{}, func(commit string) { w.fetchMissing(repo, commit) })
 	if err != nil {
 		return err
 	}
 	w.logger.Warn("a worktree that was cut off is completed", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", dir, "err", did)
 	return nil
+}
+
+// dropScaffold is the function of that name, with a log.
+func (w *AgentWorktrees) dropScaffold(repository, target string, repo Repo) {
+	if dropped, err := dropScaffold(repository, target); err != nil {
+		w.logger.Warn("could not remove a worktree that was cut off", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", target, "err", err)
+	} else if dropped {
+		w.logger.Warn("a worktree that was cut off before it had a commit is made again", "reason", daemonlog.Killed, "repository", repo.Name, "path", repo.Path, "target", target)
+	}
 }
 
 func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
@@ -356,6 +390,7 @@ func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) err
 
 func (w *AgentWorktrees) addSubmodule(wrapperDir string, repo Repo) {
 	target := filepath.Join(wrapperDir, repo.Path)
+	w.dropScaffold(w.DirOf(repo), target, repo)
 	if _, err := os.Stat(filepath.Join(target, ".git")); err == nil {
 		if err := w.completeWorktree(target, repo); err != nil {
 			w.logger.Warn("could not complete a worktree that was cut off", "reason", daemonlog.GitFailed, "repository", repo.Name, "path", repo.Path, "target", target, "err", err)
@@ -405,7 +440,7 @@ func (w *AgentWorktrees) fetchMissing(repo Repo, commit string) {
 		// their contents for held and sends nothing.
 		args := append([]string{"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
 			PartialCloneFilter, "origin"}, ids...)
-		if fetched := GitNetwork(repository, WorkspaceCredential(), args...); !fetched.OK() {
+		if fetched := GitNetworkTimeout(repository, WorkspaceCredential(), timeLeft(w.until), args...); !fetched.OK() {
 			w.logger.Warn("could not fetch missing file contents", "reason", gitReason(fetched), "repository", repo.Name, "path", repo.Path, "err", fetched.Message())
 			return
 		}
@@ -461,8 +496,16 @@ func repoWorktreeState(repo Repo, worktree string) RepoState {
 	if head == "(initial)" {
 		head = ""
 	}
-	unpushed := parseGitCount(Git(worktree, NotOnOriginArgsFor("HEAD")...))
-	inRelease := 0
+	counted := Git(worktree, NotOnOriginArgsFor("HEAD")...)
+	unpushed := parseGitCount(counted)
+	inRelease, unread := 0, ""
+	if err := unusable(worktree); err != nil {
+		unread = err.Error() // git answers for the repository above it
+	} else if !status.OK() {
+		unread = gitsWord(status.Stderr)
+	} else if head != "" && !counted.OK() {
+		unread = gitsWord(counted.Stderr)
+	}
 	if head != "" {
 		inRelease = max(0, notOnDefaultCount(repo, worktree)-unpushed)
 	}
@@ -480,6 +523,7 @@ func repoWorktreeState(repo Repo, worktree string) RepoState {
 		UnpushedCommits:  unpushed,
 		InReleaseCommits: inRelease,
 		Pushed:           pushed,
+		unread:           unread,
 	}
 }
 
@@ -522,7 +566,8 @@ func parseGitCount(out GitOut) int {
 
 // CleanupCheck inspects uncommitted changes, unpushed commits, and in-release commits
 // across every repository in agentID's worktree, refreshing origin best-effort when commits
-// sit off the default branch.
+// sit off the default branch. It looks at every checkout the agent has, also at those that the base clone's list
+// lacks. What it cannot read is dirty, with the reason: nobody can tell that nothing is lost there.
 func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 	dirty := []string{}
 	unpushed := []Leftover{}
@@ -531,16 +576,28 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 	if err != nil {
 		return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}
 	}
-	for _, repo := range w.Repositories() {
+	repos := w.Repositories()
+	listed := len(repos)
+	has, unread := submodulePaths(dir)
+	for _, path := range has {
+		if !slices.ContainsFunc(repos, func(r Repo) bool { return r.Path == path }) {
+			repos = append(repos, describeRepo(dir, path, w.wrapperName))
+		}
+	}
+	for i, repo := range repos {
 		wt := dir
 		if !repo.Wrapper() {
 			wt = filepath.Join(dir, repo.Path)
 		}
-		if _, err := os.Stat(filepath.Join(wt, ".git")); err != nil {
+		if !hasGit(wt) {
 			continue
 		}
 		st := repoWorktreeState(repo, wt)
-		if st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, V(st.Branch)) {
+		if st.unread != "" {
+			unread = append(unread, notRead(repo.Path, st.unread))
+			continue
+		}
+		if i < listed && st.UnpushedCommits+st.InReleaseCommits > 0 && w.refreshOrigin(repo, V(st.Branch)) {
 			st = repoWorktreeState(repo, wt)
 		}
 		if st.Dirty {
@@ -561,7 +618,8 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 			})
 		}
 	}
-	return CleanupCheck{Dirty: dirty, Unpushed: unpushed, InRelease: inRelease}
+	slices.Sort(unread)
+	return CleanupCheck{Dirty: append(dirty, slices.Compact(unread)...), Unpushed: unpushed, InRelease: inRelease}
 }
 
 func (w *AgentWorktrees) refreshOrigin(repo Repo, branch string) bool {

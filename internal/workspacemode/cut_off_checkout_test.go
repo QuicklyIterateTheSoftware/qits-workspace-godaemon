@@ -2,11 +2,13 @@ package workspacemode
 
 import (
 	"bytes"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // cutOffHost is a git host with a wrapper that has one submodule. A git that checks one of the two out
@@ -146,7 +148,7 @@ func TestACloneCutOffDuringItsCheckoutIsCompleted(t *testing.T) {
 			arrange(dir)
 			ok, failure, logs := h.start(dir)
 			if !ok || strings.Count(logs, "WARN the clone at "+dir+" was cut off during its checkout and is now completed: ") != 1 ||
-				strings.Contains(logs, "differ") {
+				strings.Contains(logs, "differ") || strings.Contains(name, "file") != strings.Contains(logs, "a half-written one written again: .a") {
 				t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
 			}
 			h.isWhole(dir)
@@ -178,6 +180,20 @@ func TestCompletingACloneKeepsWhatSomebodyDidInIt(t *testing.T) {
 	}
 	for file, want := range map[string]string{".a": "mine\n", "config": h.files["config"] + "and mine\n", "new": "new\n",
 		"parts": "a file where a directory belongs\n", ".cut": "cut\n"} {
+		if got, err := os.ReadFile(filepath.Join(dir, file)); string(got) != want {
+			t.Errorf("%s: %q %v", file, got, err)
+		}
+	}
+	// git leaves one half-written file, so two are somebody's.
+	if err := os.Remove(filepath.Join(dir, ".git", "index")); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, ".a"), "first\n")
+	writeTestFile(t, filepath.Join(dir, ".cut"), "")
+	if ok, failure, logs := h.start(dir); !ok || !strings.Contains(logs, "5 that differ from the commit left as they are: config, dir, parts, .a, .cut") || strings.Contains(logs, "written again") {
+		t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+	}
+	for file, want := range map[string]string{".a": "first\n", ".cut": ""} {
 		if got, err := os.ReadFile(filepath.Join(dir, file)); string(got) != want {
 			t.Errorf("%s: %q %v", file, got, err)
 		}
@@ -358,5 +374,416 @@ func TestAnAgentsWorktreeThatWasCutOffIsCompleted(t *testing.T) {
 	ensure()
 	if status := runTestGit(t, wrapper, "status", "--porcelain"); status != " M .a\n D config\n" {
 		t.Errorf("status %q", status)
+	}
+}
+
+func remove(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func noPauses(t *testing.T) {
+	pauses, age := submoduleRetryPauses, staleLockAge
+	submoduleRetryPauses, staleLockAge = nil, 0
+	t.Cleanup(func() { submoduleRetryPauses, staleLockAge = pauses, age })
+}
+
+// contents are all files below dir, with their text.
+func contents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			var text []byte
+			text, err = os.ReadFile(path)
+			out[path] = string(text)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A submodule without an index is treated as the same one with an index is: nothing in it is lost.
+func TestWorkInASubmoduleWithoutAnIndexStays(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	for _, update := range []string{"checkout", "merge"} {
+		for name, work := range map[string]func(sub string){
+			"edits": func(sub string) { writeTestFile(t, filepath.Join(sub, ".a"), "MY WORK\n") },
+			"a commit and edits": func(sub string) {
+				writeTestFile(t, filepath.Join(sub, ".a"), "MY COMMIT\n")
+				runTestGit(t, sub, "commit", "--quiet", "-am", "mine")
+				writeTestFile(t, filepath.Join(sub, "dir", "one"), "MY WORK\n")
+				writeTestFile(t, filepath.Join(sub, "new"), "new\n")
+			},
+			"a commit on a branch, and edits that are in the way": func(sub string) {
+				runTestGit(t, sub, "checkout", "--quiet", "-b", "mine")
+				writeTestFile(t, filepath.Join(sub, ".a"), "MY COMMIT\n")
+				runTestGit(t, sub, "commit", "--quiet", "-am", "mine")
+				writeTestFile(t, filepath.Join(sub, ".a"), "MY WORK\n")
+			},
+		} {
+			t.Run(update+" "+name, func(t *testing.T) {
+				h.t = t
+				var seen []string
+				for _, cut := range []bool{false, true} {
+					dir := filepath.Join(t.TempDir(), "base")
+					if ok, failure, _ := h.start(dir); !ok {
+						t.Fatal(failure)
+					}
+					runTestGit(t, dir, "config", "submodule.parts/sub.update", update)
+					sub := filepath.Join(dir, "parts", "sub")
+					work(sub)
+					if cut {
+						gitDir := filepath.Join(dir, ".git", "modules", "parts", "sub")
+						remove(t, filepath.Join(gitDir, "index"))
+						for _, lock := range []string{"index.lock", "HEAD.lock", "config.lock"} {
+							writeTestFile(t, filepath.Join(gitDir, lock), "")
+						}
+					}
+					ok, failure, logs := h.start(dir)
+					if !ok || strings.Contains(logs, "INFO the submodule at "+sub+" was cut off") != cut {
+						t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+					}
+					files := ""
+					for _, file := range []string{".a", "dir/one", "new", "config"} {
+						text, _ := os.ReadFile(filepath.Join(sub, file))
+						files += file + ": " + string(text)
+					}
+					if !strings.Contains(files, "MY WORK") {
+						t.Errorf("the edit is gone: %s", files)
+					}
+					seen = append(seen, files+runTestGit(t, sub, "status", "--porcelain=v1", "--branch")+
+						runTestGit(t, sub, "log", "--format=%s %T", "--all", "HEAD"))
+				}
+				if seen[0] != seen[1] {
+					t.Errorf("with an index:\n%s\nwithout:\n%s", seen[0], seen[1])
+				}
+			})
+		}
+	}
+}
+
+// The first checkout of a submodule is of the commit that the wrapper names, while HEAD is still at the
+// newest one. What somebody then did among its files stays.
+func TestASubmoduleKilledInItsFirstCheckoutIsCompletedAtTheNamedCommit(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	seed := filepath.Join(filepath.Dir(h.base), "seed-sub")
+	named := runTestGit(t, seed, "rev-parse", "HEAD")
+	writeTestFile(t, filepath.Join(seed, ".a"), "later\n")
+	runTestGit(t, seed, "commit", "--quiet", "-am", "later")
+	runTestGit(t, seed, "push", "--quiet", "origin", "main")
+	for _, edited := range []bool{false, true} {
+		dir := filepath.Join(t.TempDir(), "base")
+		runTestGit(t, filepath.Dir(h.base), "clone", "--quiet", h.env.GitBaseURL+"/proj-1/repo-a", dir)
+		runTestGit(t, dir, "config", "submodule.parts/sub.update", "merge")
+		h.killing(func() { h.start(dir) })
+		sub := filepath.Join(dir, "parts", "sub")
+		h.isCutOff(sub)
+		if edited {
+			writeTestFile(t, filepath.Join(sub, "config"), "MY WORK\n")
+		}
+		ok, failure, logs := h.start(dir)
+		if !ok || strings.Contains(logs, "WARN") || strings.Contains(logs, "left as they are: config") != edited {
+			t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+		}
+		if at := runTestGit(t, sub, "rev-parse", "HEAD"); at != named {
+			t.Errorf("it is at %s, want %s", at, named)
+		}
+		if !edited {
+			h.isWhole(sub)
+		} else if status := runTestGit(t, sub, "status", "--porcelain"); status != " M config\n" {
+			t.Errorf("status %q", status)
+		}
+	}
+}
+
+func TestASubmoduleKilledDuringItsDownloadIsClonedAgain(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	// What git clone leaves at the moments before it has written its branch.
+	half := func(sub, gitDir string) {
+		for path := range contents(t, sub) {
+			if path != filepath.Join(sub, ".git") {
+				remove(t, path)
+			}
+		}
+		remove(t, filepath.Join(sub, "dir"), filepath.Join(sub, "link"), filepath.Join(gitDir, "index"), filepath.Join(gitDir, "logs"), filepath.Join(gitDir, "refs", "heads", "main"))
+		writeTestFile(t, filepath.Join(gitDir, "HEAD"), "ref: refs/heads/main\n")
+	}
+	noHead := func(sub, gitDir string) { remove(t, filepath.Join(gitDir, "HEAD")) }
+	for name, c := range map[string]struct {
+		change func(sub, gitDir string)
+		kept   bool
+	}{
+		"no commit": {change: func(string, string) {}},
+		"no HEAD":   {change: noHead},
+		"a branch that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "refs", "heads", "main.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "HEAD.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" t <t@t> 1 +0000\tclone: from x\n")
+		}},
+		"a log that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "refs", "heads", "main.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), "")
+		}},
+		"a HEAD that moved": {func(sub, gitDir string) {
+			line := strings.Repeat("1", 40) + " " + strings.Repeat("1", 40) + " t <t@t> 1 +0000\tcommit: x\n"
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), line)
+			noHead(sub, gitDir)
+		}, true},
+		"no .git file": {change: func(sub, _ string) { remove(t, filepath.Join(sub, ".git")) }},
+		"no directory": {change: func(_, gitDir string) { remove(t, gitDir) }},
+		"a file": {func(sub, gitDir string) {
+			noHead(sub, gitDir)
+			writeTestFile(t, filepath.Join(sub, "new"), "MY WORK\n")
+		}, true},
+		"an added object": {func(sub, gitDir string) { runTestGit(t, sub, "hash-object", "-w", ".git"); noHead(sub, gitDir) }, true},
+		"a branch": {func(sub, gitDir string) {
+			runTestGit(t, sub, "update-ref", "refs/heads/mine", "refs/remotes/origin/main")
+			noHead(sub, gitDir)
+		}, true},
+		"a packed branch": {func(sub, gitDir string) {
+			runTestGit(t, sub, "update-ref", "refs/heads/mine", "refs/remotes/origin/main")
+			runTestGit(t, sub, "pack-refs", "--all")
+			noHead(sub, gitDir)
+		}, true},
+		"a link and a pack that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "objects", "pack", "tmp_pack_x1Y2z3"), "PACK")
+			if err := os.Symlink("testing", filepath.Join(gitDir, "tx1Y2z3")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a commit that a packed tag holds": {func(sub, gitDir string) {
+			runTestGit(t, sub, "tag", "mine", ownCommit(t, sub))
+			runTestGit(t, sub, "pack-refs", "--all")
+			runTestGit(t, sub, "repack", "-adqn")
+			noHead(sub, gitDir)
+		}, true},
+		"a commit below refs/remotes": {func(sub, gitDir string) {
+			runTestGit(t, sub, "update-ref", "refs/remotes/origin/mine", ownCommit(t, sub))
+			runTestGit(t, sub, "pack-refs", "--all")
+			runTestGit(t, sub, "repack", "-adqn")
+			noHead(sub, gitDir)
+		}, true},
+		"a commit that no ref holds": {func(sub, gitDir string) {
+			runTestGit(t, sub, "update-ref", "refs/heads/mine", ownCommit(t, sub))
+			runTestGit(t, sub, "repack", "-adqn")
+			runTestGit(t, sub, "update-ref", "-d", "refs/heads/mine")
+			noHead(sub, gitDir)
+		}, true},
+		"a setting": {func(sub, gitDir string) { runTestGit(t, sub, "config", "user.name", "me"); noHead(sub, gitDir) }, true},
+		"a hook": {func(sub, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "hooks", "pre-push"), "")
+			noHead(sub, gitDir)
+		}, true},
+		"a detached HEAD": {func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "HEAD"), strings.Repeat("1", 40)+"\n")
+		}, true},
+		"an index":     {func(sub, gitDir string) { runTestGit(t, sub, "read-tree", "origin/main"); noHead(sub, gitDir) }, true},
+		"another .git": {func(sub, _ string) { writeTestFile(t, filepath.Join(sub, ".git"), "gitdir: /nowhere\n") }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.t = t
+			dir := filepath.Join(t.TempDir(), "base")
+			if ok, failure, _ := h.start(dir); !ok {
+				t.Fatal(failure)
+			}
+			sub, gitDir := filepath.Join(dir, "parts", "sub"), filepath.Join(dir, ".git", "modules", "parts", "sub")
+			half(sub, gitDir)
+			c.change(sub, gitDir)
+			var before [2]map[string]string
+			if c.kept {
+				before = [2]map[string]string{contents(t, sub), contents(t, gitDir)}
+			}
+			ok, failure, logs := h.start(dir)
+			if !ok || strings.Contains(logs, "WARN") != c.kept || strings.Contains(logs, "cloned again") == c.kept {
+				t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+			}
+			if !c.kept {
+				h.isWhole(sub)
+				return
+			}
+			after := [2]map[string]string{contents(t, sub), contents(t, gitDir)}
+			for i := range before {
+				for path, text := range before[i] {
+					if filepath.Base(path) != "config" && after[i][path] != text {
+						t.Errorf("%s was %q and is %q", path, text, after[i][path])
+					}
+				}
+			}
+		})
+	}
+}
+
+// ownCommit makes a commit in sub that its origin does not have, and leaves no single object.
+func ownCommit(t *testing.T, sub string) string {
+	return strings.TrimSpace(runTestGit(t, sub, "commit-tree", "-m", "mine", "refs/remotes/origin/main^{tree}"))
+}
+
+// The git directory of a submodule named "parts" is where that of "parts/sub" is, too.
+func TestTheRepositoryOfASubmoduleWithALongerNameIsNoHalfClone(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	dir := filepath.Join(t.TempDir(), "base")
+	if ok, failure, _ := h.start(dir); !ok {
+		t.Fatal(failure)
+	}
+	sub := filepath.Join(dir, "parts", "sub")
+	runTestGit(t, sub, "checkout", "--quiet", "-b", "mine")
+	writeTestFile(t, filepath.Join(sub, ".a"), "MY WORK\n")
+	runTestGit(t, sub, "commit", "--quiet", "-am", "mine")
+	head := runTestGit(t, sub, "rev-parse", "HEAD")
+	for key, value := range map[string]string{"path": "other", "url": "../gone"} {
+		runTestGit(t, dir, "config", "--file", ".gitmodules", "submodule.parts."+key, value)
+	}
+	if ok, failure, logs := h.start(dir); !ok || strings.Contains(logs, "cloned again") {
+		t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+	}
+	if now := runTestGit(t, sub, "rev-parse", "refs/heads/mine"); now != head {
+		t.Errorf("the commit was %s and is %s", head, now)
+	}
+}
+
+func TestAStaleConfigLockOfTheRootCloneIsRemoved(t *testing.T) {
+	h := newCutOffHost(t)
+	noPauses(t)
+	dir := filepath.Join(t.TempDir(), "base")
+	if ok, failure, _ := h.start(dir); !ok {
+		t.Fatal(failure)
+	}
+	lock := filepath.Join(dir, ".git", "config.lock")
+	writeTestFile(t, lock, "")
+	if ok, failure, logs := h.start(dir); !ok || isThere(lock) || strings.Count(logs, "WARN the lock "+lock) != 1 {
+		t.Fatalf("ok %v, %s\n%s", ok, failure, logs)
+	}
+
+	// One that changes while it is watched is in use.
+	staleLockAge = 500 * time.Millisecond
+	writeTestFile(t, lock, "")
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = os.WriteFile(lock, []byte("[core]\n"), 0o644)
+	}()
+	said := ""
+	removeStaleConfigLock(filepath.Dir(lock), func(m Message) { said += V(m.(DaemonLog).Message) })
+	if !isThere(lock) || !strings.Contains(said, "stays, as a git seems to run there") {
+		t.Errorf("the lock is there: %v, %s", isThere(lock), said)
+	}
+}
+
+func TestACheckoutWithABrokenIndexIsRefused(t *testing.T) {
+	h := newCutOffHost(t)
+	dir := filepath.Join(t.TempDir(), "base")
+	if ok, failure, _ := h.start(dir); !ok {
+		t.Fatal(failure)
+	}
+	writeTestFile(t, filepath.Join(dir, ".git", "index"), "")
+	if ok, _, logs := h.start(dir); ok {
+		t.Fatalf("it was taken over:\n%s", logs)
+	}
+}
+
+func TestAWorktreeThatWasCutOffBeforeItHadACommitIsMadeAgain(t *testing.T) {
+	h := newCutOffHost(t)
+	dir := filepath.Join(t.TempDir(), "base")
+	if ok, failure, _ := h.start(dir); !ok {
+		t.Fatal(failure)
+	}
+	for name, c := range map[string]struct {
+		change func(target, gitDir string)
+		kept   bool
+	}{
+		"no commit": {change: func(string, string) {}},
+		"no HEAD":   {change: func(_, gitDir string) { remove(t, filepath.Join(gitDir, "HEAD")) }},
+		"no .git":   {change: func(target, _ string) { remove(t, filepath.Join(target, ".git")) }},
+		"a HEAD that git was writing": {change: func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "HEAD.lock"), "")
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" t <t@t> 1 +0000\n")
+		}},
+		"a HEAD that moved": {func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "logs", "HEAD"), "one\ntwo\n")
+		}, true},
+		"a file": {func(target, _ string) { writeTestFile(t, filepath.Join(target, "new"), "MY WORK\n") }, true},
+		"somebody's lock": {func(_, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "locked"), "mine")
+		}, true},
+		"an index": {func(target, gitDir string) {
+			writeTestFile(t, filepath.Join(gitDir, "index"), "")
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.t = t
+			agents := t.TempDir()
+			worktrees := NewAgentWorktrees(dir, agents, "wrapper")
+			logs := &bytes.Buffer{}
+			worktrees.SetLogger(slog.New(slog.NewTextHandler(logs, nil)))
+			wrapper := filepath.Join(agents, "a1", "wrapper")
+			sub := filepath.Join(wrapper, "parts", "sub")
+			t.Cleanup(func() {
+				_ = os.RemoveAll(filepath.Join(dir, ".git", "worktrees"))
+				_ = os.RemoveAll(filepath.Join(dir, ".git", "modules", "parts", "sub", "worktrees"))
+				runTestGit(t, dir, "update-ref", "-d", "refs/heads/external/a1")
+			})
+			// What git worktree add leaves when it is killed before it has written HEAD.
+			scaffold := func(repository, target string) {
+				runTestGit(t, repository, "worktree", "add", "--quiet", "--detach", "--no-checkout", "--lock", "--reason", "initializing", target)
+				gitDir := strings.TrimSpace(runTestGit(t, target, "rev-parse", "--absolute-git-dir"))
+				writeTestFile(t, filepath.Join(gitDir, "HEAD"), strings.Repeat("0", 40)+"\n")
+				remove(t, filepath.Join(gitDir, "logs"))
+				if _, err := os.Lstat(filepath.Join(gitDir, "index")); err == nil {
+					remove(t, filepath.Join(gitDir, "index"))
+				}
+				c.change(target, gitDir)
+			}
+			ensure := func(target string) error {
+				before := map[string]string{}
+				if _, err := os.Lstat(target); err == nil {
+					before = contents(t, target)
+				}
+				_, err := worktrees.Ensure("a1", "external/a1")
+				if again := strings.Contains(logs.String(), "is made again"); again == c.kept {
+					t.Fatalf("made again: %v, %v\n%s", again, err, logs)
+				}
+				if c.kept {
+					for path, text := range before {
+						if got, _ := os.ReadFile(path); string(got) != text {
+							t.Errorf("%s is now %q", path, got)
+						}
+					}
+				}
+				logs.Reset()
+				return err
+			}
+			scaffold(dir, wrapper)
+			if err := ensure(wrapper); !c.kept {
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.isWhole(wrapper)
+				h.isWhole(sub)
+				runTestGit(t, filepath.Join(dir, "parts", "sub"), "worktree", "remove", "--force", sub)
+			} else {
+				remove(t, wrapper, filepath.Join(dir, ".git", "worktrees"))
+				runTestGit(t, dir, "worktree", "add", "--quiet", "-b", "external/a1", wrapper)
+			}
+			scaffold(filepath.Join(dir, "parts", "sub"), sub)
+			if err := ensure(sub); err != nil {
+				t.Fatal(err)
+			}
+			if !c.kept {
+				h.isWhole(sub)
+			}
+		})
 	}
 }
