@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -32,6 +33,7 @@ const (
 	CleanupCheckPath     = "/cleanup-check"
 	SessionFilesPath     = "/session-files"
 	ImagesPath           = "/images"
+	ProjectsPath         = "/projects"
 	CommandsPath         = "/commands"
 	AgentsAvailablePath  = "/agents/available"
 	AgentsSignInPath     = "/agents/sign-in"
@@ -276,7 +278,7 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 		httpapi.WriteError(w, http.StatusServiceUnavailable, "Agents are not available yet")
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete && r.Method != http.MethodPut {
 		httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
@@ -329,6 +331,7 @@ var worktreeOperations = map[string]map[string]apicall.Operation{
 	CleanupCheckPath: {http.MethodGet: apigen.OpAgentCleanupCheck},
 	SessionFilesPath: {http.MethodPost: apigen.OpRestoreAgentSessionFile},
 	ImagesPath:       {http.MethodPost: apigen.OpUploadAgentImage},
+	ProjectsPath:     {http.MethodPut: apigen.OpSetAgentProjects},
 	FilesPath:        {http.MethodGet: apigen.OpListFiles},
 	ContentPath:      {http.MethodGet: apigen.OpReadFile},
 	DetectionPath:    {http.MethodGet: apigen.OpDetect},
@@ -425,11 +428,12 @@ func toAgentWorktreeJSON(v AgentView) agentWorktreeJSON {
 		}
 		if st.Branch != nil {
 			branches = append(branches, agentBranchJSON{
-				Repository: st.Repository,
-				Path:       st.Path,
-				Branch:     *st.Branch,
-				Head:       st.Head,
-				Pushed:     st.Pushed,
+				Repository:  st.Repository,
+				Path:        st.Path,
+				Branch:      *st.Branch,
+				Head:        st.Head,
+				Pushed:      st.Pushed,
+				ProjectSlug: st.ProjectSlug,
 			})
 		}
 	}
@@ -546,6 +550,10 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("restorable must be a boolean")
 	}
+	projects, ok := objStrings(obj, "projects")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("projects must be a list of strings")
+	}
 	workID, _ := objString(obj, "workId")
 	entityID, _ := objString(obj, "entityId")
 	sessionID, _ := objString(obj, "sessionId")
@@ -577,6 +585,7 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		Adhoc:         adhoc,
 		InstructionID: V(instructionID),
 		SessionName:   V(sessionName),
+		Projects:      projects,
 	}, nil
 }
 
@@ -666,6 +675,22 @@ func objNullableString(obj map[string]json.RawMessage, key string) (*string, boo
 		return nil, false
 	}
 	return &s, true
+}
+
+// objStrings reads an optional list of strings. ok is false for anything else.
+func objStrings(obj map[string]json.RawMessage, key string) (list []string, ok bool) {
+	if !hasNonNull(obj, key) {
+		return nil, true
+	}
+	var given []*string
+	if err := json.Unmarshal(obj[key], &given); err != nil || slices.Contains(given, nil) {
+		return nil, false
+	}
+	list = make([]string, len(given))
+	for i, text := range given {
+		list[i] = *text
+	}
+	return list, true
 }
 
 func objRequiredBool(obj map[string]json.RawMessage, key string) (bool, bool) {

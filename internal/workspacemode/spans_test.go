@@ -175,7 +175,7 @@ func TestTheSpansOfAPush(t *testing.T) {
 			f.token = plantedSecret + "-token"
 			f.commit("one")
 			mustGit(t, f.agentDir, "branch", "-m", branch)
-			target := f.sync.repoTarget(f.sync.worktrees.Repositories()[0])
+			target := repoTarget(f.sync.worktrees, f.sync.worktrees.Repositories()[0])
 			target.name = "wrapper"
 			head := mustGit(t, f.agentDir, "rev-parse", "HEAD")
 			c.prepare(t, f)

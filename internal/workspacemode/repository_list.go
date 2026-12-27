@@ -24,7 +24,9 @@ type repositoryList struct {
 	base        string
 	agentsRoot  string
 	wrapperName string
-	now         func() time.Time
+	// originBase is what the origin of each submodule has to begin with, "" for any.
+	originBase string
+	now        func() time.Time
 
 	mu        sync.Mutex
 	logger    *slog.Logger
@@ -119,6 +121,7 @@ func (l *repositoryList) read(now map[string]checkoutStamp) {
 	}
 	repos := make([]Repo, 0, len(paths)+1)
 	described := make(map[string]checkoutStamp, len(paths)+1)
+	var foreign []string
 	for _, path := range append([]string{""}, paths...) {
 		old, stamp := l.described[path], now[path]
 		repo, same := known[path]
@@ -134,6 +137,10 @@ func (l *repositoryList) read(now map[string]checkoutStamp) {
 			// rewritten in the same checkout must not become the accepted one.
 			fresh.Name, fresh.OriginURL = repo.Name, repo.OriginURL
 		}
+		if path != "" && l.originBase != "" && !strings.HasPrefix(fresh.OriginURL, l.originBase) {
+			foreign = append(foreign, notRead(path, "its origin is not at the git host"))
+			continue
+		}
 		if l.guards {
 			l.installGuard(fresh)
 		}
@@ -141,6 +148,9 @@ func (l *repositoryList) read(now map[string]checkoutStamp) {
 		described[path] = stamp
 	}
 	l.repos, l.described = repos, described
+	if len(foreign) > 0 {
+		l.warn(strings.Join(foreign, ", "))
+	}
 }
 
 func (l *repositoryList) warn(reason string) {

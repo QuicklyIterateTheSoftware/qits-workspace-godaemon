@@ -102,6 +102,8 @@ type AgentConfigCheckout struct {
 	gitBase string
 	emit    func(Message)
 	logger  *slog.Logger
+	// projectID and projectSlug are the workspace's own project.
+	projectID, projectSlug string
 
 	mu         sync.Mutex
 	remembered map[string]rememberedAgentConfig
@@ -379,11 +381,29 @@ func (c *AgentConfigCheckout) push(agentID string, agent rememberedAgentConfig) 
 	}
 	sha := Git(agentDir, "--git-dir="+gitDir, "rev-parse", ref)
 	c.emit(AgentBranchPushed{
-		AgentID:    S(agentID),
-		Repository: S(agent.config.RepositoryName()),
-		Branch:     S(agent.branch),
-		SHA:        S(sha.Line()),
+		AgentID:     S(agentID),
+		Repository:  S(agent.config.RepositoryName()),
+		Branch:      S(agent.branch),
+		SHA:         S(sha.Line()),
+		ProjectSlug: c.slugOf(agent.config),
 	})
+}
+
+// SetProject says which project the workspace is of. Its slug goes with the pushes to that project.
+func (c *AgentConfigCheckout) SetProject(id, slug string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.projectID, c.projectSlug = id, slug
+}
+
+// slugOf is the slug of the project that has the repository, nil when it is not the workspace's own.
+func (c *AgentConfigCheckout) slugOf(config AgentConfig) *string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if id, _, _ := strings.Cut(config.RepositoryPath, "/"); id != c.projectID {
+		return nil
+	}
+	return optStrPtr(c.projectSlug)
 }
 
 // Dirty reports whether the agent config checkout has uncommitted changes under SyncedPaths

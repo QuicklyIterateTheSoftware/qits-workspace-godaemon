@@ -1245,7 +1245,8 @@ type AgentWorktree struct {
 	// an in-session `/resume` is reflected.
 	SessionID *string `json:"sessionId"`
 	// One entry per repository whose worktree is on a branch: the wrapper first, then each
-	// submodule the agent branched in. A detached submodule is not listed.
+	// submodule the agent branched in; then the same for each other project in which it has a
+	// worktree. A detached submodule is not listed.
 	Branches []AgentBranch `json:"branches"`
 	// Any repository has uncommitted changes.
 	Dirty bool `json:"dirty"`
@@ -1266,6 +1267,9 @@ type AgentBranch struct {
 	Head   string `json:"head"`
 	// The git host's branch is at `head`.
 	Pushed bool `json:"pushed"`
+	// The project of the repository; left out for the workspace's own. Two projects can have a
+	// repository of one name.
+	ProjectSlug string `json:"projectSlug,omitempty"`
 }
 
 // CleanupCheck is the document's schema.
@@ -1276,7 +1280,8 @@ type CleanupCheck struct {
 	// waits for it. A daemon before qits-1688 omits it.
 	Delivered bool `json:"delivered"`
 	// The repositories with uncommitted changes, by name, and those that could not be read, by
-	// path, with the reason and what to do about it.
+	// path, with the reason and what to do about it. For a repository of another project than the
+	// workspace's own the text begins with that project's slug and a colon.
 	Dirty    []string       `json:"dirty"`
 	Unpushed []UnpushedWork `json:"unpushed"`
 	// Commits the git host holds on a branch or in a tag, but not on the default branch yet: in a
@@ -1298,6 +1303,26 @@ type UnpushedWork struct {
 	// Commits on HEAD in this state; in a clone the agent made itself those on any ref. A stash
 	// is two or three commits.
 	Commits int64 `json:"commits"`
+	// The project of the repository; left out for the workspace's own.
+	ProjectSlug string `json:"projectSlug,omitempty"`
+}
+
+// AgentProjects is the document's schema.
+type AgentProjects struct {
+	// The slugs of the projects. The agent keeps its worktrees in others.
+	Projects []string `json:"projects"`
+}
+
+// AgentProjectWorktrees is the document's schema.
+type AgentProjectWorktrees struct {
+	Worktrees []AgentProjectWorktree `json:"worktrees"`
+}
+
+// AgentProjectWorktree is the document's schema.
+type AgentProjectWorktree struct {
+	ProjectSlug string `json:"projectSlug"`
+	// The worktree of the project's wrapper.
+	Directory string `json:"directory"`
 }
 
 // AgentImage is the document's schema.
@@ -1896,7 +1921,8 @@ func StartAgentWorktree200(body AgentWorktreeStarted) StartAgentWorktreeAnswer {
 // StartAgentWorktree400 answers 400. A missing `agentId`, `workId` or `wrapperBranch`;
 // `adhoc` with `standing`; an `agentId` that is not a safe directory name; a `wrapperBranch`
 // that is not a valid branch, starts with `-`, or is the default branch; an unknown
-// `harness`, `mode` or `surface`; an `env` that is not an object of strings.
+// `harness`, `mode` or `surface`; an `env` that is not an object of strings; `projects` that
+// is not a list of strings.
 func StartAgentWorktree400(body Error) StartAgentWorktreeAnswer {
 	return StartAgentWorktreeAnswer{apicall.JSON(400, body)}
 }
@@ -2388,6 +2414,71 @@ func SetAgentSessionName405(body Error) SetAgentSessionNameAnswer {
 // SetAgentSessionName503 answers 503.
 func SetAgentSessionName503(body Error) SetAgentSessionNameAnswer {
 	return SetAgentSessionNameAnswer{apicall.JSON(503, body)}
+}
+
+// OpSetAgentProjects is the operation setAgentProjects.
+var OpSetAgentProjects = apicall.Operation{ID: "setAgentProjects", Pattern: "PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects"}
+
+// SetAgentProjectsCall is a call of setAgentProjects.
+type SetAgentProjectsCall struct{ isSetAgentProjectsCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c SetAgentProjectsCall) WorkspaceID() string {
+	return c.isSetAgentProjectsCall.Text("path", "workspaceId")
+}
+
+// AgentID is the path parameter agentId. The agent worktree's id, as the host assigned it (a
+// UUID). It names a directory, so any other shape is refused.
+func (c SetAgentProjectsCall) AgentID() string {
+	return c.isSetAgentProjectsCall.Text("path", "agentId")
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c SetAgentProjectsCall) Body(limit int64) (json.RawMessage, error) {
+	return apicall.Body[json.RawMessage](c.isSetAgentProjectsCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c SetAgentProjectsCall) ContentType() string { return c.isSetAgentProjectsCall.ContentType() }
+
+// SetAgentProjectsAnswer is an answer of setAgentProjects. Only the functions below make one.
+type SetAgentProjectsAnswer struct{ isSetAgentProjectsAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a SetAgentProjectsAnswer) With(name, value string) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{a.isSetAgentProjectsAnswer.With(name, value)}
+}
+
+// SetAgentProjects200 answers 200. The worktrees that are there.
+func SetAgentProjects200(body AgentProjectWorktrees) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{apicall.JSON(200, body)}
+}
+
+// SetAgentProjects400 answers 400. A missing `projects`, one that is not a list of strings,
+// or an unparseable body.
+func SetAgentProjects400(body Error) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{apicall.JSON(400, body)}
+}
+
+// SetAgentProjects404 answers 404.
+func SetAgentProjects404(body Error) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{apicall.JSON(404, body)}
+}
+
+// SetAgentProjects401 answers 401.
+func SetAgentProjects401(body Error) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{apicall.JSON(401, body)}
+}
+
+// SetAgentProjects405 answers 405.
+func SetAgentProjects405(body Error) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{apicall.JSON(405, body)}
+}
+
+// SetAgentProjects503 answers 503.
+func SetAgentProjects503(body Error) SetAgentProjectsAnswer {
+	return SetAgentProjectsAnswer{apicall.JSON(503, body)}
 }
 
 // OpAgentCleanupCheck is the operation agentCleanupCheck.
@@ -3051,6 +3142,9 @@ type AgentWorktreesEndpoints interface {
 	// SetAgentSessionName answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/session-name.
 	// Set what an ad-hoc agent's session is called (qits-5063).
 	SetAgentSessionName(ctx context.Context, call SetAgentSessionNameCall) (SetAgentSessionNameAnswer, error)
+	// SetAgentProjects answers PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects.
+	// Give an agent worktrees in other projects too (qits-5430).
+	SetAgentProjects(ctx context.Context, call SetAgentProjectsCall) (SetAgentProjectsAnswer, error)
 	// AgentCleanupCheck answers GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/cleanup-check.
 	// What removing the agent would lose.
 	AgentCleanupCheck(ctx context.Context, call AgentCleanupCheckCall) (AgentCleanupCheckAnswer, error)
@@ -3105,6 +3199,10 @@ func RegisterAgentWorktrees(mux apicall.Mux, h AgentWorktreesEndpoints, gate api
 	mux.Handle(OpSetAgentSessionName.Pattern, gate(OpSetAgentSessionName, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.SetAgentSessionName(ctx, SetAgentSessionNameCall{c})
 		return a.isSetAgentSessionNameAnswer, err
+	}, options...)))
+	mux.Handle(OpSetAgentProjects.Pattern, gate(OpSetAgentProjects, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.SetAgentProjects(ctx, SetAgentProjectsCall{c})
+		return a.isSetAgentProjectsAnswer, err
 	}, options...)))
 	mux.Handle(OpAgentCleanupCheck.Pattern, gate(OpAgentCleanupCheck, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.AgentCleanupCheck(ctx, AgentCleanupCheckCall{c})

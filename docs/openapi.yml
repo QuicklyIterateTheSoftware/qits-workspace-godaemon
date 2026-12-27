@@ -12,7 +12,10 @@ info:
     where all projects were filled in before the start, qits-5400) and never works in it. Each
     agent gets an **agent worktree** at `/workspace/agents/{agentId}/{wrapper}`: the wrapper on the
     agent's wrapper branch, each submodule detached at its `origin/main`. `POST /agent-worktrees`
-    makes it and starts the agent's harness there; everything about one agent sits below
+    makes it and starts the agent's harness there. In a workspace where all projects were filled in, an
+    agent can have a worktree in other projects as well (qits-5430), made the same way from
+    `/workspace/base/<slug>` at `/workspace/agents/{agentId}/<slug>-<slug>`; its harness still starts in
+    the workspace's own project. Everything about one agent sits below
     `/agent-worktrees/{agentId}`. The checkout-wide routes of the single-checkout model (`/files`,
     `/fast-forward`, `/update-from-parent`, `POST /agents`, `/agents/turn`, `/agents/entity`,
     `/agents/blocked`, `POST /commands`, `/commands/actions`, `/bootstrap-commands`) are gone.
@@ -496,6 +499,10 @@ paths:
         agent's branches as the agent. After a restart it is not known until this is called again,
         and until then the agent's branches wait rather than being pushed as the workspace.
 
+        **Other projects** (qits-5430). `projects` names those besides the workspace's own in which the
+        agent needs a worktree, as `PUT …/projects` does. One that cannot be made is a warning in the
+        daemon's log and never fails the start, which waits up to 10 seconds for all of them.
+
         `instruction` is the opening turn, on a fresh or a resumed session alike. With an
         `instructionId` the answer tells its `instructionState`; `503` when the agent is being
         started with it at this moment.
@@ -515,7 +522,7 @@ paths:
             A missing `agentId`, `workId` or `wrapperBranch`; `adhoc` with `standing`; an `agentId` that is not a safe
             directory name; a `wrapperBranch` that is not a valid branch, starts with `-`, or is the
             default branch; an unknown `harness`, `mode` or `surface`; an `env` that is not an
-            object of strings.
+            object of strings; `projects` that is not a list of strings.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -574,7 +581,8 @@ paths:
         after the harness's `Stop`; removing the agent would kill it mid-way. The `409` carries the
         cleanup check, so the caller can hand the leftovers back to the agent, or try again once
         the harness is done. `force=true` removes it anyway — for a person's explicit discard, never
-        for the cleanup sweep.
+        for the cleanup sweep. Only while worktrees in other projects are being made is that refused
+        too, with `busy: true`, after 10 seconds.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: "#/components/parameters/AgentId"
@@ -850,6 +858,48 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects:
+    put:
+      tags: [agent worktrees]
+      operationId: setAgentProjects
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Give an agent worktrees in other projects too (qits-5430).
+      description: |
+        **Idempotent, and it never removes one.** Each project's worktree is made like the own one: the
+        wrapper on the agent's `wrapperBranch`, each submodule detached at its `origin/main`. The
+        agent need not run, and a running one is left alone. The call waits up to 20 seconds; what is
+        not made by then is made after the answer, and another call tells it.
+
+        The answer lists those of the asked projects in which the agent has a whole worktree now. Left
+        out, with a warning in the daemon's log: a name that is no slug, a project that this workspace
+        has no checkout of, a worktree that git would not make, and one that is still being made. An
+        agent without a worktree (`standing`) gets none.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              # Checked in its own words.
+              x-qits-raw: true
+              $ref: "#/components/schemas/AgentProjects"
+      responses:
+        "200":
+          description: The worktrees that are there.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentProjectWorktrees"}
+        "400":
+          description: A missing `projects`, one that is not a list of strings, or an unparseable body.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/cleanup-check:
     get:
       tags: [agent worktrees]
@@ -860,7 +910,8 @@ paths:
         Uncommitted changes and commits the git host does not hold, per repository. A commit on a
         detached HEAD is unpushed work too, reported with no `branch`. In the wrapper a moved
         gitlink does not count: it is the trace of submodule work, and each submodule is checked on
-        its own. `clean` is true when both lists are empty.
+        its own. `clean` is true when both lists are empty. The agent's worktrees in other projects are
+        checked like those in the workspace's own.
 
         Each commit has one of three outcomes (qits-1688). On the default branch: delivered. On
         another branch or in a tag of the git host, but not on the default branch: `inRelease`.
@@ -870,7 +921,8 @@ paths:
 
         `busy` is the harness, not git: its hooks say a turn is running, or that its last `Stop`
         left a background task going: a subagent, a monitor or a session cron until a later hook
-        says otherwise, or background shells alone until their grace expires. It does not change
+        says otherwise, or background shells alone until their grace expires. It is true too while
+        worktrees in other projects are being made. It does not change
         `clean`, but a `DELETE` without `force` is refused while it is true.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
@@ -2432,6 +2484,12 @@ components:
           description: |
             What an ad-hoc agent's session is called, as on `POST …/session-name`. A launch uses it; a
             running session gets it as that route says. Left out, the agent keeps the name it has.
+        projects:
+          type: array
+          items: {type: string}
+          description: |
+            Slugs of the projects besides the workspace's own in which the agent needs a worktree
+            (qits-5430). Left out, it gets none, and keeps those it has.
         agentConfig:
           type: object
           required: [repositoryId, repositoryPath]
@@ -2508,7 +2566,8 @@ components:
           items: {$ref: "#/components/schemas/AgentBranch"}
           description: |
             One entry per repository whose worktree is on a branch: the wrapper first, then each
-            submodule the agent branched in. A detached submodule is not listed.
+            submodule the agent branched in; then the same for each other project in which it has a
+            worktree. A detached submodule is not listed.
         dirty:
           type: boolean
           description: Any repository has uncommitted changes.
@@ -2535,6 +2594,11 @@ components:
         pushed:
           type: boolean
           description: The git host's branch is at `head`.
+        projectSlug:
+          type: string
+          description: |
+            The project of the repository; left out for the workspace's own. Two projects can have a
+            repository of one name.
     CleanupCheck:
       type: object
       required: [clean, delivered, dirty, unpushed, inRelease, busy]
@@ -2552,7 +2616,8 @@ components:
           items: {type: string}
           description: |
             The repositories with uncommitted changes, by name, and those that could not be read, by
-            path, with the reason and what to do about it.
+            path, with the reason and what to do about it. For a repository of another project than the
+            workspace's own the text begins with that project's slug and a colon.
         unpushed:
           type: array
           items: {$ref: "#/components/schemas/UnpushedWork"}
@@ -2584,6 +2649,32 @@ components:
           description: |
             Commits on HEAD in this state; in a clone the agent made itself those on any ref. A
             stash is two or three commits.
+        projectSlug:
+          type: string
+          description: The project of the repository; left out for the workspace's own.
+    AgentProjects:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          items: {type: string}
+          description: The slugs of the projects. The agent keeps its worktrees in others.
+    AgentProjectWorktrees:
+      type: object
+      required: [worktrees]
+      properties:
+        worktrees:
+          type: array
+          items: {$ref: "#/components/schemas/AgentProjectWorktree"}
+    AgentProjectWorktree:
+      type: object
+      required: [projectSlug, directory]
+      properties:
+        projectSlug: {type: string}
+        directory:
+          type: string
+          description: The worktree of the project's wrapper.
     AgentImage:
       type: object
       required: [path]

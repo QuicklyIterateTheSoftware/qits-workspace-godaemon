@@ -49,6 +49,9 @@ type RepoState struct {
 	InReleaseCommits int
 	Pushed           bool
 
+	// ProjectSlug is the project of the repository, "" for the workspace's own.
+	ProjectSlug string
+
 	unread  string   // why git could not tell it
 	ignored []string // the ignored directories, if they were asked for
 }
@@ -103,7 +106,11 @@ type AgentWorktrees struct {
 	agentsRoot  string
 	wrapperName string
 	logger      *slog.Logger
-	until       time.Time // when fetchMissing has to end, if ever
+	until       time.Time // when the fetches of Ensure have to end, if ever
+	// project is the slug of the project, "" when it is not known. other tells that it is not the
+	// workspace's own (project_worktrees.go).
+	project string
+	other   bool
 
 	mu   sync.Mutex
 	list *repositoryList
@@ -299,8 +306,14 @@ func (w *AgentWorktrees) DirOf(repo Repo) string {
 // worktrees from the base clone. Idempotent: existing worktrees are left untouched, but one whose
 // checkout was cut off is completed.
 func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
+	return w.ensureUntil(agentID, wrapperBranch, time.Time{})
+}
+
+// ensureUntil is Ensure whose fetches end at the time until; the zero time is no limit.
+func (w *AgentWorktrees) ensureUntil(agentID, wrapperBranch string, until time.Time) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.until = until
 	if err := requireValidAgentID(agentID); err != nil {
 		return "", err
 	}
@@ -364,7 +377,7 @@ func (w *AgentWorktrees) dropScaffold(repository, target string, repo Repo) {
 func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
 	Git(w.base, "worktree", "prune")
 	if tampered := GitConfigViolations(w.base, wrapper.OriginURL); len(tampered) == 0 {
-		GitNetwork(w.base, WorkspaceCredential(),
+		GitNetworkTimeout(w.base, WorkspaceCredential(), timeLeft(w.until),
 			"fetch", "--no-recurse-submodules", "--quiet", "origin",
 			"+refs/heads/"+wrapperBranch+":refs/remotes/origin/"+wrapperBranch)
 	} else {
@@ -471,7 +484,11 @@ func (w *AgentWorktrees) Status(agentID string) []RepoState {
 		if _, err := os.Stat(filepath.Join(wt, ".git")); err != nil {
 			continue
 		}
-		out = append(out, repoWorktreeState(repo, wt))
+		state := repoWorktreeState(repo, wt)
+		if w.other {
+			state.ProjectSlug = w.project
+		}
+		out = append(out, state)
 	}
 	return out
 }
@@ -572,6 +589,28 @@ func parseGitCount(out GitOut) int {
 // lacks, and at all refs of the clones that go with the worktree. What it cannot read is dirty, with the reason:
 // nobody can tell that nothing is lost there.
 func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
+	return w.cleanupCheck(agentID, w.Repositories(), w.beside(agentID))
+}
+
+// beside lists the directories next to agentID's wrapper worktree: they go with the agent too.
+func (w *AgentWorktrees) beside(agentID string) []string {
+	dir, err := w.AgentDir(agentID)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != w.wrapperName {
+			dirs = append(dirs, filepath.Join(dir, e.Name()))
+		}
+	}
+	return dirs
+}
+
+// cleanupCheck is CleanupCheck with the repositories that the base clone has, none when it is gone, and with the
+// directories beside the wrapper worktree in which clones are looked for.
+func (w *AgentWorktrees) cleanupCheck(agentID string, repos []Repo, beside []string) CleanupCheck {
 	dirty := []string{}
 	unpushed := []Leftover{}
 	inRelease := []Leftover{}
@@ -659,9 +698,11 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 			})
 		}
 	}
-	repos := w.Repositories()
 	for _, repo := range repos {
 		look(repo, true, true)
+	}
+	if len(repos) == 0 {
+		look(Repo{Name: w.wrapperName, DefaultBranch: "main"}, false, true)
 	}
 	has, broken := submodulePaths(dir)
 	for _, path := range has {
@@ -676,12 +717,7 @@ func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
 		seen[namedGitDir(filepath.Join(dir, b.path))] = true
 	}
 	// What else is in the agent's directory goes too, beside the wrapper and below what git ignores.
-	entries, _ := os.ReadDir(filepath.Dir(dir))
-	for _, e := range entries {
-		if e.IsDir() && e.Name() != w.wrapperName {
-			ignored = append(ignored, filepath.Join(filepath.Dir(dir), e.Name()))
-		}
-	}
+	ignored = append(ignored, beside...)
 	clones, all := checkoutsBelow(ignored, maxLookedInto, time.Now().Add(lookForClones))
 	if !all {
 		w.logger.Warn("not every ignored directory of an agent could be searched for clones; it is not known whether one is left in them",
@@ -738,7 +774,24 @@ func (w *AgentWorktrees) Remove(agentID string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(agentDir, w.wrapperName)
+	w.removeWorktrees(filepath.Join(agentDir, w.wrapperName))
+	return os.RemoveAll(agentDir)
+}
+
+// removeOther deletes agentID's worktrees of another project, and nothing else of the agent.
+func (w *AgentWorktrees) removeOther(agentID string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	dir, err := w.WrapperDir(agentID)
+	if err != nil {
+		return err
+	}
+	w.removeWorktrees(dir)
+	return os.RemoveAll(dir)
+}
+
+// removeWorktrees takes the worktrees at and below dir out of the base clone, with their branches.
+func (w *AgentWorktrees) removeWorktrees(dir string) {
 	repos := w.Repositories()
 	sort.Slice(repos, func(i, j int) bool {
 		di := 0
@@ -771,7 +824,6 @@ func (w *AgentWorktrees) Remove(agentID string) error {
 		}
 		Git(repository, "worktree", "prune")
 	}
-	return os.RemoveAll(agentDir)
 }
 
 // RemoveAgentDirOnly deletes only a standing agent's metadata directory, never the base clone.

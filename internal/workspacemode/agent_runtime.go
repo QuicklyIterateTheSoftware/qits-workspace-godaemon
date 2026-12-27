@@ -68,6 +68,9 @@ type AgentStartRequest struct {
 	InstructionID string
 	// SessionName is what the host calls an ad-hoc agent's session (qits-5063); "" keeps the name.
 	SessionName string
+	// Projects are the slugs of other projects in which the agent needs a worktree (qits-5430). None that
+	// it has already goes when it is not among them.
+	Projects []string
 }
 
 // AgentStarted is the result of POST /agent-worktrees.
@@ -239,6 +242,7 @@ type agentMetadata struct {
 // 1:1 port of Java's AgentRuntime.
 type AgentRuntime struct {
 	worktrees      *AgentWorktrees
+	projects       *ProjectWorktrees
 	readOnly       bool
 	store          *commands.CommandStore
 	registry       *commands.CommandRegistry
@@ -272,6 +276,8 @@ type AgentRuntime struct {
 // AgentRuntimeConfig configures AgentRuntime.
 type AgentRuntimeConfig struct {
 	Worktrees *AgentWorktrees
+	// Projects also has the worktrees in the other projects; nil for Worktrees alone.
+	Projects *ProjectWorktrees
 	// ReadOnly: every agent reads the one checkout, and none gets a worktree (qits-4851).
 	ReadOnly    bool
 	Store       *commands.CommandStore
@@ -328,6 +334,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	}
 	r := &AgentRuntime{
 		worktrees:      cfg.Worktrees,
+		projects:       projectsOr(cfg.Projects, cfg.Worktrees),
 		readOnly:       cfg.ReadOnly,
 		store:          cfg.Store,
 		registry:       cfg.Registry,
@@ -442,6 +449,15 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		directory, err = r.worktrees.Ensure(req.AgentID, req.WrapperBranch)
 		if err != nil {
 			return AgentStarted{}, err
+		}
+		if len(req.Projects) > 0 || len(r.projects.othersOf(req.AgentID)) > 0 {
+			// The hooks and the other agents need r.mu meanwhile.
+			r.mu.Unlock()
+			r.projects.Ensure(req.AgentID, req.WrapperBranch, req.Projects, startWaitsForProjects)
+			r.mu.Lock()
+			if !r.worktrees.Exists(req.AgentID) {
+				return AgentStarted{}, newAgentWorktreeError(http.StatusConflict, "the agent was removed while it was started")
+			}
 		}
 	}
 
@@ -812,20 +828,24 @@ func (r *AgentRuntime) CleanupCheck(agentID string) (CleanupCheck, error) {
 			Busy:      r.isBusy(agentID),
 		}, nil
 	}
-	check := r.worktrees.CleanupCheck(agentID)
+	check := r.projects.CleanupCheck(agentID)
 	if r.configs != nil && r.configs.Dirty(agentID) {
 		dirty := make([]string, len(check.Dirty), len(check.Dirty)+1)
 		copy(dirty, check.Dirty)
 		dirty = append(dirty, AgentConfigRepository)
 		check.Dirty = dirty
 	}
-	return check.WithBusy(r.isBusy(agentID)), nil
+	return check.WithBusy(check.Busy || r.isBusy(agentID)), nil
 }
 
 // Remove stops the agent's harness and deletes its worktrees and local branches
 // unless uncommitted/unpushed work or a busy harness refuses it (and !force).
 // Returns (refusalCheck, true, nil) when refused with 409.
 func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error) {
+	if force && !r.projects.made(agentID, waitForMaking) {
+		// Its removal would wait for git and hold up every other agent meanwhile.
+		return &CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}, Busy: true}, nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.requireExists(agentID); err != nil {
@@ -845,11 +865,11 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 				Busy:      r.isBusyLocked(agentID),
 			}
 		} else {
-			check = r.worktrees.CleanupCheck(agentID)
+			check = r.projects.CleanupCheck(agentID)
 			if r.configs != nil && r.configs.Dirty(agentID) {
 				check.Dirty = append(check.Dirty, AgentConfigRepository)
 			}
-			check = check.WithBusy(r.isBusyLocked(agentID))
+			check = check.WithBusy(check.Busy || r.isBusyLocked(agentID))
 		}
 		if !check.Clean() || check.Busy {
 			return &check, nil
@@ -866,7 +886,7 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 			return nil, err
 		}
 	} else {
-		if err := r.worktrees.Remove(agentID); err != nil {
+		if err := r.projects.Remove(agentID); err != nil {
 			return nil, err
 		}
 		if r.configs != nil {
@@ -883,6 +903,28 @@ func (r *AgentRuntime) Remove(agentID string, force bool) (*CleanupCheck, error)
 		}
 	}
 	return nil, nil
+}
+
+// AddProjects makes the agent's worktrees in other projects too, and lists those of the asked ones that it has
+// now. It takes none away, and needs no harness: the agent may run or not.
+func (r *AgentRuntime) AddProjects(agentID string, slugs []string) ([]ProjectWorktree, error) {
+	if err := r.requireExists(agentID); err != nil {
+		return nil, err
+	}
+	if r.IsStanding(agentID) { // it reads the checkouts themselves
+		r.logger.Warn("a standing agent gets no worktrees in projects", "reason", daemonlog.InvalidInput, "agentId", agentID)
+		return []ProjectWorktree{}, nil
+	}
+	r.mu.Lock()
+	branch := ""
+	if agent := r.agents[agentID]; agent != nil {
+		branch = agent.wrapperBranch
+	} else if stored, ok := r.readMetadata(agentID); ok {
+		branch = V(stored.WrapperBranch)
+	}
+	r.mu.Unlock()
+	r.projects.Ensure(agentID, branch, slugs, askWaitsForProjects)
+	return r.projects.Worktrees(agentID, slugs), nil
 }
 
 // List returns views for every agent with a worktree or standing record on disk.
@@ -931,7 +973,7 @@ func (r *AgentRuntime) View(agentID string) (AgentView, error) {
 		repos = []RepoState{}
 	} else {
 		path, _ = r.worktrees.WrapperDir(agentID)
-		repos = r.worktrees.Status(agentID)
+		repos = r.projects.Status(agentID)
 	}
 	return AgentView{
 		AgentID:         agentID,

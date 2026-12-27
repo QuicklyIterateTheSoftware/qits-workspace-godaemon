@@ -77,7 +77,8 @@ type syncTarget struct {
 	name      string
 	originURL string
 	origins   []string
-	where     string
+	where     string // unique among all projects
+	project   string // its slug, "" when it is not known
 }
 
 type failingHead struct {
@@ -98,6 +99,7 @@ type syncWarning struct {
 // 1:1 port of Java's OriginSync.
 type OriginSync struct {
 	worktrees        *AgentWorktrees
+	projects         *ProjectWorktrees
 	agentEnvironment func(agentID string) (map[string]string, bool)
 	emit             func(Message)
 	autoPush         bool
@@ -135,7 +137,9 @@ type OriginSync struct {
 
 // OriginSyncConfig configures OriginSync.
 type OriginSyncConfig struct {
-	Worktrees        *AgentWorktrees
+	Worktrees *AgentWorktrees
+	// Projects also has the worktrees in the other projects; nil for Worktrees alone.
+	Projects         *ProjectWorktrees
 	AgentEnvironment func(agentID string) (map[string]string, bool)
 	Emit             func(Message)
 	AutoPush         bool
@@ -181,6 +185,7 @@ func NewOriginSync(cfg OriginSyncConfig) *OriginSync {
 	}
 	return &OriginSync{
 		worktrees:        cfg.Worktrees,
+		projects:         projectsOr(cfg.Projects, cfg.Worktrees),
 		agentEnvironment: agentEnv,
 		emit:             emit,
 		autoPush:         cfg.AutoPush,
@@ -335,14 +340,17 @@ func (s *OriginSync) guarded(what string, work func()) {
 }
 
 // FetchAll runs `git fetch --prune origin` (branches + refs/origin-tags/*) in the
-// base clone, every submodule, and every agent-local submodule checkout.
+// base clone, every submodule, and every agent-local submodule checkout. So it does for each other
+// project in which an agent has a worktree.
 func (s *OriginSync) FetchAll() int {
 	var targets []syncTarget
-	for _, repo := range s.worktrees.Repositories() {
-		targets = append(targets, s.repoTarget(repo))
-	}
-	for _, agentID := range s.worktrees.AgentIDs() {
-		targets = append(targets, s.agentLocalTargets(agentID)...)
+	for _, w := range s.inUse() {
+		for _, repo := range w.Repositories() {
+			targets = append(targets, repoTarget(w, repo))
+		}
+		for _, agentID := range w.AgentIDs() {
+			targets = append(targets, s.agentLocalTargets(w, agentID)...)
+		}
 	}
 	failures := 0
 	for _, target := range targets {
@@ -386,15 +394,39 @@ func (s *OriginSync) PushCycle() []AgentBranchPushed {
 	if !s.autoPush {
 		return pushed
 	}
-	agentsRoot, _ := filepath.Abs(s.worktrees.AgentsRoot())
-	baseAbs, _ := filepath.Abs(s.worktrees.Base())
+	for _, w := range s.inUse() {
+		pushed = append(pushed, s.pushProject(w)...)
+	}
+	return pushed
+}
+
+// inUse is the workspace's own project and the others in which an agent has a worktree.
+func (s *OriginSync) inUse() []*AgentWorktrees {
+	projects, lost := s.projects.inUse()
+	for slug, err := range lost {
+		if s.warnDue("project:"+slug, err.Error()) {
+			s.logger.Warn("an agent has a worktree of a project whose checkout cannot be used; nothing is pushed from it",
+				"reason", daemonlog.GitFailed, "project", slug, "err", err)
+		}
+	}
+	return projects
+}
+
+// pushProject is PushCycle for the worktrees of one project.
+func (s *OriginSync) pushProject(w *AgentWorktrees) []AgentBranchPushed {
+	var pushed []AgentBranchPushed
+	agentsRoot, _ := filepath.Abs(w.AgentsRoot())
+	baseAbs, _ := filepath.Abs(w.Base())
 	baseParent := filepath.Dir(baseAbs)
 	itemWorktreesRoot := filepath.Join(baseParent, "worktrees")
-	standingID := s.getStandingAgent()
-	repos := s.worktrees.Repositories()
+	standingID := ""
+	if !w.other { // a standing agent's worktrees are of the workspace's own project
+		standingID = s.getStandingAgent()
+	}
+	repos := w.Repositories()
 
 	for _, repo := range repos {
-		repository := s.worktrees.DirOf(repo)
+		repository := w.DirOf(repo)
 		for _, wt := range ListWorktrees(repository) {
 			p, _ := filepath.Abs(wt.Path)
 			if wt.Branch == "" || wt.Branch == repo.DefaultBranch {
@@ -406,10 +438,10 @@ func (s *OriginSync) PushCycle() []AgentBranchPushed {
 					continue
 				}
 				agentID := strings.Split(rel, string(filepath.Separator))[0]
-				if !ValidAgentID(agentID) || !s.worktrees.Contained(agentID) || p != s.expectedWorktree(agentID, repo) {
+				if !ValidAgentID(agentID) || !w.Contained(agentID) || p != expectedWorktree(w, agentID, repo) {
 					continue
 				}
-				if done := s.pushIfNew(s.repoTarget(repo), agentID, wt.Branch, wt.Head); done != nil {
+				if done := s.pushIfNew(repoTarget(w, repo), agentID, wt.Branch, wt.Head); done != nil {
 					pushed = append(pushed, *done)
 					s.emit(*done)
 				}
@@ -421,7 +453,7 @@ func (s *OriginSync) PushCycle() []AgentBranchPushed {
 				}
 				parts := strings.Split(rel, string(filepath.Separator))
 				if len(parts) == 2 && !isSymlink(p) {
-					if done := s.pushIfNew(s.repoTarget(repo), standingID, wt.Branch, wt.Head); done != nil {
+					if done := s.pushIfNew(repoTarget(w, repo), standingID, wt.Branch, wt.Head); done != nil {
 						pushed = append(pushed, *done)
 						s.emit(*done)
 					}
@@ -434,8 +466,8 @@ func (s *OriginSync) PushCycle() []AgentBranchPushed {
 	if len(repos) > 0 {
 		wrapperDefault = repos[0].DefaultBranch
 	}
-	for _, agentID := range s.worktrees.AgentIDs() {
-		for _, local := range s.agentLocalTargets(agentID) {
+	for _, agentID := range w.AgentIDs() {
+		for _, local := range s.agentLocalTargets(w, agentID) {
 			branch := Git(local.dir, "symbolic-ref", "--quiet", "--short", "HEAD")
 			head := Git(local.dir, "rev-parse", "--verify", "--quiet", "HEAD")
 			if !branch.OK() || !head.OK() || branch.Line() == "" ||
@@ -453,7 +485,7 @@ func (s *OriginSync) PushCycle() []AgentBranchPushed {
 }
 
 func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) *AgentBranchPushed {
-	key := agentID + "\x00" + target.path + "\x00" + branch
+	key := agentID + "\x00" + target.project + "\x00" + target.path + "\x00" + branch
 	s.stateMu.Lock()
 	if s.handled[key] == head {
 		s.stateMu.Unlock()
@@ -554,10 +586,11 @@ func (s *OriginSync) pushIfNew(target syncTarget, agentID, branch, head string) 
 	}
 	if res.Outcome == PushOutcomePushed {
 		return &AgentBranchPushed{
-			AgentID:    S(agentID),
-			Repository: S(target.name),
-			Branch:     S(branch),
-			SHA:        S(head),
+			AgentID:     S(agentID),
+			Repository:  S(target.name),
+			Branch:      S(branch),
+			SHA:         S(head),
+			ProjectSlug: optStrPtr(target.project),
 		}
 	}
 	return nil
@@ -595,12 +628,13 @@ func (s *OriginSync) reportRefused(key, kind string, target syncTarget, agentID,
 		return
 	}
 	s.emit(AgentPushRefused{
-		AgentID:    S(agentID),
-		Repository: S(target.name),
-		Branch:     S(branch),
-		SHA:        S(head),
-		Kind:       S(kind),
-		Reason:     S(reason),
+		AgentID:     S(agentID),
+		Repository:  S(target.name),
+		Branch:      S(branch),
+		SHA:         S(head),
+		Kind:        S(kind),
+		Reason:      S(reason),
+		ProjectSlug: optStrPtr(target.project),
 	})
 }
 
@@ -644,7 +678,7 @@ func (s *OriginSync) Push(repository string, credential map[string]string, branc
 	return PushResult{Outcome: PushOutcomeRetryLater, Message: msg}
 }
 
-func (s *OriginSync) repoTarget(repo Repo) syncTarget {
+func repoTarget(w *AgentWorktrees, repo Repo) syncTarget {
 	var origins []string
 	if repo.OriginURL != "" {
 		origins = []string{repo.OriginURL}
@@ -654,25 +688,34 @@ func (s *OriginSync) repoTarget(repo Repo) syncTarget {
 		where = "the wrapper"
 	}
 	return syncTarget{
-		dir:       s.worktrees.DirOf(repo),
+		dir:       w.DirOf(repo),
 		path:      repo.Path,
 		name:      repo.Name,
 		originURL: repo.OriginURL,
 		origins:   origins,
-		where:     where,
+		where:     whereIn(w, where),
+		project:   w.project,
 	}
 }
 
-func (s *OriginSync) agentLocalTargets(agentID string) []syncTarget {
-	if !ValidAgentID(agentID) || !s.worktrees.Exists(agentID) {
+// whereIn names a place in a project's repositories, for the logs and as the key of what was logged.
+func whereIn(w *AgentWorktrees, where string) string {
+	if w.other {
+		return w.project + ": " + where
+	}
+	return where
+}
+
+func (s *OriginSync) agentLocalTargets(w *AgentWorktrees, agentID string) []syncTarget {
+	if !ValidAgentID(agentID) || !w.Exists(agentID) {
 		return nil
 	}
-	repos := s.worktrees.Repositories()
+	repos := w.Repositories()
 	if len(repos) == 0 || repos[0].OriginURL == "" {
 		return nil
 	}
 	wrapperURL := repos[0].OriginURL
-	rawWrapper, err := s.worktrees.WrapperDir(agentID)
+	rawWrapper, err := w.WrapperDir(agentID)
 	if err != nil {
 		return nil
 	}
@@ -684,7 +727,7 @@ func (s *OriginSync) agentLocalTargets(agentID string) []syncTarget {
 	if !ok {
 		return nil
 	}
-	baseWorktrees, err := filepath.EvalSymlinks(filepath.Join(s.worktrees.Base(), ".git", "worktrees"))
+	baseWorktrees, err := filepath.EvalSymlinks(filepath.Join(w.Base(), ".git", "worktrees"))
 	if err != nil || filepath.Dir(gitDir) != baseWorktrees {
 		return nil
 	}
@@ -694,11 +737,12 @@ func (s *OriginSync) agentLocalTargets(agentID string) []syncTarget {
 		basePaths[r.Path] = struct{}{}
 	}
 	var found []syncTarget
-	s.walkAgentLocal(agentID, wrapper, modules, basePaths, "", wrapperURL, 0, &found)
+	s.walkAgentLocal(w, agentID, wrapper, modules, basePaths, "", wrapperURL, 0, &found)
 	return found
 }
 
 func (s *OriginSync) walkAgentLocal(
+	w *AgentWorktrees,
 	agentID, wrapper, modules string,
 	basePaths map[string]struct{},
 	parent, parentURL string,
@@ -730,10 +774,10 @@ func (s *OriginSync) walkAgentLocal(
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
 			continue
 		}
-		if _, isBase := basePaths[relPath]; isBase && (s.inBaseModules(dir) || !gitDirUnder(dir, modules)) {
+		if _, isBase := basePaths[relPath]; isBase && (inBaseModules(w, dir) || !gitDirUnder(dir, modules)) {
 			continue
 		}
-		where := relPath + " (agent " + agentID + ")"
+		where := whereIn(w, relPath+" (agent "+agentID+")")
 		urlOut := Git(wrapper, "config", "--file", gitmodules, "submodule."+sub.Name+".url")
 		var expected string
 		var ok bool
@@ -762,11 +806,12 @@ func (s *OriginSync) walkAgentLocal(
 			originURL: expected,
 			origins:   acceptedOrigins(expected),
 			where:     where,
+			project:   w.project,
 		})
 	}
 	for _, t := range accepted {
 		*found = append(*found, t)
-		s.walkAgentLocal(agentID, wrapper, modules, basePaths, t.path, t.originURL, depth+1, found)
+		s.walkAgentLocal(w, agentID, wrapper, modules, basePaths, t.path, t.originURL, depth+1, found)
 	}
 }
 
@@ -785,7 +830,7 @@ func ownCheckout(dir, expected, modules string) bool {
 	return gitDirUnder(dir, modules)
 }
 
-func (s *OriginSync) inBaseModules(dir string) bool {
+func inBaseModules(w *AgentWorktrees, dir string) bool {
 	dotGit := filepath.Join(dir, ".git")
 	info, err := os.Lstat(dotGit)
 	if err != nil || !info.Mode().IsRegular() {
@@ -809,7 +854,7 @@ func (s *OriginSync) inBaseModules(dir string) bool {
 		gitDir = filepath.Join(dir, gitDir)
 	}
 	gitDir = filepath.Clean(gitDir)
-	baseModules, _ := filepath.Abs(filepath.Join(s.worktrees.Base(), ".git", "modules"))
+	baseModules, _ := filepath.Abs(filepath.Join(w.Base(), ".git", "modules"))
 	if strings.HasPrefix(gitDir, baseModules+string(filepath.Separator)) || gitDir == baseModules {
 		return true
 	}
@@ -934,8 +979,8 @@ func (s *OriginSync) initNewSubmodules(target syncTarget) {
 	}
 }
 
-func (s *OriginSync) expectedWorktree(agentID string, repo Repo) string {
-	wrapper, _ := s.worktrees.WrapperDir(agentID)
+func expectedWorktree(w *AgentWorktrees, agentID string, repo Repo) string {
+	wrapper, _ := w.WrapperDir(agentID)
 	wrapper, _ = filepath.Abs(wrapper)
 	if repo.Wrapper() {
 		return wrapper

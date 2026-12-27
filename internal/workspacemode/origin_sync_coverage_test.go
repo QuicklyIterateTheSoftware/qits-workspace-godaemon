@@ -262,11 +262,11 @@ func TestCovOSFetchAllTamperedFailureAndStandingFF(t *testing.T) {
 
 	// Diverged local commit on default branch hits ff-only debug branch.
 	covOSCommitFile(t, base, "local.txt", "local\n", "local diverge")
-	s.fastForwardIfCleanDefaultBranch(s.repoTarget(wt.Repositories()[0]))
+	s.fastForwardIfCleanDefaultBranch(repoTarget(wt, wt.Repositories()[0]))
 
 	// Detached HEAD skips fast-forward.
 	mustGit(t, base, "checkout", "--detach", "HEAD")
-	s.fastForwardIfCleanDefaultBranch(s.repoTarget(wt.Repositories()[0]))
+	s.fastForwardIfCleanDefaultBranch(repoTarget(wt, wt.Repositories()[0]))
 
 	// Unreachable origin causes fetch failure (and redaction).
 	mustGit(t, base, "remote", "set-url", "origin", origin+"-missing")
@@ -379,7 +379,7 @@ func TestCovOSPushCycleStandingWorktreeAndEdgeCases(t *testing.T) {
 	}
 
 	// Branch already on origin (ahead == 0) marks handled and skips.
-	target := s.repoTarget(wt.Repositories()[0])
+	target := repoTarget(wt, wt.Repositories()[0])
 	if got := s.pushIfNew(target, "agent-1", "main", mustGit(t, origin, "rev-parse", "refs/heads/main")); got != nil {
 		t.Fatalf("expected nil for already-on-origin commit, got %+v", got)
 	}
@@ -413,7 +413,7 @@ func TestCovOSPushFailureBackoffAndRetries(t *testing.T) {
 		Now:            func() time.Time { return nowTime },
 		Logger:         slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	})
-	target := s.repoTarget(wt.Repositories()[0])
+	target := repoTarget(wt, wt.Repositories()[0])
 
 	// Fake git returning fatal error on push, real git otherwise.
 	origPath := os.Getenv("PATH")
@@ -594,7 +594,7 @@ func TestCovOSAgentLocalSubmodulesAndInBaseModules(t *testing.T) {
 
 	// Unresolvable URL warning in walkAgentLocal.
 	mustGit(t, agentDir, "config", "--file", filepath.Join(agentDir, ".gitmodules"), "submodule.sub.url", "../../../../escape.git")
-	if targets := s.agentLocalTargets("agent-1"); len(targets) != 0 {
+	if targets := s.agentLocalTargets(wt, "agent-1"); len(targets) != 0 {
 		t.Fatalf("expected 0 targets for unresolvable url, got %+v", targets)
 	}
 	if s.WarningCount("local:components/sub (agent agent-1)") != 1 {
@@ -602,16 +602,16 @@ func TestCovOSAgentLocalSubmodulesAndInBaseModules(t *testing.T) {
 	}
 
 	// Invalid / missing agent returns nil.
-	if got := s.agentLocalTargets("bad/id"); got != nil {
+	if got := s.agentLocalTargets(wt, "bad/id"); got != nil {
 		t.Fatalf("expected nil for invalid agent, got %+v", got)
 	}
-	if got := s.agentLocalTargets("no-such-agent"); got != nil {
+	if got := s.agentLocalTargets(wt, "no-such-agent"); got != nil {
 		t.Fatalf("expected nil for missing agent, got %+v", got)
 	}
 
 	// walkAgentLocal stops at MaxSubmoduleDepth.
 	var empty []syncTarget
-	s.walkAgentLocal("agent-1", agentDir, tmp, nil, "", "https://h/r.git", MaxSubmoduleDepth, &empty)
+	s.walkAgentLocal(wt, "agent-1", agentDir, tmp, nil, "", "https://h/r.git", MaxSubmoduleDepth, &empty)
 
 	// ownCheckout returns false on symlink.
 	linkPath := filepath.Join(tmp, "link-sub")
@@ -625,34 +625,34 @@ func TestCovOSAgentLocalSubmodulesAndInBaseModules(t *testing.T) {
 	// inBaseModules branches: dir (.git is dir), empty file, non-gitdir file, relative/absolute gitdir inside/outside base modules.
 	d1 := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(d1, ".git"), 0o755)
-	if s.inBaseModules(d1) {
+	if inBaseModules(wt, d1) {
 		t.Fatal("directory .git should return false")
 	}
 	d2 := t.TempDir()
 	_ = os.WriteFile(filepath.Join(d2, ".git"), []byte(""), 0o644)
-	if s.inBaseModules(d2) {
+	if inBaseModules(wt, d2) {
 		t.Fatal("empty .git should return false")
 	}
 	d3 := t.TempDir()
 	_ = os.WriteFile(filepath.Join(d3, ".git"), []byte("not-gitdir\n"), 0o644)
-	if s.inBaseModules(d3) {
+	if inBaseModules(wt, d3) {
 		t.Fatal("non-gitdir .git should return false")
 	}
 	d4 := t.TempDir()
 	_ = os.WriteFile(filepath.Join(d4, ".git"), []byte("gitdir: "+filepath.Join(base, ".git", "modules", "foo")+"\n"), 0o644)
-	if !s.inBaseModules(d4) {
+	if !inBaseModules(wt, d4) {
 		t.Fatal("expected true for gitdir inside base modules")
 	}
 	d5 := t.TempDir()
 	_ = os.WriteFile(filepath.Join(d5, ".git"), []byte("gitdir: ../../other\n"), 0o644)
-	if s.inBaseModules(d5) {
+	if inBaseModules(wt, d5) {
 		t.Fatal("expected false for relative gitdir outside base modules")
 	}
 
 	// Agent worktree with missing base origin URL returns nil targets.
 	mustGit(t, base, "remote", "remove", "origin")
 	wt.Refresh()
-	if got := s.agentLocalTargets("agent-1"); got != nil {
+	if got := s.agentLocalTargets(wt, "agent-1"); got != nil {
 		t.Fatalf("expected nil when wrapper origin URL empty, got %+v", got)
 	}
 	_ = strings.TrimSpace

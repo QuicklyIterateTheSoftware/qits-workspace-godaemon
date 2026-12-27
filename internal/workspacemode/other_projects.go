@@ -230,6 +230,11 @@ func (o *OtherProjects) removeGone(projects map[string]string) {
 			if made == "" || projects[e.Name()] == made {
 				continue
 			}
+			if worktree := worktreeFrom(dir); worktree != "" {
+				// Without the clone git could not tell what is in it, nor push it.
+				o.log("WARN", "project "+e.Name()+" is gone; its checkout "+dir+" stays, as "+worktree+" is a worktree of it")
+				continue
+			}
 			o.mu.Lock()
 			f := o.followers[e.Name()]
 			delete(o.followers, e.Name())
