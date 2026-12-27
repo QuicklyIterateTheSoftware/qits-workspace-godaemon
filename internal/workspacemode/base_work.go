@@ -178,25 +178,23 @@ func (w *AgentWorktrees) lookAt(c baseCheckout, until time.Time, checked func() 
 			}
 		}
 	}
-	left, err := onlyHere(c.gitDir, clone)
+	left, err := onlyHere(name, c.gitDir, clone)
 	others := func(l Leftover) bool {
 		holder := holders[V(l.Branch)]
 		return holder != "" && checked()[holder]
 	}
 	if left = slices.DeleteFunc(left, others); err == nil && slices.ContainsFunc(left, func(l Leftover) bool { return V(l.Branch) != inStash }) {
 		held, asked := w.askOrigin(c, until)
-		left, err = onlyHere(c.gitDir, clone, held...)
-		if left = slices.DeleteFunc(left, others); !asked {
+		if !asked {
 			name += " (its origin could not be asked)"
 		}
+		left, err = onlyHere(name, c.gitDir, clone, held...)
+		left = slices.DeleteFunc(left, others)
 	}
 	if err != nil {
 		unread(err.Error())
 	}
-	for _, l := range left {
-		l.Repository = name
-		work.unpushed = append(work.unpushed, l)
-	}
+	work.unpushed = left
 	return work, more
 }
 
@@ -278,7 +276,7 @@ const (
 // onlyHere lists the commits that no remote-tracking branch, no tag of the origin and none of the commits held has: those
 // on local branches and in the stash of a clone, and those made on a detached HEAD, of a clone or a worktree. Tags and
 // other refs do not count, as a fetch or the filling writes them, nor does a detached HEAD at a commit that was fetched.
-func onlyHere(gitDir string, clone bool, held ...string) (left []Leftover, err error) {
+func onlyHere(name, gitDir string, clone bool, held ...string) (left []Leftover, err error) {
 	not := slices.Concat([]string{"--not", "--remotes", NotOnOriginArgs[2]}, held)
 	list := func(named string, args ...string) { // named are the commits, "" for the name of their branch
 		listed := inClone(gitDir, slices.Concat([]string{"log", "--no-show-signature", "--format=%H%x09%S"}, args, []string{"--"})...)
@@ -293,7 +291,7 @@ func onlyHere(gitDir string, clone bool, held ...string) (left []Leftover, err e
 			}
 			i := slices.IndexFunc(left, func(l Leftover) bool { return V(l.Branch) == V(branch) })
 			if i < 0 {
-				i, left = len(left), append(left, Leftover{Branch: branch})
+				i, left = len(left), append(left, Leftover{Repository: name, Branch: branch, Commits: 0})
 			}
 			left[i].Commits++
 		}
@@ -310,7 +308,7 @@ func onlyHere(gitDir string, clone bool, held ...string) (left []Leftover, err e
 		list(onHead, append(append([]string{head}, not...), "--branches")...)
 	}
 	if lost := leftBehind(gitDir); len(lost) > 0 {
-		left = append(left, Leftover{Branch: S(inReflog), Commits: int64(len(lost))})
+		left = append(left, Leftover{Repository: name, Branch: S(inReflog), Commits: int64(len(lost))})
 	}
 	return left, err
 }
