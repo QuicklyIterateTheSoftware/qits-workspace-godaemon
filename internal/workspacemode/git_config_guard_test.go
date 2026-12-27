@@ -83,6 +83,13 @@ func TestGitConfigGuardPromisorAndTamperCases(t *testing.T) {
 			want: []string{"credential.helper"},
 		},
 		{
+			name: "core.alternateRefsCommand",
+			mutate: func(t *testing.T, repo string) {
+				runTestGit(t, repo, "config", "core.alternateRefsCommand", "true")
+			},
+			want: []string{"core.alternaterefscommand"},
+		},
+		{
 			name: "http.proxy",
 			mutate: func(t *testing.T, repo string) {
 				runTestGit(t, repo, "config", "http.proxy", "http://evil.invalid:8080")

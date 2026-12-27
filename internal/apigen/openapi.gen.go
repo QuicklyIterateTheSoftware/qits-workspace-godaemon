@@ -1276,7 +1276,7 @@ type CleanupCheck struct {
 	// waits for it. A daemon before qits-1688 omits it.
 	Delivered bool `json:"delivered"`
 	// The repositories with uncommitted changes, by name, and those that could not be read, by
-	// path and with the reason.
+	// path, with the reason and what to do about it.
 	Dirty    []string       `json:"dirty"`
 	Unpushed []UnpushedWork `json:"unpushed"`
 	// Commits the git host holds on a branch or in a tag, but not on the default branch yet: in a
@@ -1291,9 +1291,12 @@ type CleanupCheck struct {
 // UnpushedWork is the document's schema.
 type UnpushedWork struct {
 	Repository string `json:"repository"`
-	// Null for a commit on a detached HEAD, which is never pushed.
+	// Null for a commit on a detached HEAD, which is never pushed. In a clone the agent made
+	// itself it can also be `stash`, `tag` and the tag's name, or a remote's name and branch.
+	// `reflog` is for commits on a detached HEAD that a checkout moved away from.
 	Branch *string `json:"branch"`
-	// Commits on HEAD in this state.
+	// Commits on HEAD in this state; in a clone the agent made itself those on any ref. A stash
+	// is two or three commits.
 	Commits int64 `json:"commits"`
 }
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
@@ -52,7 +53,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			mustGit(t, base, "config", badKey, "https://other/")
 			sync.FetchAll()
 			_ = wt.addWrapper(filepath.Join(t.TempDir(), "w"), "ticket/t-1", wt.Repositories()[0])
-			wt.refreshOrigin(wt.Repositories()[0], "")
+			wt.refreshOrigin(wt.Repositories()[0], wt.Base(), "", time.Time{})
 			sync.pushIfNew(sync.repoTarget(wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
 		}, []string{"url.*.insteadof", "git_config_tampered", "not pushing", "not fetching branch", "not fetching repo"}},
 		"config keys, agent config": {func(t *testing.T, logger *slog.Logger) {

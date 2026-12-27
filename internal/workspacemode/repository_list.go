@@ -103,7 +103,11 @@ func (l *repositoryList) read(now map[string]checkoutStamp) {
 	if len(unread) > 0 {
 		l.failures++
 		l.retryAt = l.now().Add(failureBackoff(l.failures))
-		l.warn(strings.Join(unread, ", "))
+		said := make([]string, len(unread))
+		for i, u := range unread {
+			said[i] = notRead(u.path, u.why)
+		}
+		l.warn(strings.Join(said, ", "))
 	} else {
 		l.failures = 0
 		l.warning = syncWarning{}
@@ -258,10 +262,13 @@ func fileStamp(path string) string {
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
+// unreadRepo is a repository below a wrapper that cannot be used, and why.
+type unreadRepo struct{ path, why string }
+
 // submodulePaths lists the submodules that have a checkout below base, outer ones first. git submodule status stops
 // at the first that is broken, so each is looked at by itself: one that cannot be used is not in the list but in
 // unread, with the reason, and the others are.
-func submodulePaths(base string) (paths, unread []string) {
+func submodulePaths(base string) (paths []string, unread []unreadRepo) {
 	var look func(repo string, depth int)
 	look = func(repo string, depth int) {
 		if depth >= MaxSubmoduleDepth {
@@ -269,7 +276,7 @@ func submodulePaths(base string) (paths, unread []string) {
 		}
 		links, err := readGitlinks(filepath.Join(base, repo))
 		if err != nil {
-			unread = append(unread, notRead(repo, err.Error()))
+			unread = append(unread, unreadRepo{repo, err.Error()})
 			for _, sub := range declaredSubmodules(filepath.Join(base, repo)) {
 				if IsConfinedSubmodulePath(sub.Path) {
 					links[sub.Path] = ""
@@ -287,11 +294,11 @@ func submodulePaths(base string) (paths, unread []string) {
 				err = errors.New("it has no commit") // no guard and no fetch: dropHalfClones takes only what git clone left
 			}
 			if err != nil {
-				unread = append(unread, notRead(path, err.Error()))
+				unread = append(unread, unreadRepo{path, err.Error()})
 				continue
 			}
 			if origin, foreign := foreignOrigins.Load(dir); foreign && origin == repoOriginURL(dir) {
-				unread = append(unread, notRead(path, "its origin could not be set to that of the project"))
+				unread = append(unread, unreadRepo{path, "its origin could not be set to that of the project"})
 				continue
 			}
 			paths = append(paths, path)
@@ -307,7 +314,7 @@ func submodulePaths(base string) (paths, unread []string) {
 		}
 		return paths[i] < paths[j]
 	})
-	sort.Strings(unread)
+	sort.Slice(unread, func(i, j int) bool { return unread[i].path < unread[j].path })
 	return paths, unread
 }
 
