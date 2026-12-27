@@ -267,11 +267,11 @@ const (
 	onHead  = "HEAD"  // no branch can have this name; a Leftover has none for them
 )
 
-// onlyHere lists the commits that no remote-tracking branch, no tag of the origin and none of the commits held has: those
+// onlyHere lists the commits that no branch and no tag of the origin and none of the commits held has: those
 // on local branches and in the stash of a clone, and those made on a detached HEAD, of a clone or a worktree. Tags and
 // other refs do not count, as a fetch or the filling writes them, nor does a detached HEAD at a commit that was fetched.
 func onlyHere(name, gitDir string, clone bool, held ...string) (left []Leftover, err error) {
-	not := slices.Concat([]string{"--not", "--remotes", NotOnOriginArgs[2]}, held)
+	not := slices.Concat(NotOnOriginArgs, held)
 	list := func(named string, args ...string) { // named are the commits, "" for the name of their branch
 		listed := inClone(gitDir, slices.Concat([]string{"log", "--no-show-signature", "--format=%H%x09%S"}, args, []string{"--"})...)
 		if !listed.OK() {

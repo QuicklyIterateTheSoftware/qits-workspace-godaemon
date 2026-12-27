@@ -120,6 +120,13 @@ func TestTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 		"a deleted file":                   {func(a *lastAgent) { remove(a.t, filepath.Join(a.other, "README.md")) }, "dirty %o"},
 		"a staged file":                    {func(a *lastAgent) { writeTestFile(a.t, filepath.Join(a.other, "m"), ""); a.git(a.other, "add", "m") }, "dirty %o"},
 		"a commit on main":                 {func(a *lastAgent) { a.commit(a.other, "m") }, `unpushed 1 in %o on "main"`},
+		"pushed only to another remote": {func(a *lastAgent) {
+			mine := filepath.Join(a.base, "mine.git")
+			a.git("", "init", "--quiet", "--bare", mine)
+			a.commit(a.other, "m")
+			a.git(a.other, "remote", "add", "mine", mine)
+			a.git(a.other, "push", "--quiet", "mine", "main")
+		}, `unpushed 1 in %o on "main"`},
 		"commits on a branch nobody has out": {func(a *lastAgent) {
 			a.git(a.part, "switch", "--quiet", "-c", "ticket/x")
 			a.commit(a.part, "m")
