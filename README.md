@@ -151,6 +151,7 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
   `/workspace/base/<slug>`.
 - The agents' worktrees are in `/workspace/agents` as before. `qits worktree` makes its own beside the
   checkout, so in `/workspace/base/worktrees`.
+- An agent can have a worktree in the other projects too, see below.
 - Claude Code names its folder of sessions and memory after the path, which was `/workspace/base` (`/workspace`
   for the desk). Before each launch in the filled checkout the daemon takes over what the former folder holds
   (`former_folder.go`), and moves or deletes nothing there, as workspaces with the old layout still use it:
@@ -234,7 +235,7 @@ one leaves the base clones out: they stay until the last one goes, and nobody ca
 The caller can know better, and says so with `whole` on the check and on the removal:
 
 - `whole=true`: all of the workspace is deleted. The check is then for the base clones and for every agent directory, also
-  one that nobody knows any more. An entry of another agent ends in `(agent <id>)`, and the answer has `whole: true`, by
+  one that nobody knows any more, in all projects. An entry of another agent ends in `(agent <id>)`, and the answer has `whole: true`, by
   which the caller tells a daemon from before the parameter, which ignores it.
 - `whole=false`: the workspace stays, so the base clones are left out.
 - Without it: as above, by the agent directories.
@@ -245,7 +246,8 @@ What is found:
 - `unpushed`: commits on local branches, in the stash, on a detached HEAD, and those that a checkout moved away from there
   (`reflog`), which no branch and no tag of the origin has. Another remote holds nothing, as it can be anywhere. Before one counts, the origin is asked for its
   branches, its tags and the branches that were given up there, past the node's mirror and within the same 15 seconds. An
-  origin that does not answer is named. A branch that the agent has checked out is only reported once, as its own.
+  origin that does not answer is named. A branch that an agent has checked out, in whichever
+  project, is only reported once, as its own.
 - Whatever the filling, the start or a fetch can leave does not count, or no workspace could end: a detached HEAD at a commit
   that was not made here (the reflog tells), a moved gitlink, tags and other refs, the checkout of a submodule that the
   wrapper no longer has, a clone or a checkout that git still makes or was killed in, and what the platform's tools write
@@ -257,6 +259,25 @@ What is found:
 
 The hook that refuses commits on the default branch and on a detached HEAD is in the checkouts of all projects. One that comes
 later gets it with the next fetch of the base clone, on the desk with the next look at the projects.
+
+## An agent's worktrees in other projects
+
+An agent can hold items of several projects (qits-5430, `internal/workspacemode/project_worktrees.go`). In a
+workspace that was filled before the start it can have a worktree in each: `/workspace/agents/<id>/<slug>-<slug>`,
+from the checkout at `/workspace/base/<slug>`, on the same wrapper branch and with the same submodule worktrees as
+in the workspace's own project. The desk's agents have none.
+
+- `projects` on the start names them, and `PUT <base>/agent-worktrees/{agentId}/projects` adds more. Neither removes one.
+- The harness starts in the own project's worktree. No harness is confined to it, so nothing is set up for the others.
+- When no agent has a worktree of the project yet, its default branches are fetched first, for 8 seconds at most.
+- One that cannot be made is a WARN and stops no start. The start waits 10 seconds for all of them, the `PUT` 20; the
+  rest is made in the background, and until then the agent counts as busy.
+- Nothing is recorded: a directory of that name whose `.git` names a worktree of `/workspace/base/<slug>` is one. So
+  they are there again after a restart, and the next start of the agent completes one that was cut off.
+- Fetching, pushing, the commit guard, the config guard and the cleanup check work as in the own project. Work in any of
+  them keeps the agent, also when the checkout it was made from is gone. `projectSlug` tells repositories of one
+  name apart; the API leaves it out for the own project, `agentBranchPushed` and `agentPushRefused` always carry it.
+- A project whose origin is not at the git host gets none, nor does such a submodule.
 
 ## Checkouts of the other projects
 
@@ -275,7 +296,8 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
   followed the same way, and never deleted.
 - A failure is logged and tried again at the next pass; it stops neither the desk nor `/workspace`.
 - Only a clone made here is deleted: its `.git/qits-other-project` names the project it was made for.
-  A list that cannot be read, or that lacks this container's own project, deletes nothing.
+  A list that cannot be read, or that lacks this container's own project, deletes nothing. Nor is one deleted
+  while somebody has a worktree of it.
 
 ## Memory files
 

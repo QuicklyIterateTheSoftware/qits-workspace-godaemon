@@ -492,6 +492,27 @@ func (a *WorkspaceAPI) SetAgentSessionName(_ context.Context, call apigen.SetAge
 		409: apigen.SetAgentSessionName409}.of(apigen.SetAgentSessionName200(apigen.AgentSessionName{Name: kept}), err)
 }
 
+func (a *WorkspaceAPI) SetAgentProjects(_ context.Context, call apigen.SetAgentProjectsCall) (apigen.SetAgentProjectsAnswer, error) {
+	out := apigen.AgentProjectWorktrees{Worktrees: []apigen.AgentProjectWorktree{}}
+	err := func() error {
+		obj, err := objectOf(call.Body)
+		if err != nil {
+			return err
+		}
+		projects, ok := objStrings(obj, "projects")
+		if !ok || projects == nil {
+			return badRequest("projects is required and must be a list of strings")
+		}
+		worktrees, err := a.runtime().AddProjects(call.AgentID(), projects)
+		for _, w := range worktrees {
+			out.Worktrees = append(out.Worktrees, apigen.AgentProjectWorktree{ProjectSlug: w.Slug, Directory: w.Directory})
+		}
+		return err
+	}()
+	return refusals[apigen.SetAgentProjectsAnswer]{400: apigen.SetAgentProjects400, 404: apigen.SetAgentProjects404}.of(
+		apigen.SetAgentProjects200(out), err)
+}
+
 func (a *WorkspaceAPI) AgentCleanupCheck(_ context.Context, call apigen.AgentCleanupCheckCall) (apigen.AgentCleanupCheckAnswer, error) {
 	whole, unread := call.Whole()
 	if unread != nil {

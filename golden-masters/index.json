@@ -260,6 +260,25 @@
           }
         },
         {
+          "operationId": "setAgentProjects",
+          "method": "PUT",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/projects",
+          "body": {
+            "projects": [
+              "nodes"
+            ]
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/setAgentProjects.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "setAgentSessionName",
           "method": "POST",
           "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/session-name",
@@ -624,6 +643,25 @@
           },
           "status": 200,
           "file": "a-workspace-daemon-with-an-agent-running/setAgentEntity.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "setAgentProjects",
+          "method": "PUT",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/projects",
+          "body": {
+            "projects": [
+              "nodes"
+            ]
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/setAgentProjects.json",
           "frozen": {
             "ids": [],
             "instants": [],

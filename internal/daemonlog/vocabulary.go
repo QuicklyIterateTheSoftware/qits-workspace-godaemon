@@ -48,7 +48,7 @@ var ExportedKeys = []string{
 	"branch", "buildTime", "bytes", "commandId", "count", "cycle", "exitCode", "failed", "failures",
 	"frameworks", "frameworksBefore", "harness", "held", "hostSize", "imageVersion",
 	"keptLastGood", "kind", "line", "localSize", "maxMessageBytes", "maxTunnels", "memoryCapBytes",
-	"messageId", "mode", "port", "position", "reason", "repository", "result", "retrySeconds",
+	"messageId", "mode", "port", "position", "project", "reason", "repository", "result", "retrySeconds",
 	"sessionId", "size", "status", "stoppedBy", "suppressedSinceLastLog", "timeout", "tooBig",
 	"type", "typings", "version", "workspaceId",
 	// The start of the container (qits-5438); steps is rebuilt from plain names and numbers only.

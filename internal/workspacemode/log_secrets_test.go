@@ -54,7 +54,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			sync.FetchAll()
 			_ = wt.addWrapper(filepath.Join(t.TempDir(), "w"), "ticket/t-1", wt.Repositories()[0])
 			wt.refreshOrigin(wt.Repositories()[0], wt.Base(), "", time.Time{})
-			sync.pushIfNew(sync.repoTarget(wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
+			sync.pushIfNew(repoTarget(wt, wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
 		}, []string{"url.*.insteadof", "git_config_tampered", "not pushing", "not fetching branch", "not fetching repo"}},
 		"config keys, agent config": {func(t *testing.T, logger *slog.Logger) {
 			root := t.TempDir()
@@ -82,7 +82,7 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			wt, sync, base := origins(t, logger)
 			covOSCommitFile(t, base, "new.txt", "new", "not on origin")
 			mustGit(t, base, "remote", "set-url", "origin", badURL)
-			sync.pushIfNew(sync.repoTarget(wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
+			sync.pushIfNew(repoTarget(wt, wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
 		}, []string{"push", "127.0.0.1"}},
 		"transcript path": {func(t *testing.T, logger *slog.Logger) {
 			root := t.TempDir()

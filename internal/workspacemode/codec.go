@@ -168,7 +168,9 @@ type AgentActivity struct {
 }
 
 // AgentBranchPushed reports a branch pushed for an agent.
-type AgentBranchPushed struct{ AgentID, Repository, Branch, SHA *string }
+// ProjectSlug is the project of the repository, nil when it is not known: two projects can have
+// repositories of one name.
+type AgentBranchPushed struct{ AgentID, Repository, Branch, SHA, ProjectSlug *string }
 
 // The AgentPushRefused kinds.
 const (
@@ -179,8 +181,8 @@ const (
 )
 
 // AgentPushRefused reports, once per head, a branch whose push was refused for good. Reason is what
-// the git host and git wrote, without a credential.
-type AgentPushRefused struct{ AgentID, Repository, Branch, SHA, Kind, Reason *string }
+// the git host and git wrote, without a credential. ProjectSlug is as in AgentBranchPushed.
+type AgentPushRefused struct{ AgentID, Repository, Branch, SHA, Kind, Reason, ProjectSlug *string }
 
 // AgentHarnessExit reports a settled agent harness command.
 type AgentHarnessExit struct {
@@ -371,6 +373,9 @@ func Encode(m Message) ([]byte, error) {
 		w.str("repository", m.Repository)
 		w.str("branch", m.Branch)
 		w.str("sha", m.SHA)
+		if m.ProjectSlug != nil {
+			w.str("projectSlug", m.ProjectSlug)
+		}
 	case AgentPushRefused:
 		w.str("agentId", m.AgentID)
 		w.str("repository", m.Repository)
@@ -378,6 +383,9 @@ func Encode(m Message) ([]byte, error) {
 		w.str("sha", m.SHA)
 		w.str("kind", m.Kind)
 		w.str("reason", m.Reason)
+		if m.ProjectSlug != nil {
+			w.str("projectSlug", m.ProjectSlug)
+		}
 	case AgentHarnessExit:
 		w.str("agentId", m.AgentID)
 		w.str("commandId", m.CommandID)
@@ -553,19 +561,21 @@ func Decode(data []byte) (Message, error) {
 		}, nil
 	case TypeAgentBranch:
 		return AgentBranchPushed{
-			AgentID:    f.str("agentId"),
-			Repository: f.str("repository"),
-			Branch:     f.str("branch"),
-			SHA:        f.str("sha"),
+			AgentID:     f.str("agentId"),
+			Repository:  f.str("repository"),
+			Branch:      f.str("branch"),
+			SHA:         f.str("sha"),
+			ProjectSlug: f.str("projectSlug"),
 		}, nil
 	case TypeAgentPushRefused:
 		return AgentPushRefused{
-			AgentID:    f.str("agentId"),
-			Repository: f.str("repository"),
-			Branch:     f.str("branch"),
-			SHA:        f.str("sha"),
-			Kind:       f.str("kind"),
-			Reason:     f.str("reason"),
+			AgentID:     f.str("agentId"),
+			Repository:  f.str("repository"),
+			Branch:      f.str("branch"),
+			SHA:         f.str("sha"),
+			Kind:        f.str("kind"),
+			Reason:      f.str("reason"),
+			ProjectSlug: f.str("projectSlug"),
 		}, nil
 	case TypeAgentHarnessExit:
 		m := AgentHarnessExit{

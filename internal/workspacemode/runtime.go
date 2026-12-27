@@ -77,6 +77,7 @@ type Runtime struct {
 
 	mu               sync.RWMutex
 	worktrees        *AgentWorktrees
+	projects         *ProjectWorktrees
 	originSync       *OriginSync
 	checkout         *follower.CheckoutFollower
 	otherProjects    *OtherProjects
@@ -447,16 +448,19 @@ func (r *Runtime) startWorkspace() {
 	}
 	worktrees.InstallGuards()
 
+	projects := NewProjectWorktrees(worktrees, r.ownSlug(), r.projectBases(), r.cfg.GitBaseURL, r.logger)
+
 	var sync *OriginSync
 	if r.cfg.ReleaseCheckout {
 		r.followReleases()
 		r.checkOutOtherProjects(worktrees.GuardOthers)
 	} else {
-		sync = r.syncOrigin(worktrees)
+		sync = r.syncOrigin(worktrees, projects)
 	}
 
 	r.mu.Lock()
 	r.worktrees = worktrees
+	r.projects = projects
 	r.originSync = sync
 	r.mu.Unlock()
 
@@ -521,9 +525,10 @@ func (r *Runtime) checkOutOtherProjects(passed func()) {
 }
 
 // syncOrigin keeps the base clone current and pushes what the agents commit.
-func (r *Runtime) syncOrigin(worktrees *AgentWorktrees) *OriginSync {
+func (r *Runtime) syncOrigin(worktrees *AgentWorktrees, projects *ProjectWorktrees) *OriginSync {
 	sync := NewOriginSync(OriginSyncConfig{
 		Worktrees: worktrees,
+		Projects:  projects,
 		AgentEnvironment: func(agentID string) (map[string]string, bool) {
 			r.mu.RLock()
 			ag := r.agents
@@ -635,9 +640,11 @@ func (r *Runtime) wireAgents(
 	plugins := codingagents.NewAgentPluginService(processes, r.cfg.ClaudeMount, r.workspaceDir, defaults)
 	agentConfigs := NewAgentConfigCheckout(r.agentCfgDir, r.cfg.GitBaseURL, r.sendControl)
 	agentConfigs.SetLogger(r.logger)
+	agentConfigs.SetProject(r.cfg.ProjectID, r.ownSlug())
 
 	agents := NewAgentRuntime(AgentRuntimeConfig{
 		Worktrees:    worktrees,
+		Projects:     r.projects,
 		ReadOnly:     r.cfg.ReleaseCheckout,
 		Store:        store,
 		Registry:     cmdReg,
@@ -742,6 +749,23 @@ func (r *Runtime) wrapperName() string {
 		return "wrapper"
 	}
 	return r.cfg.RepoID
+}
+
+// ownSlug is the slug of the workspace's own project, "" when it cannot be told.
+func (r *Runtime) ownSlug() string {
+	if slug := slugOfWrapper(r.cfg.RepoName); slug != "" || !r.filled {
+		return slug
+	}
+	return filepath.Base(r.baseDir)
+}
+
+// projectBases is where the checkouts of all projects are for the agents to have worktrees of, "" where agents
+// have none: in a workspace that was not filled, and in the desk's, whose agents only read.
+func (r *Runtime) projectBases() string {
+	if !r.filled || r.cfg.ReleaseCheckout {
+		return ""
+	}
+	return filepath.Dir(r.baseDir)
 }
 
 func (r *Runtime) imageVersion() string {

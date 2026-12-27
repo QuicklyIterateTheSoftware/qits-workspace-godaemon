@@ -31,8 +31,8 @@ func loadFixtures(t *testing.T, dir, ext string) map[string][]byte {
 
 func TestCodecRoundTripsEveryJavaFixture(t *testing.T) {
 	frames := loadFixtures(t, "encode", ".json")
-	if len(frames) != 32 {
-		t.Errorf("%d encode fixtures, want 32", len(frames))
+	if len(frames) != 33 {
+		t.Errorf("%d encode fixtures, want 33", len(frames))
 	}
 	seenTypes := map[string]bool{}
 	for name, frame := range frames {

@@ -72,7 +72,7 @@ func TestOriginSyncInitialisesSubmoduleAddedAfterProvisioning(t *testing.T) {
 	if !found {
 		t.Fatal("repository list does not show the new submodule")
 	}
-	if n := s.WarningCount("submodules:" + s.repoTarget(wt.Repositories()[0]).where); n != 0 {
+	if n := s.WarningCount("submodules:" + repoTarget(wt, wt.Repositories()[0]).where); n != 0 {
 		t.Fatalf("warnings = %d, want 0", n)
 	}
 

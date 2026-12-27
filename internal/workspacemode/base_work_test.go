@@ -296,7 +296,7 @@ func TestTheLastAgentAnswersForTheBaseClones(t *testing.T) {
 			c.do(a)
 			want := strings.NewReplacer("%w", a.whole, "%p", a.part, "%u", a.webui, "%o", a.other, "%b", a.base).Replace(c.want)
 			want = strings.ReplaceAll(want, a.base+"/..", filepath.Dir(a.base))
-			said := saidBy(a.wt.CleanupCheckOfLast("a1", false))
+			said := saidBy(NewProjectWorktrees(a.wt, "whole", a.base, "", nil).CleanupCheckOfLast("a1", false))
 			once := !strings.Contains(said, "\n") || strings.Contains(want, "could not be read") // the agent's worktree neither
 			if c.want == "" && said != "" || !strings.Contains(said, want) || !once {
 				t.Fatalf("the check says %q, want %q\n%s", said, want, &a.logs)
@@ -407,7 +407,7 @@ func TestTheCheckOfTheBaseClonesDoesNotWaitForAnOriginThatHangs(t *testing.T) {
 	t.Setenv("PATH", covOSFakeGitDir(t, `case " $* " in *" fetch "*|*" ls-remote "*) sleep 30; exit 128;; esac
 PATH="`+path+`" exec git "$@"`)+string(os.PathListSeparator)+path)
 	began := time.Now()
-	said := saidBy(a.wt.CleanupCheckOfLast("a1", false))
+	said := saidBy(NewProjectWorktrees(a.wt, "whole", a.base, "", nil).CleanupCheckOfLast("a1", false))
 	if took := time.Since(began); took > 10*time.Second || !strings.Contains(said, "(its origin could not be asked)") {
 		t.Fatalf("after %s: %q", took, said)
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,6 +48,9 @@ type RepoState struct {
 	UnpushedCommits  int
 	InReleaseCommits int
 	Pushed           bool
+
+	// ProjectSlug is the project of the repository, "" for the workspace's own.
+	ProjectSlug string
 
 	unread  string   // why git could not tell it
 	ignored []string // the ignored directories, if they were asked for
@@ -105,14 +107,18 @@ type AgentWorktrees struct {
 	agentsRoot  string
 	wrapperName string
 	logger      *slog.Logger
-	until       time.Time // when fetchMissing has to end, if ever
+	until       time.Time // when the fetches of Ensure have to end, if ever
+	// project is the slug of the project, "" when it is not known. other tells that it is not the
+	// workspace's own (project_worktrees.go).
+	project string
+	other   bool
 
 	mu   sync.Mutex
 	list *repositoryList
 
-	besideMu sync.Mutex
-	beside   string                     // where the wrappers of all projects are, "" when there is only the own one
-	others   map[string]*repositoryList // of the other projects, by directory
+	basesMu sync.Mutex
+	bases   string                     // where the wrappers of all projects are, "" when there is only the own one
+	others  map[string]*repositoryList // of the other projects, by directory
 }
 
 // NewAgentWorktrees constructs an AgentWorktrees manager rooted at base and agentsRoot.
@@ -145,9 +151,9 @@ func (w *AgentWorktrees) SetLogger(logger *slog.Logger) {
 
 // Filled says that the wrappers of all projects are side by side, as in a workspace that was filled (filled.go).
 func (w *AgentWorktrees) Filled() {
-	w.besideMu.Lock()
-	defer w.besideMu.Unlock()
-	w.beside = filepath.Dir(w.base)
+	w.basesMu.Lock()
+	defer w.basesMu.Unlock()
+	w.bases = filepath.Dir(w.base)
 }
 
 // Base returns the base clone directory (/workspace/base).
@@ -323,8 +329,14 @@ func (w *AgentWorktrees) DirOf(repo Repo) string {
 // worktrees from the base clone. Idempotent: existing worktrees are left untouched, but one whose
 // checkout was cut off is completed.
 func (w *AgentWorktrees) Ensure(agentID, wrapperBranch string) (string, error) {
+	return w.ensureUntil(agentID, wrapperBranch, time.Time{})
+}
+
+// ensureUntil is Ensure whose fetches end at the time until; the zero time is no limit.
+func (w *AgentWorktrees) ensureUntil(agentID, wrapperBranch string, until time.Time) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.until = until
 	if err := requireValidAgentID(agentID); err != nil {
 		return "", err
 	}
@@ -388,7 +400,7 @@ func (w *AgentWorktrees) dropScaffold(repository, target string, repo Repo) {
 func (w *AgentWorktrees) addWrapper(dir, wrapperBranch string, wrapper Repo) error {
 	Git(w.base, "worktree", "prune")
 	if tampered := GitConfigViolations(w.base, wrapper.OriginURL); len(tampered) == 0 {
-		GitNetwork(w.base, WorkspaceCredential(),
+		GitNetworkTimeout(w.base, WorkspaceCredential(), timeLeft(w.until),
 			"fetch", "--no-recurse-submodules", "--quiet", "origin",
 			"+refs/heads/"+wrapperBranch+":refs/remotes/origin/"+wrapperBranch)
 	} else {
@@ -495,7 +507,11 @@ func (w *AgentWorktrees) Status(agentID string) []RepoState {
 		if _, err := os.Stat(filepath.Join(wt, ".git")); err != nil {
 			continue
 		}
-		out = append(out, repoWorktreeState(repo, wt))
+		state := repoWorktreeState(repo, wt)
+		if w.other {
+			state.ProjectSlug = w.project
+		}
+		out = append(out, state)
 	}
 	return out
 }
@@ -620,51 +636,29 @@ func parseGitCount(out GitOut) int {
 // lacks, and at all refs of the clones that go with the worktree. What it cannot read is dirty, with the reason:
 // nobody can tell that nothing is lost there.
 func (w *AgentWorktrees) CleanupCheck(agentID string) CleanupCheck {
-	check, _ := w.checkOwn(agentID, time.Now().Add(askOrigins))
+	check, _ := w.cleanupCheck(agentID, w.Repositories(), w.beside(agentID), time.Now().Add(askOrigins))
 	return check
 }
 
-// CleanupCheckOfLast is CleanupCheck for the last agent of the workspace, with which the base clones go too. standing is
-// an agent that works in those and has no worktree. others are further agents that the workspace is deleted with; what is
-// theirs has their id. Both parts run at once, and share the time for the origins.
-func (w *AgentWorktrees) CleanupCheckOfLast(agentID string, standing bool, others ...string) CleanupCheck {
-	until := time.Now().Add(askOrigins)
-	check, checked := CleanupCheck{Dirty: []string{}, Unpushed: []Leftover{}, InRelease: []Leftover{}}, map[string]bool{}
-	own, base := make(chan struct{}), make(chan baseWork, 1)
-	go func() {
-		base <- w.lookIntoBase(until, func() map[string]bool { <-own; return checked })
-	}()
-	func() {
-		defer close(own) // a panic must not leave the other one waiting
-		if !standing {
-			check, checked = w.checkOwn(agentID, until)
+// beside lists the directories next to agentID's wrapper worktree: they go with the agent too.
+func (w *AgentWorktrees) beside(agentID string) []string {
+	dir, err := w.AgentDir(agentID)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != w.wrapperName {
+			dirs = append(dirs, filepath.Join(dir, e.Name()))
 		}
-		for _, id := range others { // one after the other: they share the clones that they fetch in
-			its, seen := w.checkOwn(id, until)
-			maps.Copy(checked, seen)
-			for _, d := range its.Dirty {
-				check.Dirty = append(check.Dirty, ofAgent(d, id))
-			}
-			for _, l := range its.Unpushed {
-				l.Repository = ofAgent(l.Repository, id)
-				check.Unpushed = append(check.Unpushed, l)
-			}
-			for _, l := range its.InRelease {
-				l.Repository = ofAgent(l.Repository, id)
-				check.InRelease = append(check.InRelease, l)
-			}
-		}
-	}()
-	work := <-base
-	check.Dirty, check.Unpushed = append(check.Dirty, work.dirty...), append(check.Unpushed, work.unpushed...)
-	return check
+	}
+	return dirs
 }
 
-// ofAgent marks an entry of a check as that of another agent. qits-workspaces looks for the mark.
-func ofAgent(entry, agentID string) string { return entry + " (agent " + agentID + ")" }
-
-// checkOwn is CleanupCheck, and lists the git directories it looked at.
-func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck, map[string]bool) {
+// cleanupCheck is CleanupCheck with the repositories that the base clone has, none when it is gone, and with the
+// directories beside the wrapper worktree in which clones are looked for. It ends its fetches at the time until, and lists the git directories it looked at.
+func (w *AgentWorktrees) cleanupCheck(agentID string, repos []Repo, beside []string, until time.Time) (CleanupCheck, map[string]bool) {
 	seen := map[string]bool{} // git directories
 	dirty := []string{}
 	unpushed := []Leftover{}
@@ -754,10 +748,12 @@ func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck
 			})
 		}
 	}
-	repos := w.Repositories()
 	states = statesOf(dir, repos)
 	for _, repo := range repos {
 		look(repo, true, true)
+	}
+	if len(repos) == 0 {
+		look(Repo{Name: w.wrapperName, DefaultBranch: "main"}, false, true)
 	}
 	has, broken := submodulePaths(dir)
 	for _, path := range has {
@@ -772,12 +768,7 @@ func (w *AgentWorktrees) checkOwn(agentID string, until time.Time) (CleanupCheck
 		seen[namedGitDir(filepath.Join(dir, b.path))] = true
 	}
 	// What else is in the agent's directory goes too, beside the wrapper and below what git ignores.
-	entries, _ := os.ReadDir(filepath.Dir(dir))
-	for _, e := range entries {
-		if e.IsDir() && e.Name() != w.wrapperName {
-			ignored = append(ignored, filepath.Join(filepath.Dir(dir), e.Name()))
-		}
-	}
+	ignored = append(ignored, beside...)
 	clones, all := checkoutsBelow(ignored, maxLookedInto, time.Now().Add(lookForClones))
 	if !all {
 		w.logger.Warn("not every ignored directory of an agent could be searched for clones; it is not known whether one is left in them",
@@ -834,7 +825,24 @@ func (w *AgentWorktrees) Remove(agentID string) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(agentDir, w.wrapperName)
+	w.removeWorktrees(filepath.Join(agentDir, w.wrapperName))
+	return os.RemoveAll(agentDir)
+}
+
+// removeOther deletes agentID's worktrees of another project, and nothing else of the agent.
+func (w *AgentWorktrees) removeOther(agentID string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	dir, err := w.WrapperDir(agentID)
+	if err != nil {
+		return err
+	}
+	w.removeWorktrees(dir)
+	return os.RemoveAll(dir)
+}
+
+// removeWorktrees takes the worktrees at and below dir out of the base clone, with their branches.
+func (w *AgentWorktrees) removeWorktrees(dir string) {
 	repos := w.Repositories()
 	sort.Slice(repos, func(i, j int) bool {
 		di := 0
@@ -867,7 +875,6 @@ func (w *AgentWorktrees) Remove(agentID string) error {
 		}
 		Git(repository, "worktree", "prune")
 	}
-	return os.RemoveAll(agentDir)
 }
 
 // RemoveAgentDirOnly deletes only a standing agent's metadata directory, never the base clone.

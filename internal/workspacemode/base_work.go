@@ -36,19 +36,19 @@ type baseWork struct {
 
 // wrappers are the lists of all wrappers in the workspace, the own one first.
 func (w *AgentWorktrees) wrappers() []*repositoryList {
-	w.besideMu.Lock()
-	defer w.besideMu.Unlock()
+	w.basesMu.Lock()
+	defer w.basesMu.Unlock()
 	lists := []*repositoryList{w.list}
-	if w.beside == "" {
+	if w.bases == "" {
 		return lists
 	}
-	for _, dir := range filledCheckouts(w.beside) {
+	for _, dir := range filledCheckouts(w.bases) {
 		if dir == w.base {
 			continue
 		}
 		list := w.others[dir]
 		if list == nil {
-			list = &repositoryList{base: dir, agentsRoot: w.agentsRoot, wrapperName: w.wrapperName, now: time.Now, logger: w.logger}
+			list = &repositoryList{base: dir, agentsRoot: w.agentsRoot, wrapperName: filepath.Base(dir) + "-" + filepath.Base(dir), now: time.Now, logger: w.logger}
 			w.others[dir] = list
 		}
 		lists = append(lists, list)
