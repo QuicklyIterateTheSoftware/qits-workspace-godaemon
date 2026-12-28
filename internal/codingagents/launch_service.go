@@ -754,6 +754,10 @@ func (s *AgentLaunchService) render(
 	entityKey string,
 ) (RenderedLaunch, error) {
 	cfg := s.configurationFor(surface)
+	if !cfg.Harness.IsZero() && cfg.Harness != agentType {
+		// They name what the surface's own harness has: this one runs its default (qits-5618).
+		cfg.Model, cfg.Effort = "", ""
+	}
 	cfg.ActivityTracking = cfg.ActivityTracking || pinned.TrackActivity
 	// The person can go on with their agent from claude.ai and the phone, whatever its surface says.
 	cfg.RemoteControl = cfg.RemoteControl || pinned.PersonLed
