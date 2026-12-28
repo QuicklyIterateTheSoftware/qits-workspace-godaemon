@@ -178,6 +178,23 @@
           }
         },
         {
+          "operationId": "clearAgentGoal",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/clear-goal",
+          "body": {
+            "text": "VERIFIED or later: contract-00000001-10."
+          },
+          "status": 404,
+          "file": "a-workspace-daemon-with-a-signed-in-harness/clearAgentGoal.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "deliverAgentTurn",
           "method": "POST",
           "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/turn",
@@ -476,6 +493,23 @@
             "instants": [
               "$.sessions[*].firstRecordedAt"
             ],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "clearAgentGoal",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/clear-goal",
+          "body": {
+            "text": "VERIFIED or later: contract-00000001-10."
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/clearAgentGoal.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
             "strings": [],
             "numbers": [],
             "listFilteredTo": null

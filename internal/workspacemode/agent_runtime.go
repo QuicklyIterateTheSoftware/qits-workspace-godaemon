@@ -231,9 +231,11 @@ type runtimeAgent struct {
 	message              *agentMessage
 	lastTaken            string // the id of the last message that a session took, also on disk
 	lastTakenAt          string
-	unconfirmed          bool   // it was logged that nothing confirms this harness's messages
-	lastGoal             string // the platform's last one that was typed, to tell it from a person's
-	personGoal           string // the command in which the person set a goal
+	unconfirmed          bool    // it was logged that nothing confirms this harness's messages
+	lastGoal             string  // the platform's last one that was typed, to tell it from a person's; also on disk
+	personGoal           string  // the command in which the person set a goal
+	goalEnds             goalEnd // the platform's goal that waits for its /goal clear (clear_goal.go)
+	goalCleared          goalEnd // the last one that got it
 	// sessionName is what the session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
@@ -253,6 +255,7 @@ type agentMetadata struct {
 	LastTaken     string  `json:"lastTakenMessage,omitempty"`
 	LastTakenAt   string  `json:"lastTakenAt,omitempty"`
 	SessionName   string  `json:"sessionName,omitempty"`
+	LastGoal      string  `json:"lastGoal,omitempty"`
 	Project       string  `json:"project,omitempty"`
 
 	NotificationsBlocked bool `json:"notificationsBlocked,omitempty"`
@@ -524,7 +527,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	stored, hasStored := r.readMetadata(req.AgentID)
 	if !ok {
 		agent.lastTaken, agent.lastTakenAt = stored.LastTaken, stored.LastTakenAt
-		agent.carriedName = stored.SessionName
+		agent.carriedName, agent.lastGoal = stored.SessionName, stored.LastGoal
 		agent.notificationsBlocked = stored.NotificationsBlocked
 	}
 	agent.standing = req.Standing
@@ -1699,6 +1702,7 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		LastTaken:     agent.lastTaken,
 		LastTakenAt:   agent.lastTakenAt,
 		SessionName:   agent.carriedName,
+		LastGoal:      agent.lastGoal,
 		Project:       agent.project,
 
 		NotificationsBlocked: agent.notificationsBlocked,

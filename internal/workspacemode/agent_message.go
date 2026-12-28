@@ -91,6 +91,8 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 	switch event := V(activity.HookEvent); {
 	case V(activity.State) == StateEnded:
 		delete(a.hooks, commandID)
+	case event == "PreToolUse", event == "PostToolBatch": // sent on only when it works again without a prompt
+		h.idleSince = time.Time{}
 	case event == "SessionStart":
 		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
 			idle()
@@ -127,7 +129,11 @@ func (r *AgentRuntime) Say(agentID, id, text string) (AgentTurnResult, error) {
 func (r *AgentRuntime) SayGoal(agentID, id, text string) (AgentTurnResult, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	res, err := r.sayLocked(agentID, id, text, true)
+	goal := true
+	if agent := r.agents[agentID]; agent != nil && (agent.message == nil || agent.message.id != id || agent.message.typings == 0) {
+		goal = !r.personsGoalLocked(agent)
+	}
+	res, err := r.sayLocked(agentID, id, text, goal)
 	if err != nil || res.State != apigen.AgentMessageStateHeld.String() {
 		return res, err
 	}
@@ -175,8 +181,7 @@ func (r *AgentRuntime) sayLocked(agentID, id, text string, goal bool) (AgentTurn
 		return r.toldLocked(agent, &agentMessage{state: apigen.AgentMessageStateHeld.String()}, givingReason(agent.message)), nil
 	}
 	if m.typings == 0 { // typed again, it is the same line
-		cmd := r.runningLocked(agent)
-		m.goal = goal && (cmd == nil || agent.personGoal != cmd.ID)
+		m.goal = goal
 	}
 	if m.state == apigen.AgentMessageStateTaken.String() {
 		return r.toldLocked(agent, m, ""), nil
@@ -328,6 +333,7 @@ func (r *AgentRuntime) givenLocked(agent *runtimeAgent, m *agentMessage, command
 	m.commandID = commandID
 	if m.goal {
 		agent.lastGoal = m.text
+		agent.goalEnds, agent.goalCleared = goalEnd{}, goalEnd{} // it replaced the one before
 	}
 	if m.state == apigen.AgentMessageStateTaken.String() {
 		return // a hook was faster
@@ -376,8 +382,8 @@ func (r *AgentRuntime) takenLocked(agent *runtimeAgent, m *agentMessage, at time
 }
 
 // personGoalLocked notes that the person set a goal, as the prompt hook tells it. No hook tells when a
-// goal is met or cleared, so it holds until the harness ends: an ordinary message in place of a goal does
-// no harm.
+// goal is met or cleared, so where no session file tells it either (personsGoalLocked) it holds until the
+// harness ends: an ordinary message in place of a goal does no harm.
 func (r *AgentRuntime) personGoalLocked(agent *runtimeAgent, commandID string, activity AgentActivity) {
 	if e := V(activity.HookEvent); e != "UserPromptSubmit" && e != "PreInvocation" {
 		return
@@ -391,7 +397,7 @@ func (r *AgentRuntime) personGoalLocked(agent *runtimeAgent, commandID string, a
 		agent.lastGoal = m.text // its hook may be faster than the typing's end
 	}
 	if agent.lastGoal == "" || !transcript.ContainsText(prompt, agent.lastGoal) {
-		agent.personGoal = commandID
+		agent.personGoal, agent.goalEnds = commandID, goalEnd{}
 	}
 }
 

@@ -561,6 +561,8 @@ func (a *ClaudeCodeAgent) postHook() string {
 // main conversation's dialog does not wait for PermissionRequest, only for PreToolUse: so AskUserQuestion
 // and ExitPlanMode, which always open one, are reported there too (qits-5186).
 // PostToolBatch comes when each call of a step has ended or was refused.
+// A Bash call opens no dialog that this reports. It is told because it runs, which may take minutes: Claude Code goes
+// on for its goal without a prompt, and no other hook would say so before the call has ended (qits-5771).
 // With DenyPrompts a call is denied, not asked about, so a PermissionRequest would tell of a dialog that
 // never opens. A dialog that comes all the same is told by its Notification.
 func (a *ClaudeCodeAgent) withDialogHooks(settings *orderedObject) {
@@ -576,7 +578,7 @@ func (a *ClaudeCodeAgent) withDialogHooks(settings *orderedObject) {
 	}
 	before, _ := hooks.get("PreToolUse")
 	guards, _ := before.([]*orderedObject)
-	hooks.set("PreToolUse", append(guards, newOrderedObject().set("matcher", "mcp__.*|WebFetch|AskUserQuestion|ExitPlanMode").set("hooks", hook)))
+	hooks.set("PreToolUse", append(guards, newOrderedObject().set("matcher", "mcp__.*|WebFetch|AskUserQuestion|ExitPlanMode|Bash").set("hooks", hook)))
 }
 
 // settingsHooks returns settings' "hooks" object, creating it when absent.

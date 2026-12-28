@@ -922,6 +922,46 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/clear-goal:
+    post:
+      tags: [agent worktrees]
+      operationId: clearAgentGoal
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: End the goal that the platform gave an agent (qits-5771).
+      description: |
+        Claude Code does not let an agent stop while its goal is unmet. So when what the goal names has to
+        wait, it is ended with a typed `/goal clear`, which starts no turn. That is done only while the
+        session works on just the goal `text`: neither a goal that the person set nor a newer one is
+        ended. It is typed under the rules for a message, for an ad-hoc agent only at an idle prompt.
+
+        Call it again with the same `text` until it is not `WAITING`: nothing is typed twice. A daemon
+        from before this operation answers `404` without a `code`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              # Checked in its own words.
+              x-qits-raw: true
+              $ref: "#/components/schemas/AgentGoalClear"
+      responses:
+        "200":
+          description: What became of the goal.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentGoalCleared"}
+        "400":
+          description: A missing, blank or non-string `text`, or an unparseable body.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects:
     put:
       tags: [agent worktrees]
@@ -2109,6 +2149,26 @@ components:
           description: |
             One line. Line breaks and controls become spaces, a longer name is cut to 200 characters,
             and a leading `-` or trailing `\` is dropped.
+    AgentGoalClear:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: The goal as it was given with the turn.
+    AgentGoalCleared:
+      type: object
+      required: [state]
+      properties:
+        state:
+          $ref: "#/components/schemas/AgentGoalState"
+    AgentGoalState:
+      type: string
+      enum: [CLEARED, WAITING, NOT_ACTIVE, UNSUPPORTED]
+      description: |
+        `CLEARED`: `/goal clear` was typed. `WAITING`: it could not be typed yet, or no harness runs.
+        `NOT_ACTIVE`: the session does not work on this goal, as it was met, cleared or replaced.
+        `UNSUPPORTED`: this harness has no command for it. Antigravity's agent ends its goal itself.
     AgentBlockedResult:
       type: object
       description: |

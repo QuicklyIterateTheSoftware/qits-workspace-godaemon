@@ -433,7 +433,7 @@ func TestADialogLeftRenameIsErasedBeforeThePersonsFirstKey(t *testing.T) {
 			waits:  true,
 		},
 		"PreToolUse closed by Esc": {
-			open:   func(s *personSession) { s.hook("PreToolUse", `"tool_name":"Bash"`) },
+			open:   func(s *personSession) { s.hook("PreToolUse", `"tool_name":"mcp__x__y"`) },
 			answer: "\x1b",
 			close:  func(*personSession) {},
 			waits:  true,
@@ -492,7 +492,7 @@ func TestADialogLeftRenameIsErasedBeforeThePersonsFirstKey(t *testing.T) {
 			close: func(s *personSession) { s.hook("PostToolBatch", ``) },
 		},
 		"PreToolUse then PostToolBatch": {
-			open:  func(s *personSession) { s.hook("PreToolUse", `"tool_name":"Bash"`) },
+			open:  func(s *personSession) { s.hook("PreToolUse", `"tool_name":"mcp__x__y"`) },
 			close: func(s *personSession) { s.hook("PostToolBatch", ``) },
 		},
 		"Notification then Stop": {
@@ -578,6 +578,7 @@ func TestADroppedGoalIsErasedBeforeThePersonsText(t *testing.T) {
 		s.hook("PermissionRequest", `"tool_name":"Bash"`)
 		s.awaitLineFree()
 		s.hook("PostToolBatch", ``)
+		s.idles()
 
 		s.rt.mu.Lock()
 		agent := s.rt.agents["one"]

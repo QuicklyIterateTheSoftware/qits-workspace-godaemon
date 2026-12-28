@@ -31,6 +31,7 @@ const (
 	EntityPath           = "/entity"
 	BlockedPath          = "/blocked"
 	SessionNamePath      = "/session-name"
+	ClearGoalPath        = "/clear-goal"
 	CleanupCheckPath     = "/cleanup-check"
 	SessionFilesPath     = "/session-files"
 	ImagesPath           = "/images"
@@ -331,6 +332,7 @@ var worktreeOperations = map[string]map[string]apicall.Operation{
 	EntityPath:       {http.MethodPost: apigen.OpSetAgentEntity},
 	BlockedPath:      {http.MethodPost: apigen.OpSetAgentBlocked},
 	SessionNamePath:  {http.MethodPost: apigen.OpSetAgentSessionName},
+	ClearGoalPath:    {http.MethodPost: apigen.OpClearAgentGoal},
 	CleanupCheckPath: {http.MethodGet: apigen.OpAgentCleanupCheck},
 	SessionFilesPath: {http.MethodPost: apigen.OpRestoreAgentSessionFile},
 	ImagesPath:       {http.MethodPost: apigen.OpUploadAgentImage},
