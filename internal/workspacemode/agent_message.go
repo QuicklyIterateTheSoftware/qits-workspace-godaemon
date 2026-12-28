@@ -32,7 +32,8 @@ const (
 // asks, or when a hook shows that it was taken.
 type agentMessage struct {
 	id, text string
-	goal     bool // typed as the harness's /goal, where it has one (qits-5415)
+	told     time.Time // when the daemon heard of it
+	goal     bool      // typed as the harness's /goal, where it has one (qits-5415)
 	state    string
 	takenAt  time.Time
 
@@ -43,8 +44,9 @@ type agentMessage struct {
 	typedAt   time.Time
 	typings   int // by that harness
 	entered   time.Time
-	gated     bool // too long for the command line: the launch left it to the terminal turn gate
-	left      bool // a dialog left the whole text in the input line, where the person can send it
+	gated     bool      // too long for the command line: the launch left it to the terminal turn gate
+	handedAt  time.Time // when the answer to a hook gave it to that harness, since it was typed last (hand_over.go)
+	left      bool      // a dialog left the whole text in the input line, where the person can send it
 
 	// The session file when it was typed, what was read of it last, and whether the text then waited
 	// in Claude Code's own queue.
@@ -228,7 +230,7 @@ func (r *AgentRuntime) messageLocked(agent *runtimeAgent, id, text string) (m *a
 	if m != nil && m.giving {
 		return nil, false
 	}
-	m = &agentMessage{id: id, text: text, state: apigen.AgentMessageStateHeld.String()}
+	m = &agentMessage{id: id, text: text, told: time.Now(), state: apigen.AgentMessageStateHeld.String()}
 	agent.message = m
 	return m, true
 }
@@ -260,7 +262,7 @@ func givingReason(m *agentMessage) string {
 // lookLocked looks for a typed message in the session file. A message whose harness is gone without
 // having taken it is held again. It releases r.mu to read.
 func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
-	if m.state == apigen.AgentMessageStateTaken.String() || (m.typings == 0 && !m.left) || m.giving {
+	if m.state == apigen.AgentMessageStateTaken.String() || (m.typings == 0 && !m.left && m.handedAt.IsZero()) || m.giving {
 		return
 	}
 	file, offset, text, since := m.file, m.offset, m.text, m.since
@@ -270,9 +272,9 @@ func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
 	var lines []string
 	seen := fmt.Sprint(file, transcript.Size(file), now, transcript.Size(now))
 	if seen != read {
-		lines = transcript.PromptLines(file, offset)
+		lines = r.promptLines(file, offset)
 		if now != file { // the session goes on in another file, such as after a /clear
-			lines = append(lines, transcript.PromptLines(now, 0)...)
+			lines = append(lines, r.promptLines(now, 0)...)
 		}
 	}
 	at, taken := transcript.TextTakenAt(lines, text, since)
@@ -311,7 +313,7 @@ func (r *AgentRuntime) giveLocked(agent *runtimeAgent, m *agentMessage, commandI
 	if m.commandID != commandID || commandID == "" {
 		m.typings = 0
 	}
-	m.commandID, m.left, m.gated = commandID, false, false
+	m.commandID, m.left, m.gated, m.handedAt = commandID, false, false, time.Time{}
 	m.since = time.Now().Truncate(time.Millisecond) // as exact as hooks and session files are
 	m.file, m.read, m.queued = r.sessionFileLocked(agent, commandID), "", false
 	m.offset = transcript.Size(m.file)
@@ -417,7 +419,7 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 		return false
 	}
 	quietSince := m.typedAt
-	for _, t := range []time.Time{idle, m.entered} {
+	for _, t := range []time.Time{idle, m.entered, m.handedAt} {
 		if t.After(quietSince) {
 			quietSince = t
 		}
@@ -425,15 +427,32 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 	quiet := time.Since(quietSince)
 	if agent.adhoc {
 		// The person's own keys may be in the line, so no lone Enter. The text is erased and typed anew.
-		if quiet < 2*r.messagePatience || m.typings >= maxMessageTypings || !r.atPromptLocked(agent, commandID) {
+		if quiet < 2*r.messagePatience {
+			return false
+		}
+		cmd, _ := r.store.Find(commandID)
+		if m.typings >= maxMessageTypings {
+			if !isClaude(cmd) { // no answer to a hook can give it the text, and later ones must not wait for ever
+				r.logger.Warn("a typed message was not taken; it counts as taken now", "reason", daemonlog.InputNotTaken,
+					"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
+				r.leaveLocked(agent, m, cmd)
+				r.takenLocked(agent, m, time.Now())
+				return false
+			}
+			if time.Since(m.typedAt) < missRest {
+				return false
+			}
+		}
+		if !m.goal && agent.person.missedLately(commandID) || !r.atPromptLocked(agent, commandID) {
 			return false
 		}
 		if m.turn == nil { // it opened the session
 			m.turn = heldTurnOf(m)
 		}
-		cmd, _ := r.store.Find(commandID)
-		m.turn.typed, m.turn.typedIn = codingagents.TurnOneLine(m.turn.lineIn(cmd)), commandID
-		m.turn.keys = r.registry.PersonKeys(commandID) - 1
+		if m.typings > 0 { // not only handed over
+			m.turn.typed, m.turn.typedIn = codingagents.TurnOneLine(m.turn.lineIn(cmd)), commandID
+			m.turn.keys = r.registry.PersonKeys(commandID) - 1
+		}
 		agent.person.held = slices.Insert(agent.person.held, 0, m.turn)
 		m.state = apigen.AgentMessageStateHeld.String()
 		return true

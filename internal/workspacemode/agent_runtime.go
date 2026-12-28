@@ -25,6 +25,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
 // Constants matching Java's AgentRuntime.
@@ -281,6 +282,7 @@ type AgentRuntime struct {
 	agyReadySettle time.Duration
 
 	messagePatience time.Duration
+	promptLines     func(path string, offset int64) []string
 	restSettle      time.Duration
 
 	mu            sync.Mutex
@@ -386,6 +388,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		agyReadySettle: agyReadySettle,
 
 		messagePatience: DefaultMessagePatience,
+		promptLines:     transcript.PromptLines,
 		restSettle:      restSettle,
 
 		agents:        make(map[string]*runtimeAgent),

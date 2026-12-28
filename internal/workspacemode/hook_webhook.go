@@ -36,7 +36,7 @@ type stopVerdict struct {
 type HookWebhook struct {
 	port                 int
 	send                 func(Message)
-	onHook               func(commandID string, hook HarnessHook) string
+	onHook               func(commandID string, hook HarnessHook) HookAnswer
 	onActivity           func(commandID, state string)
 	backgroundShellGrace time.Duration
 	backgroundWorkGrace  time.Duration
@@ -69,9 +69,8 @@ type HookWebhook struct {
 type HookWebhookOptions struct {
 	Port int
 	Send func(Message)
-	// OnHook hears each hook once, before the harness gets its answer. What it returns is the title that
-	// the answer gives the session, "" for none.
-	OnHook               func(commandID string, hook HarnessHook) string
+	// OnHook hears each hook once, before the harness gets its answer, which is what it returns.
+	OnHook               func(commandID string, hook HarnessHook) HookAnswer
 	OnActivity           func(commandID, state string)
 	BackgroundShellGrace time.Duration
 	BackgroundWorkGrace  time.Duration
@@ -97,6 +96,34 @@ type HarnessHook struct {
 	Subagents, Unwatched bool
 	// Background: anything may still run, whatever it is and however long it does, or the hook does not say.
 	Background bool
+}
+
+// HookAnswer is what the answer to a UserPromptSubmit tells Claude Code. The zero value is an empty answer.
+type HookAnswer struct {
+	Title   string // the session's new title
+	Context string // added to the prompt, for the model
+	Notice  string // one line for the person at the terminal
+}
+
+// raw is the answer as Claude Code reads it, nil for an empty one. A text that is no JSON would become a
+// part of the prompt.
+func (a HookAnswer) raw(event string) []byte {
+	if a == (HookAnswer{}) {
+		return nil
+	}
+	type output struct {
+		HookEventName     string `json:"hookEventName"`
+		SessionTitle      string `json:"sessionTitle,omitempty"`
+		AdditionalContext string `json:"additionalContext,omitempty"`
+	}
+	raw, err := json.Marshal(struct {
+		HookSpecificOutput output `json:"hookSpecificOutput"`
+		SystemMessage      string `json:"systemMessage,omitempty"`
+	}{output{event, a.Title, a.Context}, a.Notice})
+	if err != nil {
+		return nil
+	}
+	return raw
 }
 
 func (h *HookWebhook) isClaudeCommand(commandID string, body map[string]json.RawMessage) bool {
@@ -232,17 +259,17 @@ func (h *HookWebhook) HandleRaw(commandID string, raw []byte) []byte {
 	if hookEvent == "" {
 		hookEvent = rawJSONString(body, "hookEventName")
 	}
-	return titleAnswer(hookEvent, h.Handle(hookEvent, body, commandID))
+	return h.Handle(hookEvent, body, commandID).raw(hookEvent)
 }
 
-// Handle maps one hook event payload to an AgentActivity frame and relays it. It returns the title that the
-// answer gives the session, "" for none.
-func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) string {
+// Handle maps one hook event payload to an AgentActivity frame and relays it. It returns the
+// answer for the harness.
+func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) HookAnswer {
 	if !isJavaBlank(commandID) && isAgyPayload(body) && h.observeAgy(hookEvent, body, commandID) {
-		return ""
+		return HookAnswer{}
 	}
-	_, title := h.handle(hookEvent, body, commandID, false)
-	return title
+	_, answer := h.handle(hookEvent, body, commandID, false)
+	return answer
 }
 
 // SyntheticSessionStart emits an IDLE SessionStart frame for commandID only if no hook has been
@@ -263,19 +290,19 @@ func (h *HookWebhook) SyntheticSessionStart(commandID, sessionID string) bool {
 	return handled
 }
 
-func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, synthetic bool) (handled bool, title string) {
+func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, synthetic bool) (handled bool, answer HookAnswer) {
 	if isJavaBlank(commandID) {
-		return false, title
+		return false, answer
 	}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return false, title
+		return false, answer
 	}
 	if synthetic {
 		if _, seen := h.seenCommands[commandID]; seen {
 			h.mu.Unlock()
-			return false, title
+			return false, answer
 		}
 	}
 	if hookEvent != "" {
@@ -285,16 +312,16 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 
 	claude := h.isClaudeCommand(commandID, body)
 	if h.onHook != nil && !synthetic {
-		title = h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
+		answer = h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
 	}
 	state := mapHookState(hookEvent)
 	if state == "" {
-		return true, title
+		return true, answer
 	}
 	// A compaction also happens in the middle of a turn, and no other hook of that turn says BUSY
 	// again: read as IDLE, the agent's container is replaced while it works (qits-5433).
 	if hookEvent == "SessionStart" && rawJSONString(body, "source") == "compact" {
-		return true, title
+		return true, answer
 	}
 
 	var toSend *AgentActivity
@@ -305,7 +332,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	if h.closed {
 		h.mu.Unlock()
 		h.frames.Unlock()
-		return false, title
+		return false, answer
 	}
 	if hookEvent != "Notification" {
 		h.cancelGraceLocked(commandID)
@@ -349,7 +376,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		h.mu.Unlock()
 		h.frames.Unlock()
 		h.forward(commandID, forwardState)
-		return true, title
+		return true, answer
 	}
 
 	var awaiting *bool
@@ -406,7 +433,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	h.send(*toSend)
 	h.frames.Unlock()
 	h.forward(commandID, forwardState)
-	return true, title
+	return true, answer
 }
 
 // Killed relays the terminal end of an agent that died without firing a hook.

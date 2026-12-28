@@ -12,8 +12,8 @@ const InstantLayout = "2006-01-02T15:04:05.000Z"
 
 // parsePrompt recognises a main-chain prompt line: an ordinary user line, or the
 // queued_command attachment Claude Code writes when it takes a typed prompt mid-turn
-// (no user line is written then). It returns the prompt text and the line's timestamp
-// ("" when it has none).
+// (no user line is written then), or what the answer to a prompt's hook added to it (qits-5649). It
+// returns the prompt text and the line's timestamp ("" when it has none).
 func parsePrompt(line string) (text, ts string, ok bool) {
 	entry := ParseLine(line)
 	if entry == nil || Bool(entry["isSidechain"]) || Bool(entry["isMeta"]) {
@@ -36,10 +36,17 @@ func parsePrompt(line string) (text, ts string, ok bool) {
 		if att == nil {
 			return "", "", false
 		}
-		if at, _ := att["type"].(string); at != "queued_command" {
-			return "", "", false
+		var text string
+		switch at, _ := att["type"].(string); at {
+		case "queued_command":
+			text = strings.Join(TextBlocks(att["prompt"]), "\n")
+		case "hook_additional_context":
+			texts, _ := att["content"].([]any)
+			for _, one := range texts {
+				added, _ := one.(string)
+				text += added + "\n"
+			}
 		}
-		text := strings.Join(TextBlocks(att["prompt"]), "\n")
 		if strings.TrimSpace(text) == "" {
 			return "", "", false
 		}

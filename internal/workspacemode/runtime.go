@@ -802,12 +802,12 @@ func (r *Runtime) sendControl(msg Message) {
 	}
 }
 
-func (r *Runtime) observeHook(commandID string, hook HarnessHook) string {
+func (r *Runtime) observeHook(commandID string, hook HarnessHook) HookAnswer {
 	r.mu.RLock()
 	ag := r.agents
 	r.mu.RUnlock()
 	if ag == nil {
-		return ""
+		return HookAnswer{}
 	}
 	return ag.ObserveHook(commandID, hook)
 }

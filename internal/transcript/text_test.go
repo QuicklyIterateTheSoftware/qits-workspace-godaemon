@@ -37,8 +37,9 @@ func TestTextTakenAtAndQueued(t *testing.T) {
 	since := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
 	user := `{"type":"user","timestamp":"2026-12-22T18:00:01.500Z","message":{"content":"say\\nthis twice"}}`
 	absorbed := `{"type":"attachment","timestamp":"2026-12-22T18:00:02.000Z","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"say this twice"}]}}`
+	handed := `{"type":"attachment","timestamp":"2026-12-22T18:00:02.000Z","attachment":{"type":"hook_additional_context","content":["A message:\nsay\nthis twice"]}}`
 	queued := `{"type":"queue-operation","operation":"enqueue","content":"say this twice"}`
-	for _, line := range []string{user, absorbed} {
+	for _, line := range []string{user, absorbed, handed} {
 		if at, taken := TextTakenAt([]string{"", queued, line}, "say\nthis twice", since); !taken || at.Before(since) {
 			t.Errorf("%s: %v %v", line, at, taken)
 		}

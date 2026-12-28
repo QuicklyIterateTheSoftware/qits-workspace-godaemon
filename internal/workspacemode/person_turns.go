@@ -24,6 +24,7 @@ const DefaultHeldTurnRetry = 2 * time.Second
 type personTurns struct {
 	held     []*heldTurn
 	rename   heldTurn // the /rename that is typed when no turn waits (session_name.go)
+	left     heldTurn // what may be in the input line of a message that was given in another way: the next text erases it
 	retrying bool
 
 	// atPrompt is the command whose harness is idle at its prompt, or "": then away says why not. keys
@@ -35,6 +36,11 @@ type personTurns struct {
 	opening  bool   // the launch gave a first turn that has not begun
 	hooked   string // the last command that sent a hook, or whose input line was seen (agy_prompt.go)
 	warned   string // the last command that was warned about
+
+	// When a hook handed over a message that missed the main conversation of the command missedIn
+	// (hand_over.go).
+	missed   time.Time
+	missedIn string
 
 	// asking has the conversations, by HarnessHook.AgentID, with a tool call that may open a dialog.
 	// True: it did. A turn that starts or ends beside it says nothing about it.
@@ -93,15 +99,21 @@ func (t *heldTurn) lineIn(cmd commands.Command) string {
 }
 
 // ObserveHook takes in a hook of an agent's harness. What it keeps of dialogs holds for every agent
-// (qits-5186), the rest is read for an ad-hoc one only. It returns the title that the answer to the hook
-// gives the session, "" for none.
-func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) string {
+// (qits-5186), the rest is read for an ad-hoc one only. It returns the answer to the hook.
+func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) HookAnswer {
 	r.mu.Lock()
 	agent := r.agents[r.commandAgents[commandID]]
 	r.mu.Unlock()
 	if agent == nil {
-		return ""
+		return HookAnswer{}
 	}
+	answer := HookAnswer{Title: r.takeInHook(agent, commandID, hook)}
+	answer.Context, answer.Notice = r.handOver(agent, commandID, hook)
+	return answer
+}
+
+// takeInHook is ObserveHook without the messages. It returns the session's new title, "" for none.
+func (r *AgentRuntime) takeInHook(agent *runtimeAgent, commandID string, hook HarnessHook) string {
 	agent.person.line.Lock()
 	defer agent.person.line.Unlock()
 	r.mu.Lock()
@@ -194,6 +206,7 @@ func (r *AgentRuntime) FreePrompt(commandID string) {
 	}
 	r.registry.MarkDraft(commandID, false)
 	p.keys = r.registry.OtherKeys(commandID)
+	p.missed = time.Time{}
 }
 
 // Interrupted is commands.TerminalWatch's. The person's next key does not wait for it.
@@ -452,8 +465,11 @@ func (p *personTurns) dialogOpen() bool {
 func (r *AgentRuntime) inputLineLocked(p *personTurns, commandID string) inputLine {
 	line := inputLine{keys: r.registry.PersonKeys(commandID), other: r.registry.OtherKeys(commandID), draft: r.registry.HasDraft(commandID)}
 	line.text, line.closer = r.registry.LastKeys(commandID)
-	left := &p.rename
-	if len(p.held) > 0 {
+	left := &p.left
+	if p.rename.typedIn == commandID && p.rename.typed != "" {
+		left = &p.rename
+	}
+	if len(p.held) > 0 && p.held[0].typedIn == commandID && p.held[0].typed != "" {
 		left = p.held[0]
 	}
 	if left.typed != "" && left.typedIn == commandID && left.keys == line.keys {
@@ -482,7 +498,7 @@ func (r *AgentRuntime) personHoldsLocked(agent *runtimeAgent, commandID string) 
 		return cmp.Or(p.away, apigen.AgentTurnResultReasonStarting.String())
 	case len(p.asking) > 0:
 		return apigen.AgentTurnResultReasonBackgroundWork.String()
-	case p.keys != r.registry.OtherKeys(commandID):
+	case p.keys != r.registry.OtherKeys(commandID), p.missHolds(commandID):
 		return apigen.AgentTurnResultReasonMenu.String()
 	}
 	return apigen.AgentTurnResultReasonLineBusy.String()
@@ -536,6 +552,9 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		}
 		return
 	}
+	if p.missHolds(cmd.ID) {
+		return
+	}
 
 	// The input line is claimed without r.mu: a keystroke in progress may have to end first.
 	r.mu.Unlock()
@@ -561,6 +580,11 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		}
 		p.rename = heldTurn{}
 	}
+	left := p.left
+	if left.typedIn == cmd.ID && (turn.typedIn != cmd.ID || turn.typed == "") {
+		turn.typed, turn.typedIn, turn.keys = left.typed, cmd.ID, left.keys
+	}
+	p.left = heldTurn{}
 	ready := func() bool {
 		if !r.atPromptLocked(agent, cmd.ID) {
 			return false
@@ -622,6 +646,11 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 		turn.typed, turn.typedIn = typed, cmd.ID
 		if sure { // else the person's change stays known, and their text is never sent for them
 			turn.keys = r.registry.PersonKeys(cmd.ID)
+		}
+		if renames && typed != "" && left.typedIn == cmd.ID && strings.HasPrefix(left.typed, typed) {
+			// Nothing of the name is typed yet. It may come with a hook first, and no /rename is typed only to
+			// erase what is left.
+			p.left, p.rename = heldTurn{typed: typed, typedIn: cmd.ID, keys: turn.keys}, heldTurn{}
 		}
 	}
 }

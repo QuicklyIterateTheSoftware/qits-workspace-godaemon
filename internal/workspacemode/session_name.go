@@ -1,7 +1,6 @@
 package workspacemode
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -163,23 +162,4 @@ func (r *AgentRuntime) titleLocked(agent *runtimeAgent, commandID string, hook H
 	}
 	r.retryHeldLocked(agent)
 	return answer
-}
-
-// titleAnswer is what Claude Code reads as the session's new title. It adds nothing else to the prompt: a
-// text that is no JSON would become a part of it.
-func titleAnswer(event, title string) []byte {
-	if title == "" {
-		return nil
-	}
-	type output struct {
-		HookEventName string `json:"hookEventName"`
-		SessionTitle  string `json:"sessionTitle"`
-	}
-	raw, err := json.Marshal(struct {
-		HookSpecificOutput output `json:"hookSpecificOutput"`
-	}{output{event, title}})
-	if err != nil {
-		return nil
-	}
-	return raw
 }

@@ -512,6 +512,28 @@ prompt (qits-4756), and then without another call. Running background work does 
 - Background work other than subagents, shells and monitors holds a message, and so does a `Stop` hook without
   its lists of background work.
 
+**A message that misses the main conversation** (qits-5649, `internal/workspacemode/hand_over.go`). While a subagent's
+view is open in Claude Code, a typed message goes to that subagent, and no hook tells of it. `/goal` and `/rename` reach
+the main conversation all the same.
+
+- The answer to the main conversation's next `UserPromptSubmit` hands the message over: `additionalContext` has the text,
+  `systemMessage` one line for the person. A waiting session name goes into the same answer. Nothing is typed for it, so
+  it works beside a draft, and for a turn that Claude Code starts itself.
+- Only a message that was typed at least 5 seconds ago, and that the session file shows neither taken nor queued. If the
+  file cannot be read within a second, the hook gets its answer without the message.
+- It is `TAKEN` once the session file has the attachment `hook_additional_context` with the text. Until then the next
+  prompt gets it again.
+- Claude Code cuts such a text at 10,000 characters. A longer message, and a goal, are only typed again.
+- For 10 minutes after a miss no other message is typed into an ad-hoc agent's terminal: it is `HELD` with `MENU` and
+  goes out with the next prompt. The person can end that with `freePrompt`.
+- Without any turn, an ad-hoc agent's message is typed three times, and then again every 10 minutes.
+- What typing may have left in an ad-hoc agent's input line is erased before the next text. No `/rename` is typed only
+  for that.
+- The hooks of Kimi and Antigravity are not known to take text. There an ad-hoc agent's message counts as `TAKEN` when
+  the third typing was not taken either, with a warning in the log.
+- Work, desk and standing agents get the handover too. They stay at three typings, and qits-workspaces raises
+  `MESSAGE_UNHEARD`.
+
 A held message with an id names its `reason`: `STARTING`, `WORKING`, `DIALOG`, `DRAFT`, `MENU`,
 `BACKGROUND_WORK` or `LINE_BUSY` (`docs/openapi.yml`, `AgentTurnResult`).
 

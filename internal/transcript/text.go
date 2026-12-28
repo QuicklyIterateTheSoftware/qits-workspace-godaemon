@@ -91,7 +91,7 @@ func PromptLines(path string, offset int64) []string {
 	var lines []string
 	for line := range bytes.Lines(raw) {
 		if bytes.Contains(line, []byte(`"user"`)) || bytes.Contains(line, []byte(`queued_command`)) ||
-			bytes.Contains(line, []byte(`queue-operation`)) {
+			bytes.Contains(line, []byte(`queue-operation`)) || bytes.Contains(line, []byte(`hook_additional_context`)) {
 			lines = append(lines, string(line))
 		}
 	}
