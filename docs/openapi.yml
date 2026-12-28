@@ -701,6 +701,12 @@ paths:
         would submit whatever already sits in the TUI's input line rather than merely interrupting
         it.
 
+        The ESC goes at least 1.5 seconds after the last one, and not into a text that is being typed, so
+        the answer can take up to 5 seconds. Interrupted before its first answer, Claude Code puts the prompt
+        back into the input line. A message of the platform is erased there before the next text, and the
+        agent gets it with its next prompt. Anything else counts as a person's draft: messages are `HELD`
+        with `DRAFT` until the person's next Enter.
+
         Refused with `409` rather than attempted for every shape this cannot reach:
 
         | reason | `error` |

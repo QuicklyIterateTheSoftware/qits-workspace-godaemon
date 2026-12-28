@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // GuardedInput reports what became of keystrokes the server offered a terminal.
@@ -106,6 +107,7 @@ type DraftTracker struct {
 	// keys before those.
 	text, closer uint64
 	interrupts   uint64 // each Esc and Ctrl-C, also those of the daemon
+	interrupted  time.Time
 	emptyAt      uint64 // what keys was at the last of them that came without a draft
 	left         string
 }
@@ -222,6 +224,7 @@ func (t *DraftTracker) Interrupt() {
 
 func (t *DraftTracker) interruptLocked() {
 	t.interrupts++
+	t.interrupted = time.Now()
 	t.closer = t.keys
 	if t.typed == 0 && !t.unknown {
 		t.emptyAt = t.keys
@@ -240,6 +243,13 @@ func (t *DraftTracker) Interrupts() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.interrupts
+}
+
+// InterruptedAt is when the last of them came.
+func (t *DraftTracker) InterruptedAt() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.interrupted
 }
 
 // LastKeys tells what Keys was at the last visible text, and at the last Enter, Esc or Ctrl-C.
@@ -290,6 +300,19 @@ func (t *DraftTracker) OtherKeys() uint64 {
 func (t *DraftTracker) SetDraft(hasDraft bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.setDraftLocked(hasDraft)
+}
+
+// ClearDraft clears the draft flag, unless Keys is not keys any more.
+func (t *DraftTracker) ClearDraft(keys uint64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.keys == keys {
+		t.setDraftLocked(false)
+	}
+}
+
+func (t *DraftTracker) setDraftLocked(hasDraft bool) {
 	t.unknown = hasDraft
 	if !hasDraft {
 		t.typed, t.before, t.shell = 0, 0, false

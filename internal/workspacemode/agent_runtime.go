@@ -231,7 +231,11 @@ type runtimeAgent struct {
 	message              *agentMessage
 	taken                []*takenMessage // what may be taken back yet, oldest first (taken_back.go)
 	looking              bool            // a hook's look into the session files still runs
-	lastTaken            string          // the id of the last message that a session took, also on disk
+	prompt               *lastPrompt     // what an Esc may put back into the input line (came_back.go)
+	cameBack             []*cameBack     // a person's prompts of which one may be there since the daemon's Esc
+	escaped              lastEscape
+	escaping             sync.Mutex // held for one Esc of the daemon
+	lastTaken            string     // the id of the last message that a session took, also on disk
 	lastTakenAt          string
 	unconfirmed          bool    // it was logged that nothing confirms this harness's messages
 	lastGoal             string  // the platform's last one that was typed, to tell it from a person's; also on disk
@@ -769,31 +773,6 @@ func (r *AgentRuntime) Yield(agentID string) (bool, error) {
 	return true, nil
 }
 
-// Interrupt writes a bare ESC byte into a running TERMINAL harness's PTY.
-func (r *AgentRuntime) Interrupt(agentID string) (InterruptOutcome, error) {
-	r.mu.Lock()
-	agent, err := r.knownLocked(agentID)
-	if err != nil {
-		r.mu.Unlock()
-		return InterruptOutcomeNoHarness, err
-	}
-	cmd := r.runningLocked(agent)
-	r.mu.Unlock()
-	if cmd == nil {
-		return InterruptOutcomeNoHarness, nil
-	}
-	if cmd.Kind != apigen.CommandKindTerminal {
-		return InterruptOutcomeNotTerminal, nil
-	}
-	if !r.terminalTurns.IsStarted(cmd.ID) {
-		return InterruptOutcomeNotStarted, nil
-	}
-	if r.registry.Interrupt(cmd.ID) {
-		return InterruptOutcomeInterrupted, nil
-	}
-	return InterruptOutcomeNoHarness, nil
-}
-
 // Turn delivers text to the agent, restarting its harness if stopped.
 func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	r.mu.Lock()
@@ -823,10 +802,14 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 					"The text was not typed: the agent's harness has not started yet. Its terminal may show a sign-in or trust dialog that a person has to answer. Send it again after that.")
 			}
 			// The text may wait for the input line. Hooks and the other agents need r.mu meanwhile.
+			r.lookCameBackLocked(agent, cmd.ID)
+			undo := r.typesCompactLocked(agent, *cmd, text)
 			r.mu.Unlock()
 			typed := r.terminalTurns.Type(cmd.ID, text)
 			r.mu.Lock()
-			delivered = typed == commands.GuardedInputWritten
+			if delivered = typed == commands.GuardedInputWritten; !delivered {
+				undo()
+			}
 			if !delivered && (typed != commands.GuardedInputNotRunning || r.supersededLocked(agent, cmd.ID)) {
 				r.logger.Warn("a turn was not typed", "reason", daemonlog.InputNotTaken, "agentId", agentID, "commandId", cmd.ID, "result", typed.String())
 				return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,

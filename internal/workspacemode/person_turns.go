@@ -312,7 +312,7 @@ func (r *AgentRuntime) interruptedLocked(agent *runtimeAgent, commandID string) 
 	if main && !open && !p.dialog {
 		text, closer := r.registry.LastKeys(commandID)
 		renameOnly := p.rename.typed != "" && p.rename.typedIn == commandID && text <= p.rename.keys && closer == r.registry.PersonKeys(commandID)
-		if r.registry.OnlyInterrupted(commandID) || renameOnly {
+		if (r.registry.OnlyInterrupted(commandID) || renameOnly) && !r.ownMarkLocked(agent, commandID) {
 			r.registry.MarkDraft(commandID, false) // the Esc interrupted a call and left no text
 		}
 	}
@@ -426,6 +426,9 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 		return
 	case "SessionStart":
+		if agent.prompt != nil && agent.prompt.compact {
+			agent.prompt = nil
+		}
 		if hook.Source == "compact" {
 			return // also happens in the middle of a turn
 		}
@@ -438,6 +441,9 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 			away = ""
 		}
 	case "UserPromptSubmit", "PreInvocation":
+		if hook.Event == "UserPromptSubmit" && hook.AgentID == "" {
+			r.notePromptLocked(agent, commandID, hook, p.opening)
+		}
 		p.opening, p.background = false, true
 		p.shown.notMain = true
 		// The person pressed Enter on a turn that was left in the input line.
@@ -456,6 +462,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 	case "Stop", "StopFailure":
 		p.background = hook.Background
 		p.shown.notMain = true
+		r.turnStoppedLocked(agent, commandID, hook.PromptID)
 		r.askedLocked(p, commandID, "")
 		if !hook.Subagents {
 			for id := range p.asking { // a subagent that is stopped sends no hook
