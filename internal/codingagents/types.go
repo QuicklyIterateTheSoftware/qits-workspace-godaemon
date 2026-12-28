@@ -836,6 +836,8 @@ type AgentLaunchRequest struct {
 	TrackActivity bool
 	// PersonLed is a session whose terminal a person works in (qits-4756).
 	PersonLed bool
+	// DenyPrompts makes Claude Code deny what it would ask a person about: nobody answers there (qits-5596).
+	DenyPrompts bool
 	// PersonName is what that person calls the session, "" for the name every session gets.
 	PersonName string
 }

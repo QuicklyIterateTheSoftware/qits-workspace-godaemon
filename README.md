@@ -389,6 +389,16 @@ The daemon types the platform's text into an agent's terminal. Text typed into a
 nothing is typed while one is open: no message, no turn, no `/rename` and no lone Enter (qits-5172, qits-5186).
 The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For every agent:
 
+- Where nobody watches the terminal, Claude Code asks nothing (qits-5596): its setting
+  `permissions.denyInsteadOfPrompting` denies the call at once, also a subagent's and also a removal that it
+  finds dangerous in spite of `--dangerously-skip-permissions`. The agent reads why and goes on. The setting
+  never allows a call. `deniesPrompts` (`internal/workspacemode/agent_runtime.go`) has the surfaces:
+  `ticket.dispatch`, `project.agent`, `project.delivery` and `epic.chat`, but never an ad-hoc agent. The front
+  desk, the UI builder and ad-hoc agents still ask, because a person works in them.
+  - Such a session has no `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, and questions of MCP servers
+    are cancelled.
+  - It has no `PermissionRequest` hook, which would tell of a dialog that never opens. If a dialog comes all
+    the same, the `Notification` hook tells of it, 6 seconds late.
 - Each interactive Claude session has the hooks of `withDialogHooks` (`internal/codingagents/claude.go`).
   Claude Code opens a subagent's permission dialog only once the `PermissionRequest` hook was answered, and
   the daemon does not answer while it writes. So nothing is typed into a dialog that has just opened.

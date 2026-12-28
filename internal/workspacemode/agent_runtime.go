@@ -1242,6 +1242,17 @@ func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, se
 	return err == nil && info.Mode().IsRegular()
 }
 
+// deniesPrompts tells whether nobody watches the terminals of surface, so that a question of the harness
+// would stay open there (qits-5596). A person works in the front desk and in the UI builder.
+func deniesPrompts(surface apigen.AgentSurface) bool {
+	switch surface {
+	case apigen.AgentSurfaceTicketDispatch, apigen.AgentSurfaceProjectAgent,
+		apigen.AgentSurfaceProjectDelivery, apigen.AgentSurfaceEpicChat:
+		return true
+	}
+	return false
+}
+
 // launchLocked starts the agent's harness. said is the message with an id that opening is, or nil. It
 // releases r.mu meanwhile.
 func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
@@ -1280,6 +1291,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		// Its hooks tell when a platform turn may be typed.
 		TrackActivity: agent.adhoc,
 		PersonLed:     agent.adhoc,
+		DenyPrompts:   !agent.adhoc && deniesPrompts(agent.surface),
 		PersonName:    personName(agent),
 	}
 	agent.person.atPrompt = ""
