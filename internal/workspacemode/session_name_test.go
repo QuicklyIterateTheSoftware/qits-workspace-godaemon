@@ -5,8 +5,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
 func (s *personSession) name(name string) {
@@ -284,4 +287,333 @@ func TestAnAntigravitySessionIsNamedByATypedRename(t *testing.T) {
 	if s.carried() != "one 1/3" {
 		t.Fatalf("carried %q", s.carried())
 	}
+}
+
+// awaitLineFree waits until typeHeld has released HoldInputLine.
+func (s *personSession) awaitLineFree() {
+	s.t.Helper()
+	s.await("input line free", func() bool {
+		end, ok := s.rt.registry.HoldInputLine(s.id)
+		if ok {
+			end()
+		}
+		return ok
+	})
+}
+
+func (s *personSession) leftRename() string {
+	s.rt.mu.Lock()
+	defer s.rt.mu.Unlock()
+	return s.rt.agents["one"].person.rename.typed
+}
+
+// qits-5667: an aborted /rename without an open dialog is erased immediately before HoldInputLine
+// ends, so a person's keystrokes can never join it.
+func TestAPersonsTextDoesNotJoinAnAbortedRename(t *testing.T) {
+	t.Run("turn starts during SubmitPause and person types immediately (UTF-8)", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		s.name("größe 1/3")
+		s.shows("/rename größe 1/3")
+		s.works()
+		s.types("my text\r")
+		s.submitted("my text")
+		if s.leftRename() != "" {
+			t.Fatalf("rename still tracked: %q", s.leftRename())
+		}
+	})
+
+	t.Run("turn starts during SubmitPause and person types during turn", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		s.name("one 1/3")
+		s.shows("/rename one 1/3")
+		s.works()
+		s.awaitLineFree()
+		if s.leftRename() != "" || s.rt.registry.HasDraft(s.id) {
+			t.Fatalf("left=%q draft=%v", s.leftRename(), s.rt.registry.HasDraft(s.id))
+		}
+		s.types("my text\r")
+		s.submitted("my text")
+	})
+
+	t.Run("turn starts during SubmitPause and person types right after Stop", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		s.name("one 1/3")
+		s.shows("/rename one 1/3")
+		s.works()
+		s.awaitLineFree()
+		s.idles()
+		s.types("my text\r")
+		s.submitted("my text")
+	})
+
+	t.Run("newer name arrives before Enter", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		s.name("one 1/3")
+		s.shows("/rename one 1/3")
+		s.name("one 2/3")
+		s.types("my text\r")
+		s.submitted("my text")
+	})
+
+	t.Run("held turn arrives before Enter", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		s.name("one 1/3")
+		s.shows("/rename one 1/3")
+		s.turn("notice", true)
+		s.types("my text\r")
+		s.submitted("my text")
+	})
+}
+
+// qits-5667: a /rename left behind a dialog is never erased while the dialog is open (including
+// while answering it), is untouched by terminal reports, and is erased before the person's first
+// non-dialog keystroke after the dialog closes.
+func TestADialogLeftRenameIsErasedBeforeThePersonsFirstKey(t *testing.T) {
+	newRawSession := func(t *testing.T) *personSession {
+		t.Helper()
+		s := &personSession{t: t}
+		s.rt, s.fake, _ = adhocRuntime(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.hooks = NewHookWebhook(HookWebhookOptions{
+			Send:   func(m Message) { s.rt.Tag(m) },
+			OnHook: s.rt.ObserveHook,
+		})
+		t.Cleanup(s.hooks.Close)
+		t.Cleanup(s.rt.registry.TerminateAll)
+		t.Cleanup(s.rt.Close)
+		started, err := s.rt.Start(adhocStart("one"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.id = started.CommandID
+		if _, err := s.rt.registry.Start(commands.CommandSpec{
+			ID:     s.id,
+			Script: "stty raw -echo; printf READY; exec cat",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s.rt.registry.Attach(s.id, s)
+		s.shows("READY")
+		return s
+	}
+
+	const cmd = "/rename one 1/3"
+	bs := strings.Repeat("\x7f", len(cmd))
+
+	for name, tc := range map[string]struct {
+		open   func(*personSession)
+		answer string
+		close  func(*personSession)
+		waits  bool
+	}{
+		"PermissionRequest answered with 1 then PostToolBatch": {
+			open:   func(s *personSession) { s.hook("PermissionRequest", `"tool_name":"Bash"`) },
+			answer: "1",
+			close:  func(s *personSession) { s.hook("PostToolBatch", ``) },
+		},
+		"Notification answered with y+Enter then Stop": {
+			open:   func(s *personSession) { s.asks() },
+			answer: "y\r",
+			close:  func(s *personSession) { s.idles() },
+		},
+		"PermissionRequest closed by Esc": {
+			open:   func(s *personSession) { s.hook("PermissionRequest", `"tool_name":"Bash"`) },
+			answer: "\x1b",
+			close:  func(*personSession) {},
+			waits:  true,
+		},
+		"PreToolUse closed by Esc": {
+			open:   func(s *personSession) { s.hook("PreToolUse", `"tool_name":"Bash"`) },
+			answer: "\x1b",
+			close:  func(*personSession) {},
+			waits:  true,
+		},
+		"Notification closed by Esc": {
+			open:   func(s *personSession) { s.asks() },
+			answer: "\x1b",
+			close:  func(*personSession) {},
+			waits:  true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newRawSession(t)
+			s.starts()
+			s.name("one 1/3")
+			s.shows(cmd)
+			tc.open(s)
+			s.awaitLineFree()
+			if s.leftRename() != cmd || !s.rt.registry.HasDraft(s.id) {
+				t.Fatalf("left=%q draft=%v", s.leftRename(), s.rt.registry.HasDraft(s.id))
+			}
+			// Nothing is written into the open dialog, including while answering it.
+			s.types(tc.answer)
+			s.shows(cmd + tc.answer)
+			if strings.Contains(s.screen(), "\x7f") {
+				t.Fatalf("erased while dialog was open: %q", s.screen())
+			}
+			tc.close(s)
+			// Terminal reports after the dialog closes do not erase the leftover rename.
+			s.types("\x1b[I")
+			s.shows(cmd + tc.answer + "\x1b[I")
+			if s.leftRename() != cmd {
+				t.Fatalf("terminal report erased rename: %q", s.leftRename())
+			}
+			start := time.Now()
+			s.types("my text\r")
+			elapsed := time.Since(start)
+			if tc.waits && elapsed < codingagents.SubmitPause/2 {
+				t.Fatalf("erased too soon after Esc: %v", elapsed)
+			}
+			want := "READY" + cmd + tc.answer + "\x1b[I" + bs + "my text\r"
+			s.await("erased before person text", func() bool { return s.screen() == want })
+			if s.leftRename() != "" || s.rt.registry.HasDraft(s.id) {
+				t.Fatalf("after erase: left=%q draft=%v", s.leftRename(), s.rt.registry.HasDraft(s.id))
+			}
+		})
+	}
+
+	// End-to-end PTY line test for PermissionRequest, PreToolUse, and Notification closing without dialog keys.
+	for name, tc := range map[string]struct {
+		open  func(*personSession)
+		close func(*personSession)
+	}{
+		"PermissionRequest then PostToolBatch": {
+			open:  func(s *personSession) { s.hook("PermissionRequest", `"tool_name":"Bash"`) },
+			close: func(s *personSession) { s.hook("PostToolBatch", ``) },
+		},
+		"PreToolUse then PostToolBatch": {
+			open:  func(s *personSession) { s.hook("PreToolUse", `"tool_name":"Bash"`) },
+			close: func(s *personSession) { s.hook("PostToolBatch", ``) },
+		},
+		"Notification then Stop": {
+			open:  func(s *personSession) { s.asks() },
+			close: func(s *personSession) { s.idles() },
+		},
+	} {
+		t.Run("pty "+name, func(t *testing.T) {
+			s := newPersonSession(t)
+			s.rt.heldTurnRetry = DefaultHeldTurnRetry
+			s.starts()
+			s.name("one 1/3")
+			s.shows(cmd)
+			tc.open(s)
+			s.awaitLineFree()
+			tc.close(s)
+			s.types("my text\r")
+			s.submitted("my text")
+		})
+	}
+}
+
+// qits-5667: a dropped /goal follows the same erasure rules, both on non-dialog abort and when
+// left behind a dialog, while a transferred rename that a held notice did not erase stays tracked.
+func TestADroppedGoalIsErasedBeforeThePersonsText(t *testing.T) {
+	t.Run("turn starts during /goal before Enter", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		done := make(chan AgentTurnResult, 1)
+		go func() {
+			res, err := s.rt.SayGoal("one", "g1", "do them")
+			if err != nil {
+				t.Error(err)
+			}
+			done <- res
+		}()
+		s.shows("/goal do them")
+		s.works()
+		res := <-done
+		if !res.Dropped {
+			t.Fatalf("expected dropped goal: %+v", res)
+		}
+		if s.leftRename() != "" || s.rt.registry.HasDraft(s.id) {
+			t.Fatalf("left=%q draft=%v", s.leftRename(), s.rt.registry.HasDraft(s.id))
+		}
+		s.types("my text\r")
+		s.submitted("my text")
+	})
+
+	t.Run("dialog opens during /goal then closes before retry", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		done := make(chan AgentTurnResult, 1)
+		go func() {
+			res, err := s.rt.SayGoal("one", "g1", "do them")
+			if err != nil {
+				t.Error(err)
+			}
+			done <- res
+		}()
+		s.shows("/goal do them")
+		s.hook("PermissionRequest", `"tool_name":"Bash"`)
+		res := <-done
+		if !res.Dropped {
+			t.Fatalf("expected dropped goal: %+v", res)
+		}
+		if s.leftRename() != "/goal do them" {
+			t.Fatalf("dropped goal not tracked in p.rename: %q", s.leftRename())
+		}
+		s.hook("PostToolBatch", ``)
+		s.types("my text\r")
+		s.submitted("my text")
+	})
+
+	t.Run("transferred rename stays tracked when held notice aborts without erasing it", func(t *testing.T) {
+		s := newPersonSession(t)
+		s.rt.heldTurnRetry = DefaultHeldTurnRetry
+		s.starts()
+		s.name("one 1/3")
+		s.shows("/rename one 1/3")
+		s.hook("PermissionRequest", `"tool_name":"Bash"`)
+		s.awaitLineFree()
+		s.hook("PostToolBatch", ``)
+
+		s.rt.mu.Lock()
+		agent := s.rt.agents["one"]
+		notice := newHeldTurn("notice")
+		agent.person.held = append(agent.person.held, notice)
+		s.rt.mu.Unlock()
+
+		// Block IfIdle at p.line after typeHeld transfers p.rename onto notice, then open a dialog so
+		// TypePersonTurn aborts without erasing the transferred rename.
+		agent.person.line.Lock()
+		done := make(chan struct{})
+		go func() {
+			s.rt.typeHeld(agent)
+			close(done)
+		}()
+		s.await("typeHeld holds input line", func() bool {
+			end, ok := s.rt.registry.HoldInputLine(s.id)
+			if ok {
+				end()
+			}
+			return !ok
+		})
+		s.rt.mu.Lock()
+		agent.person.dialog = true
+		s.rt.mu.Unlock()
+		agent.person.line.Unlock()
+		<-done
+
+		s.rt.mu.Lock()
+		gotRename, gotNotice := agent.person.rename.typed, notice.typed
+		agent.person.dialog = false
+		s.rt.mu.Unlock()
+		if gotRename != "/rename one 1/3" || gotNotice != "" {
+			t.Fatalf("after aborted transfer: rename=%q notice=%q", gotRename, gotNotice)
+		}
+		s.types("my text\r")
+		s.submitted("my text")
+	})
 }

@@ -20,13 +20,17 @@ type PersonTurn struct {
 	IfIdle func(write func() bool) bool
 	// Submit asks once more, and calls enter only if the harness is still idle.
 	Submit func(enter func() bool) bool
+	// UnlessDialog, when set, erases what an aborted attempt left in the input line by calling write
+	// for each piece of Backspaces unless a dialog is open or may open meanwhile (qits-5667).
+	UnlessDialog func(write func() bool) bool
 }
 
 // TypePersonTurn types turn and presses Enter. The caller has the input line (HoldInputLine). When
 // the harness is no longer idle it stops and presses nothing more: a key could answer a dialog. The
-// text then stays in the input line, marked as a draft, and typed says what is there. The next
-// attempt submits it as it is, or replaces it when the person may have changed it. sure is false
-// when they may have, and this attempt wrote nothing over it.
+// text then stays in the input line, marked as a draft, and typed says what is there — unless
+// UnlessDialog is set and can erase it safely. The next attempt submits what is left as it is, or
+// replaces it when the person may have changed it. sure is false when they may have, and this
+// attempt wrote nothing over it.
 func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn PersonTurn) (typed string, sure, submitted bool) {
 	typed, sure = turn.Typed, turn.Untouched
 	if typed != "" && turn.Untouched {
@@ -41,10 +45,27 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		}
 	}()
 
+	erase := func() {
+		if turn.UnlessDialog == nil || !sure {
+			return
+		}
+		for typed != "" {
+			keys, rest := EraseEnd(typed)
+			if !turn.UnlessDialog(func() bool { return registry.Input(commandID, keys) }) {
+				return
+			}
+			typed = rest
+			if typed != "" {
+				time.Sleep(TerminalChunkPause)
+			}
+		}
+	}
+
 	if typed != TurnOneLine(turn.Text) || !turn.Untouched {
 		for typed != "" { // Backspace does nothing in a line that is empty already
-			keys, rest := eraseEnd(typed)
+			keys, rest := EraseEnd(typed)
 			if !turn.IfIdle(func() bool { return registry.Input(commandID, keys) }) {
+				erase()
 				return typed, sure, false
 			}
 			typed, sure = rest, true
@@ -53,6 +74,7 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		for _, chunk := range TurnChunks(turn.Text) {
 			mark := registry.OutputMark(commandID)
 			if !turn.IfIdle(func() bool { return registry.Input(commandID, chunk) }) {
+				erase()
 				return typed, sure, false
 			}
 			typed, sure = typed+string(chunk), true
@@ -63,11 +85,15 @@ func TypePersonTurn(registry *commands.CommandRegistry, commandID string, turn P
 		}
 		time.Sleep(SubmitPause)
 	}
-	return typed, sure, turn.Submit(func() bool { return registry.Input(commandID, TurnEnter()) })
+	if turn.Submit(func() bool { return registry.Input(commandID, TurnEnter()) }) {
+		return typed, sure, true
+	}
+	erase()
+	return typed, sure, false
 }
 
-// eraseEnd returns the Backspaces for the end of typed, at most one piece, and what they leave.
-func eraseEnd(typed string) (keys []byte, rest string) {
+// EraseEnd returns the Backspaces for the end of typed, at most one piece, and what they leave.
+func EraseEnd(typed string) (keys []byte, rest string) {
 	count := min(utf8.RuneCountInString(typed), TerminalChunkChars)
 	for range count {
 		_, size := utf8.DecodeLastRuneInString(typed)

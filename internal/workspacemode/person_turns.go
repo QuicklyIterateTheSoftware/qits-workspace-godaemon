@@ -209,6 +209,70 @@ func (r *AgentRuntime) FreePrompt(commandID string) {
 	p.missed = time.Time{}
 }
 
+// BeforePersonInput is commands.TerminalWatch's. Any leftover /rename or dropped /goal in p.rename
+// is erased before the person's first non-dialog keystroke reaches the terminal, so their text
+// cannot join it (qits-5667).
+func (r *AgentRuntime) BeforePersonInput(commandID string) {
+	r.mu.Lock()
+	agent := r.agents[r.commandAgents[commandID]]
+	hasLeft := agent != nil && !r.closed && agent.person.rename.typed != "" && agent.person.rename.typedIn == commandID
+	r.mu.Unlock()
+	if !hasLeft {
+		return
+	}
+	p := &agent.person
+	for {
+		p.line.Lock()
+		r.mu.Lock()
+		cmd := r.runningLocked(agent)
+		if r.closed || r.agents[agent.agentID] != agent || cmd == nil || cmd.ID != commandID ||
+			p.rename.typed == "" || p.rename.typedIn != commandID {
+			r.mu.Unlock()
+			p.line.Unlock()
+			return
+		}
+		r.interruptedLocked(agent, commandID)
+		if !r.terminalTurns.IsStarted(commandID) || p.asks() {
+			r.mu.Unlock()
+			p.line.Unlock()
+			return
+		}
+		if wait := codingagents.SubmitPause - time.Since(p.closed); wait > 0 {
+			r.mu.Unlock()
+			p.line.Unlock()
+			time.Sleep(wait)
+			continue
+		}
+		untouched := p.rename.keys == r.registry.PersonKeys(commandID)
+		if !untouched && r.registry.HasDraft(commandID) {
+			r.mu.Unlock()
+			p.line.Unlock()
+			return
+		}
+		keys, rest := codingagents.EraseEnd(p.rename.typed)
+		r.mu.Unlock() // a terminal that is not read blocks the write; p.line keeps hooks from opening a dialog meanwhile
+		written := r.registry.Input(commandID, keys)
+		r.mu.Lock()
+		if !written {
+			r.mu.Unlock()
+			p.line.Unlock()
+			return
+		}
+		p.rename.typed = rest
+		p.wrote = time.Now()
+		if p.rename.typed == "" {
+			p.rename = heldTurn{}
+			r.registry.MarkDraft(commandID, false)
+			r.mu.Unlock()
+			p.line.Unlock()
+			return
+		}
+		r.mu.Unlock()
+		p.line.Unlock()
+		time.Sleep(codingagents.TerminalChunkPause)
+	}
+}
+
 // Interrupted is commands.TerminalWatch's. The person's next key does not wait for it.
 func (r *AgentRuntime) Interrupted(commandID string) {
 	go func() {
@@ -241,8 +305,12 @@ func (r *AgentRuntime) interruptedLocked(agent *runtimeAgent, commandID string) 
 	if !main && !p.dialog {
 		return
 	}
-	if main && !open && !p.dialog && r.registry.OnlyInterrupted(commandID) {
-		r.registry.MarkDraft(commandID, false) // the Esc interrupted a call and left no text
+	if main && !open && !p.dialog {
+		text, closer := r.registry.LastKeys(commandID)
+		renameOnly := p.rename.typed != "" && p.rename.typedIn == commandID && text <= p.rename.keys && closer == r.registry.PersonKeys(commandID)
+		if r.registry.OnlyInterrupted(commandID) || renameOnly {
+			r.registry.MarkDraft(commandID, false) // the Esc interrupted a call and left no text
+		}
 	}
 	r.askedLocked(p, commandID, "")
 	r.unnamedEndedLocked(p, commandID)
@@ -570,12 +638,14 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	}
 	turn := &p.rename
 	name := agent.sessionName
+	var oldRename heldTurn
 	if renames {
 		turn.text = codingagents.RenameCommand + name
 	} else {
 		turn = p.held[0]
 		if turn.typedIn != cmd.ID && p.rename.typedIn == cmd.ID {
 			// What is left of a rename is in the input line, and this turn takes its place.
+			oldRename = p.rename
 			turn.typed, turn.typedIn, turn.keys = p.rename.typed, cmd.ID, p.rename.keys
 		}
 		p.rename = heldTurn{}
@@ -636,6 +706,18 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 			return true
 		},
 	}
+	if renames || turn.goal != nil {
+		attempt.UnlessDialog = func(write func() bool) bool {
+			p.line.Lock()
+			defer p.line.Unlock()
+			r.mu.Lock()
+			running := r.runningLocked(agent)
+			ok := !r.closed && r.agents[agent.agentID] == agent && running != nil && running.ID == cmd.ID &&
+				r.dialogLocked(agent, cmd.ID) == ""
+			r.mu.Unlock() // a terminal that is not read blocks the write
+			return ok && write()
+		}
+	}
 	r.mu.Unlock()
 	typed, sure, submitted := codingagents.TypePersonTurn(r.registry, cmd.ID, attempt)
 	if renames && submitted {
@@ -643,9 +725,19 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	}
 	r.mu.Lock()
 	if !submitted {
-		turn.typed, turn.typedIn = typed, cmd.ID
-		if sure { // else the person's change stays known, and their text is never sent for them
-			turn.keys = r.registry.PersonKeys(cmd.ID)
+		if typed == "" {
+			turn.typed, turn.typedIn = "", ""
+		} else if !renames && oldRename.typed != "" && typed == oldRename.typed {
+			p.rename = oldRename
+			if sure {
+				p.rename.keys = r.registry.PersonKeys(cmd.ID)
+			}
+			turn.typed, turn.typedIn = "", ""
+		} else {
+			turn.typed, turn.typedIn = typed, cmd.ID
+			if sure { // else the person's change stays known, and their text is never sent for them
+				turn.keys = r.registry.PersonKeys(cmd.ID)
+			}
 		}
 		if renames && typed != "" && left.typedIn == cmd.ID && strings.HasPrefix(left.typed, typed) {
 			// Nothing of the name is typed yet. It may come with a hook first, and no /rename is typed only to

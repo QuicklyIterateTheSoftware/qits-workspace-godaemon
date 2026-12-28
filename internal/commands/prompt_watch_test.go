@@ -10,18 +10,54 @@ import (
 type promptWatch struct {
 	blocked, dialog atomic.Bool
 	answers         atomic.Int32
+	beforeCalls     atomic.Int32
+	onBefore        func(commandID string)
 }
 
 func (w *promptWatch) UnlessDialog(_ string, write func()) bool { write(); return true }
 func (w *promptWatch) Interrupted(string)                       {}
 func (w *promptWatch) Answered(string)                          { w.answers.Add(1) }
 func (w *promptWatch) FreePrompt(string)                        { w.blocked.Store(false) }
-func (w *promptWatch) DialogOpen(string) bool                   { return w.dialog.Load() }
+func (w *promptWatch) BeforePersonInput(id string) {
+	w.beforeCalls.Add(1)
+	if w.onBefore != nil {
+		w.onBefore(id)
+	}
+}
+func (w *promptWatch) DialogOpen(string) bool { return w.dialog.Load() }
 func (w *promptWatch) PromptBlock(string) string {
 	if w.blocked.Load() {
 		return "DRAFT"
 	}
 	return ""
+}
+
+func TestBeforePersonInputSkipsTerminalReportsAndPrecedesWrite(t *testing.T) {
+	reg, _, _ := viewerTerminal(t, "stty raw -echo; echo ready; exec cat")
+	watch := &promptWatch{}
+	reg.SetWatch(watch)
+
+	for _, report := range []string{"\x1b[I", "\x1b[O", "\x1b[<0;10;5M", "\x1b[1;1R"} {
+		reg.PersonInput("t", []byte(report))
+	}
+	if got := watch.beforeCalls.Load(); got != 0 {
+		t.Fatalf("terminal reports triggered BeforePersonInput %d times", got)
+	}
+
+	var observedDraftBeforeWrite bool
+	reg.MarkDraft("t", true)
+	watch.onBefore = func(id string) {
+		reg.Input(id, []byte("PRE:"))
+		reg.MarkDraft(id, false)
+		observedDraftBeforeWrite = reg.HasDraft(id)
+	}
+	reg.PersonInput("t", []byte("hi\r"))
+	if got := watch.beforeCalls.Load(); got != 1 {
+		t.Fatalf("BeforePersonInput called %d times, want 1", got)
+	}
+	if observedDraftBeforeWrite || reg.HasDraft("t") {
+		t.Fatalf("draft state: before=%v after=%v", observedDraftBeforeWrite, reg.HasDraft("t"))
+	}
 }
 
 func TestAnAnswerIsAnEnterOrADigit(t *testing.T) {
