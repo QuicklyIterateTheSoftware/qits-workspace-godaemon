@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +146,12 @@ func (s *takenSession) typed(m, id, text string) {
 	s.say(m, text, isTaken, "")
 }
 
+func (s *takenSession) kept() int {
+	s.rt.mu.Lock()
+	defer s.rt.mu.Unlock()
+	return len(s.rt.agents["one"].taken)
+}
+
 func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 	for name, course := range map[string]func(*takenSession){
 		"typed": func(s *takenSession) { s.typed("m1", "p1", "notice") },
@@ -189,10 +196,17 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 			s.typed("m1", "p1", "notice")
 			s.hook("SessionEnd", `"reason":"resume"`)
 			branch := filepath.Join(filepath.Dir(s.file), "branch.jsonl")
-			if err := os.WriteFile(branch, []byte(`{"type":"user","promptId":"p0","message":{"content":"hello"}}`+"\n"+`{"type":"assistant"}`+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(branch, []byte(`{"type":"user","promptId":"o","message":{"content":"the same notice as an hour ago"}}`+"\n"+`{"type":"assistant"}`+"\n"), 0o644); err != nil {
 				s.t.Fatal(err)
 			}
 			s.begins("fork", "branch")
+		},
+		"typed just before a /clear": func(s *takenSession) {
+			s.say("m1", "notice", isTyped, "")
+			s.begins("clear", "cleared")
+			s.enters("p1", "something else")
+			s.answered("p1")
+			s.enters("p1b", "notice")
 		},
 		"only a subagent answered": func(s *takenSession) {
 			s.typed("m1", "p1", "notice")
@@ -202,7 +216,6 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newAnsweredSession(t)
 			course(s)
-			before := s.screen()
 			s.gets("p2", "notice")
 			s.gets("p3", "notice") // p2 was taken back too
 			s.gets("p4", "notice")
@@ -210,11 +223,11 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 			s.gets("p5")
 			s.answered("p5")
 			s.gets("p6")
-			s.say("m1", "notice", isTaken, "")
-			time.Sleep(450 * time.Millisecond)
-			if s.screen() != before {
-				t.Fatalf("typed: %q", strings.TrimPrefix(s.screen(), before))
+			if left := s.kept(); left != 0 {
+				t.Fatalf("%d messages kept", left)
 			}
+			s.say("m1", "notice", isTaken, "")
+			s.submitted("notice") // typed once
 			if log := s.log.String(); strings.Count(log, "was taken back") != 3 || !strings.Contains(log, "level=INFO") ||
 				!strings.Contains(log, "agentId=one commandId="+s.id+" messageId=m1") || strings.Contains(log, "notice") {
 				t.Fatal(log)
@@ -258,9 +271,20 @@ func TestWhatIsNotGivenAgain(t *testing.T) {
 		"answered, but not in the file": func(s *takenSession) { s.stops("p1") },
 		"ended with an error":           func(s *takenSession) { s.hook("StopFailure", `"prompt_id":"p1"`) },
 		"the file is a moment late": func(s *takenSession) {
-			done := make(chan struct{})
-			go func() { defer close(done); time.Sleep(100 * time.Millisecond); s.answer() }()
-			s.t.Cleanup(func() { <-done })
+			look, looks, first := s.rt.lookBack, 0, time.Time{}
+			s.rt.lookBack = func(path string, offset int64, text, mark string) transcript.Fate {
+				fate := look(path, offset, text, mark)
+				switch looks++; looks {
+				case 1:
+					first = time.Now()
+					s.answer()
+				case 2:
+					if waited := time.Since(first); waited < 250*time.Millisecond {
+						s.t.Errorf("looked again after %s", waited)
+					}
+				}
+				return fate
+			}
 		},
 		"resumed": func(s *takenSession) { s.begins("resume", "session") },
 		"another conversation is resumed": func(s *takenSession) {
@@ -349,7 +373,13 @@ func TestAQueuedPromptGetsNothingOfTheRunningTurn(t *testing.T) {
 	t.Run("given again", func(t *testing.T) {
 		s := newAnsweredSession(t)
 		s.typed("m1", "p0b", "notice")
-		s.gets("p1", "notice")
+		context, _ := s.submits("p1", nextText)
+		if context != tookIntro+"notice" {
+			t.Fatalf("%q", context)
+		}
+		queued(s) // nothing of p1 is in the file yet
+		s.prompt("p1", nextText)
+		s.adds(context)
 		queued(s)
 		s.answered("p1")
 		s.gets("p2")
@@ -364,6 +394,16 @@ func TestAQueuedPromptGetsNothingOfTheRunningTurn(t *testing.T) {
 		if context, _ := s.submits("p2", nextText); context != "" {
 			t.Fatal(context)
 		}
+	})
+	t.Run("deleted from the queue by the person", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		s.say("m1", "notice", isTyped, "")
+		s.enters("p1", "long work")
+		s.submits("p1", "notice")
+		s.queues("enqueue", "notice")
+		s.queues("popAll", "notice")
+		s.answer()
+		s.gets("p2")
 	})
 	t.Run("absorbed by the turn", func(t *testing.T) {
 		s := newAnsweredSession(t)
@@ -422,9 +462,26 @@ func TestATakenBackMessageWithOneThatMissed(t *testing.T) {
 	s.typed("m1", "p1", "first")
 	s.stops("p0")
 	s.misses("m2", "second")
+	if context, _, _ := answerTo(t, s.hooks, s.id, otherPrompt); context != handOverIntro+"second" { // it has no prompt_id
+		t.Fatalf("%q", context)
+	}
+	s.ages(handOverAfter)
 	context, notice := s.submits("p2", nextText)
 	if context != tookIntro+"first\n\n"+handOverIntro+"second" || !strings.Contains(notice, "taken back") || !strings.Contains(notice, "did not reach") {
 		t.Fatalf("%q %q", context, notice)
+	}
+}
+
+func TestATakenBackMessageGoesBeforeOneThatMissed(t *testing.T) {
+	s := newAnsweredSession(t)
+	first, second := strings.Repeat("x", maxHookText/2), strings.Repeat("y", maxHookText/2)
+	s.typed("m1", "p1", first)
+	s.stops("p0")
+	s.misses("m2", second)
+	s.gets("p2", first)
+	s.answered("p2")
+	if context := s.enters("p3", nextText); context != handOverIntro+second {
+		t.Fatalf("%q", context)
 	}
 }
 
@@ -466,6 +523,7 @@ func TestTakenBackMessagesThatDoNotFit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newAnsweredSession(t)
 			s.say("m1", long, isTyped, "")
+			s.begins("clear", "cleared") // the file where the text is, not the one where it was typed
 			s.submits("p1", long)
 			uuid := s.prompt("p1", long)
 			for _, id := range []string{"p2", "p3"} {
@@ -499,7 +557,9 @@ func TestAHookIsAnsweredWhileTheLookForATakenBackMessageHangs(t *testing.T) {
 	s := newAnsweredSession(t)
 	s.typed("m1", "p1", "notice")
 	look, release := s.rt.lookBack, make(chan struct{})
+	var looks atomic.Int32
 	s.rt.lookBack = func(path string, offset int64, text, mark string) transcript.Fate {
+		looks.Add(1)
 		<-release
 		return look(path, offset, text, mark)
 	}
@@ -511,6 +571,9 @@ func TestAHookIsAnsweredWhileTheLookForATakenBackMessageHangs(t *testing.T) {
 		if took := time.Since(began); took > 1500*time.Millisecond {
 			t.Fatal(took)
 		}
+	}
+	if got := looks.Load(); got != 1 {
+		t.Fatalf("%d looks at a file that hangs", got)
 	}
 	s.prompt("p2", nextText)
 	s.answered("p2")
