@@ -506,8 +506,21 @@ counts as taken by its text without the command. Antigravity 1.6.4 joins a goal 
 end of a turn into one broken prompt: send a goal only to an agent that is idle and has heard everything else.
 
 A goal is outdated soon, so one that cannot be typed at once is not kept: the answer is `HELD` with `dropped: true`,
-and the caller sends a new one later. A person's own `/goal` is not replaced: after the prompt hook reported one, ours
-are ordinary messages until that harness ends. No hook tells that a goal was met or cleared.
+and the caller sends a new one later. A person's own `/goal` is not replaced: while the session works on one, ours are
+ordinary messages. No hook tells that a goal was met or cleared, but Claude Code's session file has an attachment
+`goal_status` with the goal's text for each: set, checked (`met: false`), met, and cleared. The daemon keeps the text of
+its last goal in `agent.json`, so it knows whose goal a resumed session restores. Without a session file the prompt hook
+decides, until the harness ends.
+
+**The end of a goal** (qits-5771, `internal/workspacemode/clear_goal.go`). Claude Code does not let an agent stop while its
+goal is unmet. `POST …/clear-goal` with the goal's `text` types `/goal clear`, if the session works on just that goal. It
+starts no turn, and no hook tells of it. The caller asks again until the answer is not `WAITING`; for an ad-hoc agent the
+daemon types it by itself at the next idle, empty prompt. Antigravity has no such command (`UNSUPPORTED`): its agent
+cancels the goal, as the goal's text tells it to.
+
+**Work without a prompt** (qits-5771). After a check of the goal that says "not yet", Claude Code goes on without a
+`UserPromptSubmit`. So after a `Stop`, a tool call of the main conversation makes the agent `BUSY` again: the end of its
+calls (`PostToolBatch`), and the start of a Bash command, which may run for minutes (`PreToolUse`).
 
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:

@@ -151,7 +151,18 @@ func isAgyPayload(body map[string]json.RawMessage) bool {
 	return hasCamelEvent || hasCamelConv
 }
 
+// toolRuns is the HarnessHook.Event of a call that opens no dialog and is told only because it runs.
+const toolRuns = "ToolRuns"
+
+// toolOfMain reports whether the hook tells of a tool call of Claude Code's main conversation.
+func toolOfMain(event string, body map[string]json.RawMessage, claude bool) bool {
+	return claude && (event == "PreToolUse" || event == "PostToolBatch") && rawJSONString(body, "agent_id") == ""
+}
+
 func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage, claude bool) HarnessHook {
+	if claude && event == "PreToolUse" && rawJSONString(body, "tool_name") == "Bash" {
+		event = toolRuns
+	}
 	return HarnessHook{
 		Event:        event,
 		AgentID:      rawJSONString(body, "agent_id"),
@@ -329,6 +340,11 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		}
 		state = StateBusy
 	}
+	// After a check of its goal that says "not yet", Claude Code works on without a UserPromptSubmit (qits-5771).
+	goesOn := toolOfMain(hookEvent, body, claude) && h.restsNow(commandID)
+	if goesOn {
+		state = StateBusy
+	}
 	if state == "" {
 		return true, answer
 	}
@@ -371,7 +387,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		} else {
 			delete(h.backgroundByCommand, commandID)
 		}
-	} else if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" || resumed || state == StateEnded {
+	} else if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" || resumed || goesOn || state == StateEnded {
 		delete(h.backgroundByCommand, commandID)
 	}
 
@@ -406,7 +422,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	var awaiting *bool
 	if isStop {
 		awaiting = verdict.awaitingNow
-	} else if resumed {
+	} else if resumed || goesOn {
 		awaiting = boolPtr(false)
 	} else {
 		awaiting = h.awaitingInputFor(hookEvent, body, commandID)
@@ -462,6 +478,14 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	h.frames.Unlock()
 	h.forward(commandID, forwardState)
 	return true, answer
+}
+
+// restsNow reports whether the command's last frame says that its turn has ended, and that no dialog is open.
+func (h *HookWebhook) restsNow(commandID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	last, ok := h.lastByCommand[commandID]
+	return ok && (V(last.State) == StateIdle || V(last.State) == StateWaiting && (last.AwaitingInput == nil || !*last.AwaitingInput))
 }
 
 // Killed relays the terminal end of an agent that died without firing a hook.

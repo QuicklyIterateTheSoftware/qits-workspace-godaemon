@@ -884,6 +884,66 @@ type AgentSessionName struct {
 	Name string `json:"name"`
 }
 
+// AgentGoalClear is the document's schema.
+type AgentGoalClear struct {
+	// The goal as it was given with the turn.
+	Text string `json:"text"`
+}
+
+// AgentGoalCleared is the document's schema.
+type AgentGoalCleared struct {
+	State AgentGoalState `json:"state"`
+}
+
+// AgentGoalState: `CLEARED`: `/goal clear` was typed. `WAITING`: it could not be typed yet,
+// or no harness runs. `NOT_ACTIVE`: the session does not work on this goal, as it was met,
+// cleared or replaced. `UNSUPPORTED`: this harness has no command for it. Antigravity's agent
+// ends its goal itself.
+type AgentGoalState struct{ isAgentGoalState string }
+
+// The values of AgentGoalState. There are no others: the zero AgentGoalState is no value, and is not written.
+var (
+	AgentGoalStateCleared     = AgentGoalState{"CLEARED"}
+	AgentGoalStateWaiting     = AgentGoalState{"WAITING"}
+	AgentGoalStateNotActive   = AgentGoalState{"NOT_ACTIVE"}
+	AgentGoalStateUnsupported = AgentGoalState{"UNSUPPORTED"}
+)
+
+// ParseAgentGoalState is the AgentGoalState that s names, or an *apicall.EnumError.
+func ParseAgentGoalState(s string) (AgentGoalState, error) {
+	switch s {
+	case "CLEARED":
+		return AgentGoalStateCleared, nil
+	case "WAITING":
+		return AgentGoalStateWaiting, nil
+	case "NOT_ACTIVE":
+		return AgentGoalStateNotActive, nil
+	case "UNSUPPORTED":
+		return AgentGoalStateUnsupported, nil
+	}
+	return AgentGoalState{}, &apicall.EnumError{Enum: "AgentGoalState", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero AgentGoalState.
+func (e AgentGoalState) String() string { return e.isAgentGoalState }
+
+// IsZero reports whether e is no value.
+func (e AgentGoalState) IsZero() bool { return e == AgentGoalState{} }
+
+// MarshalText refuses the zero AgentGoalState.
+func (e AgentGoalState) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "AgentGoalState"}
+	}
+	return []byte(e.isAgentGoalState), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *AgentGoalState) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseAgentGoalState(string(text))
+	return err
+}
+
 // AgentBlockedResult: The marker this call left standing, and how many live Claude Remote
 // Control sessions it renamed to match.
 type AgentBlockedResult struct {
@@ -2682,6 +2742,69 @@ func SetAgentSessionName503(body Error) SetAgentSessionNameAnswer {
 	return SetAgentSessionNameAnswer{apicall.JSON(503, body)}
 }
 
+// OpClearAgentGoal is the operation clearAgentGoal.
+var OpClearAgentGoal = apicall.Operation{ID: "clearAgentGoal", Pattern: "POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/clear-goal"}
+
+// ClearAgentGoalCall is a call of clearAgentGoal.
+type ClearAgentGoalCall struct{ isClearAgentGoalCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c ClearAgentGoalCall) WorkspaceID() string {
+	return c.isClearAgentGoalCall.Text("path", "workspaceId")
+}
+
+// AgentID is the path parameter agentId. The agent worktree's id, as the host assigned it (a
+// UUID). It names a directory, so any other shape is refused.
+func (c ClearAgentGoalCall) AgentID() string { return c.isClearAgentGoalCall.Text("path", "agentId") }
+
+// Body is the call's body, of at most limit bytes.
+func (c ClearAgentGoalCall) Body(limit int64) (json.RawMessage, error) {
+	return apicall.Body[json.RawMessage](c.isClearAgentGoalCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c ClearAgentGoalCall) ContentType() string { return c.isClearAgentGoalCall.ContentType() }
+
+// ClearAgentGoalAnswer is an answer of clearAgentGoal. Only the functions below make one.
+type ClearAgentGoalAnswer struct{ isClearAgentGoalAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ClearAgentGoalAnswer) With(name, value string) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{a.isClearAgentGoalAnswer.With(name, value)}
+}
+
+// ClearAgentGoal200 answers 200. What became of the goal.
+func ClearAgentGoal200(body AgentGoalCleared) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{apicall.JSON(200, body)}
+}
+
+// ClearAgentGoal400 answers 400. A missing, blank or non-string `text`, or an unparseable
+// body.
+func ClearAgentGoal400(body Error) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{apicall.JSON(400, body)}
+}
+
+// ClearAgentGoal404 answers 404.
+func ClearAgentGoal404(body Error) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{apicall.JSON(404, body)}
+}
+
+// ClearAgentGoal401 answers 401.
+func ClearAgentGoal401(body Error) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{apicall.JSON(401, body)}
+}
+
+// ClearAgentGoal405 answers 405.
+func ClearAgentGoal405(body Error) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{apicall.JSON(405, body)}
+}
+
+// ClearAgentGoal503 answers 503.
+func ClearAgentGoal503(body Error) ClearAgentGoalAnswer {
+	return ClearAgentGoalAnswer{apicall.JSON(503, body)}
+}
+
 // OpSetAgentProjects is the operation setAgentProjects.
 var OpSetAgentProjects = apicall.Operation{ID: "setAgentProjects", Pattern: "PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects"}
 
@@ -3420,6 +3543,9 @@ type AgentWorktreesEndpoints interface {
 	// SetAgentSessionName answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/session-name.
 	// Set what the session of an ad-hoc or a standing agent is called (qits-5063, qits-5619).
 	SetAgentSessionName(ctx context.Context, call SetAgentSessionNameCall) (SetAgentSessionNameAnswer, error)
+	// ClearAgentGoal answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/clear-goal.
+	// End the goal that the platform gave an agent (qits-5771).
+	ClearAgentGoal(ctx context.Context, call ClearAgentGoalCall) (ClearAgentGoalAnswer, error)
 	// SetAgentProjects answers PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects.
 	// Give an agent worktrees in other projects too (qits-5430).
 	SetAgentProjects(ctx context.Context, call SetAgentProjectsCall) (SetAgentProjectsAnswer, error)
@@ -3481,6 +3607,10 @@ func RegisterAgentWorktrees(mux apicall.Mux, h AgentWorktreesEndpoints, gate api
 	mux.Handle(OpSetAgentSessionName.Pattern, gate(OpSetAgentSessionName, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.SetAgentSessionName(ctx, SetAgentSessionNameCall{c})
 		return a.isSetAgentSessionNameAnswer, err
+	}, options...)))
+	mux.Handle(OpClearAgentGoal.Pattern, gate(OpClearAgentGoal, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ClearAgentGoal(ctx, ClearAgentGoalCall{c})
+		return a.isClearAgentGoalAnswer, err
 	}, options...)))
 	mux.Handle(OpSetAgentProjects.Pattern, gate(OpSetAgentProjects, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
 		a, err := h.SetAgentProjects(ctx, SetAgentProjectsCall{c})

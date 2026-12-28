@@ -46,7 +46,7 @@ func TestEveryTerminalReportsItsDialogs(t *testing.T) {
 	}
 	led := render(CodingAgent.Start)
 	for _, want := range []string{`"PermissionRequest":[{"hooks"`, `"PostToolBatch":[`, `"SubagentStop":[`,
-		`{"matcher":"mcp__.*|WebFetch|AskUserQuestion|ExitPlanMode","hooks":[`, `"PreToolUse":[{"matcher":"Bash"`, `commandId=c || true"`} {
+		`{"matcher":"mcp__.*|WebFetch|AskUserQuestion|ExitPlanMode|Bash","hooks":[`, `"PreToolUse":[{"matcher":"Bash"`, `commandId=c || true"`} {
 		if !strings.Contains(led, want) {
 			t.Errorf("no %s in %s", want, led)
 		}

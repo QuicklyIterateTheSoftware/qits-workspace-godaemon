@@ -24,7 +24,7 @@ func (s *personSession) stops(types ...string) {
 
 func (s *personSession) sub(event, agent string) {
 	s.t.Helper()
-	s.hook(event, `"agent_id":"`+agent+`","tool_name":"Bash"`)
+	s.hook(event, `"agent_id":"`+agent+`","tool_name":"mcp__x__y"`)
 }
 
 // says tells the message id and wants it held for reason, or typed when that is "".
@@ -101,9 +101,9 @@ func TestASubagentsDialogHoldsAMessage(t *testing.T) {
 			s.asks()
 			// The shell ends and starts a turn; the dialog stays.
 			s.works()
+			s.sub("PostToolBatch", "")
 			s.stops("subagent")
 			s.sub("PostToolBatch", "b")
-			s.sub("PostToolBatch", "")
 			s.says("m1", apigen.AgentTurnResultReasonDialog.String())
 			s.hooks.ReportCurrent()
 			s.submitted()

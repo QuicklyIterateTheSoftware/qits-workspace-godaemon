@@ -515,6 +515,22 @@ func (a *WorkspaceAPI) SetAgentBlocked(_ context.Context, call apigen.SetAgentBl
 	return refusals[apigen.SetAgentBlockedAnswer]{400: apigen.SetAgentBlocked400, 404: apigen.SetAgentBlocked404}.of(apigen.SetAgentBlocked200(out), err)
 }
 
+func (a *WorkspaceAPI) ClearAgentGoal(_ context.Context, call apigen.ClearAgentGoalCall) (apigen.ClearAgentGoalAnswer, error) {
+	state, err := func() (none apigen.AgentGoalState, _ error) {
+		obj, err := objectOf(call.Body)
+		if err != nil {
+			return none, err
+		}
+		text, ok := objRequiredString(obj, "text")
+		if !ok || isJavaBlank(text) {
+			return none, badRequest("text is required and must be a string")
+		}
+		return a.runtime().ClearGoal(call.AgentID(), text)
+	}()
+	return refusals[apigen.ClearAgentGoalAnswer]{400: apigen.ClearAgentGoal400, 404: apigen.ClearAgentGoal404}.of(
+		apigen.ClearAgentGoal200(apigen.AgentGoalCleared{State: state}), err)
+}
+
 func (a *WorkspaceAPI) SetAgentSessionName(_ context.Context, call apigen.SetAgentSessionNameCall) (apigen.SetAgentSessionNameAnswer, error) {
 	kept, err := func() (string, error) {
 		obj, err := objectOf(call.Body)
