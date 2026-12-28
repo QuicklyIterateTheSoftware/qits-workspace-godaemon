@@ -271,6 +271,7 @@ type AgentRuntime struct {
 	spans          *telemetry.Spans
 	heldTurnRetry  time.Duration
 	onAgyReady     func(commandID, sessionID string)
+	onDialog       func(commandID string)
 	agyReadySettle time.Duration
 
 	messagePatience time.Duration
@@ -318,6 +319,8 @@ type AgentRuntimeConfig struct {
 	// prompt has produced PTY output and settled, so a synthetic SessionStart can clear the shown
 	// STARTING.
 	OnAgyReady func(commandID, sessionID string)
+	// OnDialog is called when a dialog of commandID has opened or ended: no frame may come that says so.
+	OnDialog func(commandID string)
 	// AgyReadySettle overrides DefaultAgyReadySettle when positive. It is also how long the input line
 	// has to stay on the screen before text is typed into it.
 	AgyReadySettle time.Duration
@@ -373,6 +376,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		spans:          cfg.Spans,
 		heldTurnRetry:  heldTurnRetry,
 		onAgyReady:     cfg.OnAgyReady,
+		onDialog:       cfg.OnDialog,
 		agyReadySettle: agyReadySettle,
 
 		messagePatience: DefaultMessagePatience,
@@ -1171,6 +1175,9 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		*activity.SessionID != agent.sessionID {
 		agent.sessionID = *activity.SessionID
 		r.writeMetadata(agent)
+	}
+	if agent != nil {
+		agent.person.tellDialog(commandID, &activity)
 	}
 	r.mu.Unlock()
 	activity.AgentID = S(agentID)

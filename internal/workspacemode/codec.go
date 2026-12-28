@@ -159,6 +159,9 @@ type AgentActivity struct {
 	AwaitingInput                                                  *bool
 	AgentID                                                        *string
 	BackgroundWork                                                 *bool
+	// DialogSince is since when, in epoch milliseconds, the harness shows a dialog that only a person can
+	// answer (qits-5596). Nil when none is open. The same dialog keeps its value.
+	DialogSince *int64
 
 	// Not sent. Seq numbers the hooks, and a replayed frame keeps its number; Prompt is a
 	// UserPromptSubmit's text. Notification is that hook's type.
@@ -370,6 +373,9 @@ func Encode(m Message) ([]byte, error) {
 		if m.BackgroundWork != nil {
 			w.boolean("backgroundWork", *m.BackgroundWork)
 		}
+		if m.DialogSince != nil {
+			w.num("dialogSince", *m.DialogSince)
+		}
 	case AgentBranchPushed:
 		w.str("agentId", m.AgentID)
 		w.str("repository", m.Repository)
@@ -560,6 +566,7 @@ func Decode(data []byte) (Message, error) {
 			AwaitingInput:  f.boolObj("awaitingInput"),
 			AgentID:        f.str("agentId"),
 			BackgroundWork: f.boolObj("backgroundWork"),
+			DialogSince:    f.longObj("dialogSince"),
 		}, nil
 	case TypeAgentBranch:
 		return AgentBranchPushed{
@@ -748,6 +755,15 @@ func (f jsonFields) longVal(key string) int64 {
 		return 0
 	}
 	return longOf(n)
+}
+
+func (f jsonFields) longObj(key string) *int64 {
+	n, ok := f.number(key)
+	if !ok {
+		return nil
+	}
+	v := longOf(n)
+	return &v
 }
 
 func (f jsonFields) requiredLong(key string) (int64, error) {

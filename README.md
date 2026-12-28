@@ -410,6 +410,7 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
 - The dialog has ended with the `PostToolBatch` or `SubagentStop` of the conversation that opened it, the main
   one's also with its `Stop`, and all with a `Stop` that lists no subagent. A turn that starts or ends beside a
   subagent's dialog says nothing: a background shell that ends starts one while the dialog stays open.
+- Since when a dialog is open is on the `agentActivity` frames (`dialogSince`, see below).
 - An Esc or Ctrl-C closes the main conversation's dialog, and no hook follows. So the daemon looks for these keys
   in the person's input, and at its own interrupt. Beside a subagent's dialog the key belongs to that one.
 - A dialog that opens between a text and its Enter gets no Enter. The text left in the input line is erased
@@ -460,6 +461,25 @@ A held message with an id names its `reason`: `STARTING`, `WORKING`, `DIALOG`, `
 `BACKGROUND_WORK` or `LINE_BUSY` (`docs/openapi.yml`, `AgentTurnResult`).
 
 All of this was seen in Claude Code 2.1.337 and 2.1.356. Check it again when hooks or dialogs change there.
+
+### Since when a dialog is open
+
+While a dialog is open, every `agentActivity` frame of its harness ends with `dialogSince`, in epoch milliseconds
+(`internal/workspacemode/shown_dialogs.go`, qits-5596). Without one the field is absent. The host makes the attention
+`DIALOG_OPEN` of it after 5 minutes, so it is left out where it is not sure that a dialog is still open.
+
+- It is the time of the oldest open dialog. When that one ends beside a younger one, the value changes.
+- When a dialog opens or ends, the command's last frame is sent again, because no hook may come that makes one.
+- Its end is the end described above, or earlier an Enter, a digit or an Esc of the person: an allowed command may run
+  for long before its `PostToolBatch`. Messages stay held until that hook.
+- **A dialog that only a `Notification` told of** counts from that hook on, and nothing says whose it is. So the next
+  `PostToolBatch` or `SubagentStop` ends the field, except the main conversation's once that has begun or ended a turn
+  since. If the dialog was another one's and is still open, the field is missing until the next `Notification`, and the
+  messages stay held all the same.
+- A `Notification` that is sent again after its dialog has ended has no `awaitingInput`: to a new connection it would
+  read as an open dialog.
+- Known rest: an answer over remote control presses no key here, so such a dialog ends with its hook only. A subagent
+  that is stopped at its dialog sends none: the field ends with the next `Stop` that lists no subagent.
 
 ## Pushing the agents' commits
 

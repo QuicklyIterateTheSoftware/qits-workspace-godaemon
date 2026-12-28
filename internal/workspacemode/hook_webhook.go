@@ -46,6 +46,10 @@ type HookWebhook struct {
 	logger               *slog.Logger
 	launches             http.HandlerFunc
 
+	// frames is held from the change of a command's last frame until it is sent, so that no older frame is
+	// sent after a newer one. It is taken before mu, and send must not come back here.
+	frames sync.Mutex
+
 	mu                  sync.Mutex
 	lastByCommand       map[string]AgentActivity
 	seenCommands        map[string]struct{}
@@ -285,9 +289,11 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	var toSend *AgentActivity
 	var forwardState string
 
+	h.frames.Lock()
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
+		h.frames.Unlock()
 		return false
 	}
 	if hookEvent != "Notification" {
@@ -326,6 +332,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 			h.armGraceLocked(commandID, verdict.grace, verdict.clearsInFlightOnExpir)
 		}
 		h.mu.Unlock()
+		h.frames.Unlock()
 		h.forward(commandID, forwardState)
 		return true
 	}
@@ -382,6 +389,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	h.mu.Unlock()
 
 	h.send(*toSend)
+	h.frames.Unlock()
 	h.forward(commandID, forwardState)
 	return true
 }
@@ -391,9 +399,11 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	if isJavaBlank(commandID) {
 		return
 	}
+	h.frames.Lock()
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
+		h.frames.Unlock()
 		return
 	}
 	h.cancelGraceLocked(commandID)
@@ -425,6 +435,7 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	h.mu.Unlock()
 
 	h.send(activity)
+	h.frames.Unlock()
 	h.forward(commandID, StateEnded)
 }
 
@@ -447,6 +458,8 @@ func (h *HookWebhook) InFlight(commandID string) bool {
 
 // ReportCurrent replays the last known AgentActivity for every still-tracked command.
 func (h *HookWebhook) ReportCurrent() {
+	h.frames.Lock()
+	defer h.frames.Unlock()
 	h.mu.Lock()
 	snapshot := make([]AgentActivity, 0, len(h.lastByCommand))
 	for _, act := range h.lastByCommand {
@@ -455,6 +468,19 @@ func (h *HookWebhook) ReportCurrent() {
 	h.mu.Unlock()
 	for _, act := range snapshot {
 		h.send(act)
+	}
+}
+
+// Report sends commandID's last frame again: send adds to it what has changed since, such as a dialog.
+func (h *HookWebhook) Report(commandID string) {
+	h.frames.Lock()
+	defer h.frames.Unlock()
+	h.mu.Lock()
+	last, ok := h.lastByCommand[commandID]
+	ok = ok && !h.closed
+	h.mu.Unlock()
+	if ok {
+		h.send(last)
 	}
 }
 
@@ -498,6 +524,8 @@ func (h *HookWebhook) cancelGraceLocked(commandID string) {
 }
 
 func (h *HookWebhook) graceExpired(commandID string, entry *graceEntry, clearOnExpiry bool) {
+	h.frames.Lock()
+	defer h.frames.Unlock()
 	h.mu.Lock()
 	if h.closed || h.graceTimers[commandID] != entry {
 		h.mu.Unlock()

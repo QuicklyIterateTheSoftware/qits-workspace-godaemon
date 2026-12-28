@@ -665,6 +665,7 @@ func (r *Runtime) wireAgents(
 		ReadyTimeout: r.cfg.AgentReadyTimeout,
 		InFlight:     r.harnessInFlight,
 		OnAgyReady:   r.synthesizeAgySessionStart,
+		OnDialog:     r.reportDialog,
 		Configs:      agentConfigs,
 		Plugins:      pluginServiceCache{svc: plugins},
 		Logger:       r.logger,
@@ -863,6 +864,12 @@ func (r *Runtime) commandIsClaude(commandID string) bool {
 func (r *Runtime) synthesizeAgySessionStart(commandID, sessionID string) {
 	if r.hooks != nil {
 		r.hooks.SyntheticSessionStart(commandID, sessionID)
+	}
+}
+
+func (r *Runtime) reportDialog(commandID string) {
+	if r.hooks != nil {
+		r.hooks.Report(commandID)
 	}
 }
 
