@@ -36,7 +36,7 @@ type stopVerdict struct {
 type HookWebhook struct {
 	port                 int
 	send                 func(Message)
-	onHook               func(commandID string, hook HarnessHook)
+	onHook               func(commandID string, hook HarnessHook) string
 	onActivity           func(commandID, state string)
 	backgroundShellGrace time.Duration
 	backgroundWorkGrace  time.Duration
@@ -69,8 +69,9 @@ type HookWebhook struct {
 type HookWebhookOptions struct {
 	Port int
 	Send func(Message)
-	// OnHook hears each hook once, before the harness gets its answer.
-	OnHook               func(commandID string, hook HarnessHook)
+	// OnHook hears each hook once, before the harness gets its answer. What it returns is the title that
+	// the answer gives the session, "" for none.
+	OnHook               func(commandID string, hook HarnessHook) string
 	OnActivity           func(commandID, state string)
 	BackgroundShellGrace time.Duration
 	BackgroundWorkGrace  time.Duration
@@ -88,6 +89,7 @@ type HookWebhookOptions struct {
 // main conversation.
 type HarnessHook struct {
 	Event, AgentID, Source, Notification, Prompt string
+	Title                                        string // the session's own one, not one that Claude Code made up
 	At                                           time.Time
 
 	// What a Stop tells of the background work. Subagents: one may still run. Unwatched: something
@@ -125,6 +127,7 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage,
 		Source:       rawJSONString(body, "source"),
 		Notification: rawJSONString(body, "notification_type"),
 		Prompt:       cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
+		Title:        rawJSONString(body, "session_title"),
 		At:           h.now(),
 		Subagents:    claude && mayHaveBackgroundAgent(body) || !claude && agyBackground(body),
 		Unwatched:    claude && unwatchedBackground(body),
@@ -187,9 +190,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 
 // Start binds and starts the loopback hook HTTP server.
 func (h *HookWebhook) Start() error {
-	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port, Launches: h.launches}, func(commandID string, body []byte) {
-		h.HandleRaw(commandID, body)
-	})
+	srv, err := httpapi.NewHooksServer(httpapi.HooksConfig{Port: h.port, Launches: h.launches}, h.HandleRaw)
 	if err != nil {
 		return err
 	}
@@ -214,13 +215,14 @@ func (h *HookWebhook) Port() int {
 	return srv.Port()
 }
 
-// HandleRaw parses a raw JSON hook webhook body and dispatches it to Handle.
-func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
+// HandleRaw parses a raw JSON hook webhook body and dispatches it to Handle. It returns the answer for the
+// harness, nil for an empty one.
+func (h *HookWebhook) HandleRaw(commandID string, raw []byte) []byte {
 	body := map[string]json.RawMessage{}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
 			h.logger.Debug("workspace-daemon dropped an undecodable hook payload", "err", err)
-			return
+			return nil
 		}
 		if body == nil {
 			body = map[string]json.RawMessage{}
@@ -230,15 +232,17 @@ func (h *HookWebhook) HandleRaw(commandID string, raw []byte) {
 	if hookEvent == "" {
 		hookEvent = rawJSONString(body, "hookEventName")
 	}
-	h.Handle(hookEvent, body, commandID)
+	return titleAnswer(hookEvent, h.Handle(hookEvent, body, commandID))
 }
 
-// Handle maps one hook event payload to an AgentActivity frame and relays it.
-func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) {
+// Handle maps one hook event payload to an AgentActivity frame and relays it. It returns the title that the
+// answer gives the session, "" for none.
+func (h *HookWebhook) Handle(hookEvent string, body map[string]json.RawMessage, commandID string) string {
 	if !isJavaBlank(commandID) && isAgyPayload(body) && h.observeAgy(hookEvent, body, commandID) {
-		return
+		return ""
 	}
-	h.handle(hookEvent, body, commandID, false)
+	_, title := h.handle(hookEvent, body, commandID, false)
+	return title
 }
 
 // SyntheticSessionStart emits an IDLE SessionStart frame for commandID only if no hook has been
@@ -255,22 +259,23 @@ func (h *HookWebhook) SyntheticSessionStart(commandID, sessionID string) bool {
 			body["session_id"] = raw
 		}
 	}
-	return h.handle("SessionStart", body, commandID, true)
+	handled, _ := h.handle("SessionStart", body, commandID, true)
+	return handled
 }
 
-func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, synthetic bool) bool {
+func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, commandID string, synthetic bool) (handled bool, title string) {
 	if isJavaBlank(commandID) {
-		return false
+		return false, title
 	}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return false
+		return false, title
 	}
 	if synthetic {
 		if _, seen := h.seenCommands[commandID]; seen {
 			h.mu.Unlock()
-			return false
+			return false, title
 		}
 	}
 	if hookEvent != "" {
@@ -280,16 +285,16 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 
 	claude := h.isClaudeCommand(commandID, body)
 	if h.onHook != nil && !synthetic {
-		h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
+		title = h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
 	}
 	state := mapHookState(hookEvent)
 	if state == "" {
-		return true
+		return true, title
 	}
 	// A compaction also happens in the middle of a turn, and no other hook of that turn says BUSY
 	// again: read as IDLE, the agent's container is replaced while it works (qits-5433).
 	if hookEvent == "SessionStart" && rawJSONString(body, "source") == "compact" {
-		return true
+		return true, title
 	}
 
 	var toSend *AgentActivity
@@ -300,7 +305,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	if h.closed {
 		h.mu.Unlock()
 		h.frames.Unlock()
-		return false
+		return false, title
 	}
 	if hookEvent != "Notification" {
 		h.cancelGraceLocked(commandID)
@@ -344,7 +349,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		h.mu.Unlock()
 		h.frames.Unlock()
 		h.forward(commandID, forwardState)
-		return true
+		return true, title
 	}
 
 	var awaiting *bool
@@ -401,7 +406,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	h.send(*toSend)
 	h.frames.Unlock()
 	h.forward(commandID, forwardState)
-	return true
+	return true, title
 }
 
 // Killed relays the terminal end of an agent that died without firing a hook.

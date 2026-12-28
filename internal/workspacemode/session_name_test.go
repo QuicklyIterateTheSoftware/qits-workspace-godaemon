@@ -55,9 +55,9 @@ func TestOnlyTheNewestNameWaitsAndANoticeGoesFirst(t *testing.T) {
 	s.submitted()
 	s.idles()
 	s.submitted("notice")
-	s.works()
+	s.prompts("one", "qits-12 Fix the login")
 	s.idles()
-	s.submitted("notice", "/rename qits-12 Fix the login")
+	s.submitted("notice")
 }
 
 func TestANameWaitsForDraftsAndDialogs(t *testing.T) {
@@ -69,12 +69,13 @@ func TestANameWaitsForDraftsAndDialogs(t *testing.T) {
 	s.name("one 1/3")
 	s.submitted()
 	s.types(" done\r")
-	s.works()
+	s.prompts("one", "one 1/3")
 	s.asks()
+	s.name("one 2/3")
 	s.submitted("half done")
 	s.types("y\r")
 	s.idles()
-	s.submitted("half done", "y", "/rename one 1/3")
+	s.submitted("half done", "y", "/rename one 2/3")
 }
 
 func TestARenameWithoutItsEnterIsReplaced(t *testing.T) {
@@ -99,14 +100,14 @@ func TestARenameWithoutItsEnterIsReplaced(t *testing.T) {
 		s.idles()
 		s.submitted("/rename one")
 	})
-	t.Run("by a notice, and typed after it", func(t *testing.T) {
+	t.Run("by a notice, whose hook is answered with the name", func(t *testing.T) {
 		s := left(t)
 		s.turn("notice", true)
 		s.idles()
 		s.submitted("notice")
-		s.works()
+		s.prompts("one", "one 1/3")
 		s.idles()
-		s.submitted("notice", "/rename one 1/3")
+		s.submitted("notice")
 	})
 }
 
@@ -139,9 +140,11 @@ func TestNoNameIsTypedBehindAnUnheardMessage(t *testing.T) {
 	s.name("one 1/3")
 	s.idles()
 	s.submitted("carry on")
-	s.hook("UserPromptSubmit", `"prompt":"carry on"`)
+	s.answers(`{"hook_event_name":"UserPromptSubmit","prompt":"carry on","session_title":"one"}`, "one 1/3")
 	s.idles()
-	s.submitted("carry on", "/rename one 1/3")
+	s.submitted("carry on")
+	s.name("one 2/3") // the message is taken, so nothing holds it
+	s.submitted("carry on", "/rename one 2/3")
 }
 
 func TestTheLaunchCarriesTheName(t *testing.T) {

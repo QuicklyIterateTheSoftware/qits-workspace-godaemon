@@ -133,8 +133,8 @@ func TestAResumeWithAnOpeningPromptIsNamedAtItsEnd(t *testing.T) {
 	}
 }
 
-// An ad-hoc agent's name takes another way, personTurns, which waits for the same end.
-func TestAnAdhocResumeWithAnOpeningPromptIsNamedAtItsEnd(t *testing.T) {
+// An ad-hoc agent gets its name with the hook of that prompt, so nothing is typed.
+func TestAnAdhocResumeWithAnOpeningPromptIsNamedByItsHook(t *testing.T) {
 	s := &told{t: t}
 	s.rt, s.hooks, s.pty = ptyRuntime(t, func(*AgentRuntime, AgentActivity) {})
 	s.rt.heldTurnRetry = 10 * time.Millisecond
@@ -162,5 +162,11 @@ func TestAnAdhocResumeWithAnOpeningPromptIsNamedAtItsEnd(t *testing.T) {
 	s.entered("")
 	s.prompt("carry on")
 	s.stop()
-	s.entered("/rename one 1/2")
+	time.Sleep(4 * codingagents.SubmitPause)
+	s.entered("")
+	s.rt.mu.Lock()
+	defer s.rt.mu.Unlock()
+	if carried := s.rt.agents["one"].carriedName; carried != "one 1/2" {
+		t.Fatalf("carried %q", carried)
+	}
 }

@@ -137,8 +137,9 @@ func NewAPIServer(cfg APIConfig, handler http.Handler) (*Server, error) {
 }
 
 // NewHooksServer constructs the loopback-only (127.0.0.1) hook webhook server
-// serving POST /hooks/claude-code?commandId=<id>.
-func NewHooksServer(cfg HooksConfig, handler func(commandID string, body []byte)) (*Server, error) {
+// serving POST /hooks/claude-code?commandId=<id>. What handler returns is the answer, as JSON; nil is an
+// empty one.
+func NewHooksServer(cfg HooksConfig, handler func(commandID string, body []byte) []byte) (*Server, error) {
 	port := cfg.Port
 	if port == 0 {
 		port = DefaultHooksPort
@@ -171,10 +172,15 @@ func NewHooksServer(cfg HooksConfig, handler func(commandID string, body []byte)
 			return
 		}
 
+		var answer []byte
 		if handler != nil {
-			handler(commandID, body)
+			answer = handler(commandID, body)
+		}
+		if len(answer) > 0 {
+			w.Header().Set("Content-Type", "application/json")
 		}
 		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(answer)
 	})
 
 	addr := net.JoinHostPort(DefaultBindAddress, strconv.Itoa(port))

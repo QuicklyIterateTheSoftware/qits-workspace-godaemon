@@ -229,6 +229,7 @@ type runtimeAgent struct {
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
 	carriedName string
+	given       givenTitle
 }
 
 type agentMetadata struct {
