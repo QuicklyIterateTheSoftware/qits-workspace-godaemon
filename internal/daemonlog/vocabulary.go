@@ -12,6 +12,7 @@ const (
 	ConnectionFailed     Reason = "connection_failed"
 	GitConfigTampered    Reason = "git_config_tampered"
 	GitFailed            Reason = "git_failed"
+	HarnessError         Reason = "harness_error"
 	InputNotTaken        Reason = "input_not_taken"
 	InvalidInput         Reason = "invalid_input"
 	InvalidText          Reason = "invalid_text"

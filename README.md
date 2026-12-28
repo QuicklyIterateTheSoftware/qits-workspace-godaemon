@@ -558,6 +558,23 @@ While a dialog is open, every `agentActivity` frame of its harness ends with `di
 - Known rest: an answer over remote control presses no key here, so such a dialog ends with its hook only. A subagent
   that is stopped at its dialog sends none: the field ends with the next `Stop` that lists no subagent.
 
+### A usage limit (qits-5718)
+
+A harness that stops at a usage limit of its provider waits for the reset (`internal/workspacemode/usage_limit.go`).
+Until then each `agentActivity` frame of it has `"usageLimit":{"since":…,"resetsAt":…,"window":"WEEKLY"}` (epoch
+milliseconds; `window` is `FIVE_HOUR` or `WEEKLY`; `resetsAt` and `window` are absent when they are not known). For typing it
+is an open dialog: Claude Code may show a menu, one row of which spends credits. A message is `HELD` with `DIALOG`.
+
+- **Claude Code**: a `StopFailure` with `rate_limit` whose turn has a line with `isApiErrorMessage` and
+  `apiError: usage_limit_reached` at the end of the session file. Its `quotaLimits` has the reset and the window.
+- **Antigravity**: a `Stop` with the `terminationReason` `ERROR` whose `error` names a quota. It has no reset time here.
+  Any other error is `"stoppedOnError":true` on the frame: qits-workspaces compares it with the limits it knows. The text
+  of each error is once in the container's own log, without addresses, paths and long words: no real one is known yet.
+- **It ends** with a `Stop` that ended well, a prompt hook at or after the reset, the `Notification`
+  `quota_auto_resume_fired`, and the end of the harness. A prompt before the reset is a notice of background work.
+- `quota_auto_resume_fired`, `_stale` and `_disabled` are no dialog and no wait for input. The first one makes a BUSY frame when
+  it ends the wait; the others make none.
+
 ## Pushing the agents' commits
 
 `internal/workspacemode/origin_sync.go` pushes what the agents commit. A push that succeeds is reported

@@ -48,6 +48,9 @@ type personTurns struct {
 	before inputLine // when the first of those dialogs opened
 	dialog bool      // one that only a Notification told of, seconds after it opened; whose it is, is not known
 	shown  shownDialogs
+	// limited: the harness waits for the reset of a usage limit, and may show a menu of it (usage_limit.go). For
+	// typing that is an open dialog.
+	limited bool
 
 	idle       bool      // the turn of the main conversation has ended
 	interrupts uint64    // commands.Interrupts, as far as it was looked at
@@ -185,7 +188,7 @@ func (r *AgentRuntime) DialogOpen(commandID string) bool {
 	}
 	r.interruptedLocked(agent, commandID)
 	p := &agent.person
-	return !r.terminalTurns.IsStarted(commandID) || p.hooked == commandID && p.dialogOpen()
+	return !r.terminalTurns.IsStarted(commandID) || p.hooked == commandID && (p.limited || p.dialogOpen())
 }
 
 // FreePrompt is commands.TerminalWatch's. It says nothing of an open dialog: that still holds a turn.
@@ -201,7 +204,7 @@ func (r *AgentRuntime) FreePrompt(commandID string) {
 	defer p.line.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p.dialogOpen() { // the keys since it opened may be meant for it
+	if p.limited || p.dialogOpen() { // the keys since it opened may be meant for it
 		return
 	}
 	r.registry.MarkDraft(commandID, false)
@@ -346,7 +349,7 @@ func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) strin
 		return apigen.AgentTurnResultReasonStarting.String()
 	case p.hooked != commandID:
 		return ""
-	case p.dialogOpen(), time.Since(p.closed) < codingagents.SubmitPause: // an ESC and a character at once are another key
+	case p.limited, p.dialogOpen(), time.Since(p.closed) < codingagents.SubmitPause: // an ESC and a character at once are another key
 		return apigen.AgentTurnResultReasonDialog.String()
 	case len(p.asking) > 0:
 		return apigen.AgentTurnResultReasonWorking.String()
@@ -363,6 +366,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		p.background = true
 		p.idle, p.interrupts = false, r.registry.Interrupts(commandID)
 	}
+	p.limited = hook.Limited
 	r.interruptedLocked(agent, commandID) // it came before this hook
 	cmd, _ := r.store.Find(commandID)
 	claude := isClaude(cmd)
@@ -391,6 +395,10 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		r.askedLocked(p, commandID, hook.AgentID)
 		return
 	case "Notification":
+		if hook.Resumed { // its turn goes on, as after a UserPromptSubmit
+			p.background, p.away, p.idle, p.atPrompt = true, away, false, ""
+			return
+		}
 		// It comes 6 s after a dialog opened, and does not say whose that is.
 		if hook.Notification != "permission_prompt" && hook.Notification != "elicitation_dialog" {
 			return
@@ -549,7 +557,7 @@ func (r *AgentRuntime) inputLineLocked(p *personTurns, commandID string) inputLi
 func (r *AgentRuntime) atPromptLocked(agent *runtimeAgent, commandID string) bool {
 	cmd, p := r.runningLocked(agent), &agent.person
 	return !r.closed && r.agents[agent.agentID] == agent && cmd != nil && cmd.ID == commandID &&
-		p.atPrompt == commandID && p.keys == r.registry.OtherKeys(commandID) && !p.asks()
+		p.atPrompt == commandID && p.keys == r.registry.OtherKeys(commandID) && !p.asks() && !p.limited
 }
 
 // personHoldsLocked is why a turn is not typed into the running commandID.
@@ -558,7 +566,7 @@ func (r *AgentRuntime) personHoldsLocked(agent *runtimeAgent, commandID string) 
 	switch {
 	case p.hooked != commandID:
 		return apigen.AgentTurnResultReasonStarting.String()
-	case p.dialogOpen():
+	case p.limited, p.dialogOpen():
 		return apigen.AgentTurnResultReasonDialog.String()
 	case r.inputLineLocked(p, commandID).draft:
 		return apigen.AgentTurnResultReasonDraft.String()

@@ -95,7 +95,7 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
 			idle()
 		}
-	case event == "UserPromptSubmit", event == "PreInvocation":
+	case event == "UserPromptSubmit", event == "PreInvocation", activity.Notification == quotaResumed:
 		h.idleSince = time.Time{}
 	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
 		idle()

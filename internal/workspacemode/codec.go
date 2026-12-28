@@ -150,6 +150,14 @@ type GitStatus struct {
 	Head        *string
 }
 
+// UsageLimit is a stop at a usage limit. The times are epoch milliseconds. ResetsAt and Window, FIVE_HOUR or WEEKLY,
+// are nil when the harness does not say them.
+type UsageLimit struct {
+	Since    int64
+	ResetsAt *int64
+	Window   *string
+}
+
 // AgentActivity carries a coding agent's hook or daemon-synthesized kill event.
 type AgentActivity struct {
 	CommandID, SessionID, State, HookEvent, Source, TranscriptPath *string
@@ -162,6 +170,10 @@ type AgentActivity struct {
 	// DialogSince is since when, in epoch milliseconds, the harness shows a dialog that only a person can
 	// answer (qits-5596). Nil when none is open. The same dialog keeps its value.
 	DialogSince *int64
+	// UsageLimit is there while the harness waits for the reset of a usage limit at which it stopped (qits-5718).
+	UsageLimit *UsageLimit
+	// StoppedOnError: the turn ended with an error that names no quota. qits-workspaces knows whether a limit is used up.
+	StoppedOnError bool
 
 	// Not sent. Seq numbers the hooks, and a replayed frame keeps its number; Prompt is a
 	// UserPromptSubmit's text. Notification is that hook's type.
@@ -376,6 +388,21 @@ func Encode(m Message) ([]byte, error) {
 		if m.DialogSince != nil {
 			w.num("dialogSince", *m.DialogSince)
 		}
+		if l := m.UsageLimit; l != nil {
+			in := &jsonWriter{b: []byte{'{'}}
+			in.num("since", l.Since)
+			if l.ResetsAt != nil {
+				in.num("resetsAt", *l.ResetsAt)
+			}
+			if l.Window != nil {
+				in.str("window", l.Window)
+			}
+			w.key("usageLimit")
+			w.b = append(append(w.b, in.b...), '}')
+		}
+		if m.StoppedOnError {
+			w.boolean("stoppedOnError", true)
+		}
 	case AgentBranchPushed:
 		w.str("agentId", m.AgentID)
 		w.str("repository", m.Repository)
@@ -567,6 +594,8 @@ func Decode(data []byte) (Message, error) {
 			AgentID:        f.str("agentId"),
 			BackgroundWork: f.boolObj("backgroundWork"),
 			DialogSince:    f.longObj("dialogSince"),
+			UsageLimit:     f.usageLimit("usageLimit"),
+			StoppedOnError: f.boolVal("stoppedOnError"),
 		}, nil
 	case TypeAgentBranch:
 		return AgentBranchPushed{
@@ -764,6 +793,19 @@ func (f jsonFields) longObj(key string) *int64 {
 	}
 	v := longOf(n)
 	return &v
+}
+
+// usageLimit is nil for anything but an object that says since when.
+func (f jsonFields) usageLimit(key string) *UsageLimit {
+	raw, ok := f.raw(key)
+	if !ok {
+		return nil
+	}
+	var in jsonFields
+	if json.Unmarshal(raw, &in) != nil || in.longVal("since") <= 0 {
+		return nil
+	}
+	return &UsageLimit{Since: in.longVal("since"), ResetsAt: in.longObj("resetsAt"), Window: in.str("window")}
 }
 
 func (f jsonFields) requiredLong(key string) (int64, error) {

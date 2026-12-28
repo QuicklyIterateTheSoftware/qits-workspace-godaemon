@@ -35,7 +35,7 @@ const (
 // handOver gives the main conversation the agent's message with the answer to hook, if the session has not
 // taken it. It returns "" when there is nothing to give, or when that is not sure in time.
 func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook HarnessHook) (context, notice string) {
-	if hook.Event != "UserPromptSubmit" || hook.AgentID != "" {
+	if hook.Event != "UserPromptSubmit" || hook.AgentID != "" || hook.Limited { // that turn stops at the limit again
 		return "", ""
 	}
 	r.mu.Lock()

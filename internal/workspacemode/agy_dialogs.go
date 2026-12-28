@@ -87,7 +87,7 @@ func (h *HookWebhook) observeAgy(event string, body map[string]json.RawMessage, 
 	in := agyConversation{commandID, agent}
 	tell := func(event string) {
 		if h.onHook != nil {
-			h.onHook(commandID, HarnessHook{Event: event, AgentID: agent, At: h.now()})
+			h.onHook(commandID, HarnessHook{Event: event, AgentID: agent, At: h.now(), Limited: h.limitedNow(commandID)})
 		}
 	}
 	var call struct{ ID, Name string }
