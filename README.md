@@ -437,7 +437,8 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
 - A login that Antigravity does not read counts as none, so nothing is started on it (`agyLogin`, qits-5626): a token
   that is not nested, no `auth_method`, or in a stand-in of qits-egress another one than `consumer`. The same goes for one
   beside `antigravity-oauth-token-unified-session`, an empty file of the newer sign-in: while it is there, `agy` does not
-  look at `antigravity-oauth-token`.
+  look at `antigravity-oauth-token`. When the file looks right, `agy models` is asked too, before each start, for at most
+  5 seconds: signed out it says so at once, and then nothing is started. No answer in time leaves it at the file.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
