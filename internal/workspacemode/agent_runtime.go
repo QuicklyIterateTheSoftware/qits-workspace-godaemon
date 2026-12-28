@@ -1187,15 +1187,29 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.heardLocked(agent, commandID, activity)
 	}
 	// Only the agent's present command tells its session: a late hook of an older one names the old session.
+	var switchedPrev, switchedNext, switchedHarness string
 	if agent != nil && (commandID == agent.commandID || commandID == agent.launching) && V(activity.SessionID) != "" &&
 		*activity.SessionID != agent.sessionID {
+		prev := agent.sessionID
 		agent.sessionID = *activity.SessionID
 		r.writeMetadata(agent)
+		if prev != "" && !agent.adhoc {
+			switchedPrev, switchedNext, switchedHarness = prev, agent.sessionID, agent.harness.String()
+		}
 	}
 	if agent != nil {
 		agent.person.tellDialog(commandID, &activity)
 	}
 	r.mu.Unlock()
+	if switchedPrev != "" {
+		r.logger.Error("an agent's harness switched to another conversation",
+			"reason", daemonlog.SessionLost,
+			"agentId", agentID,
+			"commandId", commandID,
+			"harness", switchedHarness,
+			"previousSessionId", switchedPrev,
+			"sessionId", switchedNext)
+	}
 	activity.AgentID = S(agentID)
 	return activity
 }
@@ -1355,6 +1369,9 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	if parsed, ok := codingagents.ParseAgentType(cmd.AgentType); ok {
 		agent.harness = parsed
 	}
+	if !resume {
+		agent.sessionID = ""
+	}
 	if cur := cmd.CurrentSession(); cur != nil && cur.SessionID != "" {
 		agent.sessionID = cur.SessionID
 	}
@@ -1366,6 +1383,11 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		}
 	}
 	agent.carriedName = carried
+	agent.person.remoteControl = ""
+	if agent.adhoc && agent.harness == apigen.AgentTypeAgy && cmd.Kind == apigen.CommandKindTerminal &&
+		!resume && !isJavaBlank(opening) && !r.terminalTurns.Holds(cmd.ID) {
+		agent.person.remoteControl = cmd.ID
+	}
 	r.writeMetadata(agent)
 	if said != nil {
 		said.gated = r.terminalTurns.Holds(cmd.ID)

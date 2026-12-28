@@ -160,7 +160,7 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 		return entered
 	}
 	c.registry.SetLeft(commandID, "")
-	if strings.HasPrefix(text, RenameCommand) {
+	if strings.HasPrefix(text, RenameCommand) || text == RemoteControlCommand {
 		time.Sleep(SubmitPause) // the harness takes the command before the next text comes
 	}
 	return commands.GuardedInputWritten
