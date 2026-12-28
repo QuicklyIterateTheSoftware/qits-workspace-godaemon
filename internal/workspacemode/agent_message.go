@@ -95,7 +95,7 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
 			idle()
 		}
-	case event == "UserPromptSubmit", event == "PreInvocation":
+	case event == "UserPromptSubmit", event == "PreInvocation", activity.Notification == quotaResumed:
 		h.idleSince = time.Time{}
 	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
 		idle()
@@ -191,6 +191,10 @@ func (r *AgentRuntime) sayLocked(agentID, id, text string, goal bool) (AgentTurn
 		return r.toldLocked(agent, m, ""), nil
 	}
 
+	if m.state == apigen.AgentMessageStateHeld.String() && agent.holdsMessages() {
+		r.queueLocked(agent, m)
+		return r.toldLocked(agent, m, apigen.AgentTurnResultReasonNotificationsBlocked.String()), nil
+	}
 	cmd := r.runningLocked(agent)
 	if cmd == nil {
 		return r.openWithLocked(agent, m)
@@ -443,7 +447,7 @@ func (r *AgentRuntime) sayAgainLocked(agent *runtimeAgent, m *agentMessage, comm
 				return false
 			}
 		}
-		if !m.goal && agent.person.missedLately(commandID) || !r.atPromptLocked(agent, commandID) {
+		if agent.holdsMessages() || !m.goal && agent.person.missedLately(commandID) || !r.atPromptLocked(agent, commandID) {
 			return false
 		}
 		if m.turn == nil { // it opened the session

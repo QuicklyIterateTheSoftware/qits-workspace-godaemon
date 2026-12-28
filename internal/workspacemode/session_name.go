@@ -45,9 +45,9 @@ func (r *AgentRuntime) SetSessionName(agentID, name string) (string, error) {
 	return name, nil
 }
 
-// renameSoonLocked types a name that waits, now if it can be, off the caller's goroutine.
+// renameSoonLocked types a name or deferred /remote-control that waits, now if it can be, off the caller's goroutine.
 func (r *AgentRuntime) renameSoonLocked(agent *runtimeAgent) {
-	if len(agent.person.held) == 0 && r.renameWaitsLocked(agent) {
+	if len(agent.person.held) == 0 && (r.renameWaitsLocked(agent) || r.remoteControlWaitsLocked(agent)) {
 		go r.typeHeld(agent)
 	}
 	r.retryHeldLocked(agent)

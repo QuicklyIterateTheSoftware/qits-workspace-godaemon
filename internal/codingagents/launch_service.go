@@ -83,6 +83,9 @@ type interactiveName struct {
 	// opening: the launch gave a first prompt whose turn has not begun. The harness says that it is idle just
 	// before that, and a /rename typed then can be lost (qits-5619).
 	opening bool
+	// remoteControlPending: fresh interactive Antigravity launch with -i omitted --remote-control to avoid
+	// the double-conversation startup race; /remote-control is typed once the opening turn ends (qits-5678).
+	remoteControlPending bool
 }
 
 // PinnedSession holds a launch's pre-generated command id and optional initial session ref.
@@ -313,7 +316,25 @@ func (s *AgentLaunchService) retarget(commandID string, sess *interactiveName) b
 func (s *AgentLaunchService) deliverRename(commandID string, sess *interactiveName) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if sess.pending == "" || sess.state != "IDLE" || sess.opening {
+	if sess.state != "IDLE" || sess.opening {
+		return true
+	}
+	if sess.remoteControlPending {
+		switch s.commands.SendKeystrokesUnlessDraft(commandID, RemoteControlCommand) {
+		case commands.GuardedInputWritten:
+			sess.remoteControlPending = false
+		case commands.GuardedInputHeldForDraft, commands.GuardedInputHeldForDialog:
+			return true
+		default:
+			s.mu.Lock()
+			if s.renameableInteractive[commandID] == sess {
+				delete(s.renameableInteractive, commandID)
+			}
+			s.mu.Unlock()
+			return false
+		}
+	}
+	if sess.pending == "" {
 		return true
 	}
 	switch s.commands.SendKeystrokesUnlessDraft(commandID, RenameCommand+sess.pending) {
@@ -516,10 +537,11 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	named := rendered.Record.RemoteControlName != "" || cfg.RemoteControl && NamedOnlyByRename(agentType)
 	if named && !req.PersonLed {
 		tracked = &interactiveName{
-			entityKey:  entityKey,
-			surfaceKey: surface.String(),
-			carried:    rendered.Record.RemoteControlName,
-			opening:    prompt != "",
+			entityKey:            entityKey,
+			surfaceKey:           surface.String(),
+			carried:              rendered.Record.RemoteControlName,
+			opening:              prompt != "",
+			remoteControlPending: agentType == apigen.AgentTypeAgy && cfg.RemoteControl && req.ResumeSessionID == "" && prompt != "" && !tooLong,
 		}
 		s.mu.Lock()
 		if s.hostName != "" && req.ResumeSessionID != "" {

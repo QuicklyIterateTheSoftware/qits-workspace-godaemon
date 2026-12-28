@@ -35,7 +35,7 @@ const (
 // handOver gives the main conversation the agent's message with the answer to hook, if the session has not
 // taken it. It returns "" when there is nothing to give, or when that is not sure in time.
 func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook HarnessHook) (context, notice string) {
-	if hook.Event != "UserPromptSubmit" || hook.AgentID != "" {
+	if hook.Event != "UserPromptSubmit" || hook.AgentID != "" || hook.Limited { // that turn stops at the limit again
 		return "", ""
 	}
 	r.mu.Lock()
@@ -90,7 +90,7 @@ func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook Harn
 // it m, as far as is known without a new look into the session file.
 func (r *AgentRuntime) handsOverLocked(agent *runtimeAgent, m *agentMessage, commandID string, hook HarnessHook) bool {
 	cmd := r.runningLocked(agent)
-	if m == nil || m.goal || m.giving || m.queued || m.state == apigen.AgentMessageStateTaken.String() ||
+	if m == nil || agent.holdsMessages() || m.goal || m.giving || m.queued || m.state == apigen.AgentMessageStateTaken.String() ||
 		cmd == nil || cmd.ID != commandID || cmd.Kind != apigen.CommandKindTerminal || !isClaude(*cmd) ||
 		len(utf16.Encode([]rune(handOverIntro+m.text))) > maxHookText || transcript.ContainsText(hook.Prompt, m.text) {
 		return false

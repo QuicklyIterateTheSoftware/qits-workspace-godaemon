@@ -224,14 +224,16 @@ type runtimeAgent struct {
 	restoredFiles    int
 	restoredBytes    int64
 	adhoc            bool
-	person           personTurns
-	hooks            map[string]*harnessHooks // by command
-	message          *agentMessage
-	lastTaken        string // the id of the last message that a session took, also on disk
-	lastTakenAt      string
-	unconfirmed      bool   // it was logged that nothing confirms this harness's messages
-	lastGoal         string // the platform's last one that was typed, to tell it from a person's
-	personGoal       string // the command in which the person set a goal
+	// notificationsBlocked: the person holds every platform message, also on disk (notification_block.go).
+	notificationsBlocked bool
+	person               personTurns
+	hooks                map[string]*harnessHooks // by command
+	message              *agentMessage
+	lastTaken            string // the id of the last message that a session took, also on disk
+	lastTakenAt          string
+	unconfirmed          bool   // it was logged that nothing confirms this harness's messages
+	lastGoal             string // the platform's last one that was typed, to tell it from a person's
+	personGoal           string // the command in which the person set a goal
 	// sessionName is what the session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
@@ -252,6 +254,8 @@ type agentMetadata struct {
 	LastTakenAt   string  `json:"lastTakenAt,omitempty"`
 	SessionName   string  `json:"sessionName,omitempty"`
 	Project       string  `json:"project,omitempty"`
+
+	NotificationsBlocked bool `json:"notificationsBlocked,omitempty"`
 }
 
 // AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
@@ -521,6 +525,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	if !ok {
 		agent.lastTaken, agent.lastTakenAt = stored.LastTaken, stored.LastTakenAt
 		agent.carriedName = stored.SessionName
+		agent.notificationsBlocked = stored.NotificationsBlocked
 	}
 	agent.standing = req.Standing
 	agent.adhoc = req.Adhoc
@@ -642,14 +647,20 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		return started, err
 	}
 	opening, carried := said.text, said
-	if said.state == apigen.AgentMessageStateTaken.String() {
+	switch {
+	case said.state == apigen.AgentMessageStateTaken.String():
+		opening, carried = "", nil
+	case agent.holdsMessages():
+		r.queueLocked(agent, said)
 		opening, carried = "", nil
 	}
 	started, err := r.launchLocked(ctx, agent, opening, carried)
 	if err != nil {
 		return AgentStarted{}, err
 	}
-	agent.person.held = slices.DeleteFunc(agent.person.held, func(t *heldTurn) bool { return t == said.turn })
+	if carried != nil {
+		agent.person.held = slices.DeleteFunc(agent.person.held, func(t *heldTurn) bool { return t == said.turn })
+	}
 	started.InstructionState = said.state
 	started.Missing = missing
 	return started, nil
@@ -787,6 +798,9 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 	cmd := r.runningLocked(agent)
 	if err := r.chatStoppingLocked(cmd); err != nil {
 		return AgentTurnResult{}, err
+	}
+	if agent.holdsMessages() {
+		return r.holdTurnLocked(agent, text), nil
 	}
 	if agent.adhoc && cmd != nil && cmd.Kind == apigen.CommandKindTerminal {
 		return r.personTurn(agent, cmd, text), nil
@@ -1200,15 +1214,29 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 		r.heardLocked(agent, commandID, activity)
 	}
 	// Only the agent's present command tells its session: a late hook of an older one names the old session.
+	var switchedPrev, switchedNext, switchedHarness string
 	if agent != nil && (commandID == agent.commandID || commandID == agent.launching) && V(activity.SessionID) != "" &&
 		*activity.SessionID != agent.sessionID {
+		prev := agent.sessionID
 		agent.sessionID = *activity.SessionID
 		r.writeMetadata(agent)
+		if prev != "" && !agent.adhoc {
+			switchedPrev, switchedNext, switchedHarness = prev, agent.sessionID, agent.harness.String()
+		}
 	}
 	if agent != nil {
 		agent.person.tellDialog(commandID, &activity)
 	}
 	r.mu.Unlock()
+	if switchedPrev != "" {
+		r.logger.Error("an agent's harness switched to another conversation",
+			"reason", daemonlog.SessionLost,
+			"agentId", agentID,
+			"commandId", commandID,
+			"harness", switchedHarness,
+			"previousSessionId", switchedPrev,
+			"sessionId", switchedNext)
+	}
 	activity.AgentID = S(agentID)
 	return activity
 }
@@ -1368,6 +1396,9 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	if parsed, ok := codingagents.ParseAgentType(cmd.AgentType); ok {
 		agent.harness = parsed
 	}
+	if !resume {
+		agent.sessionID = ""
+	}
 	if cur := cmd.CurrentSession(); cur != nil && cur.SessionID != "" {
 		agent.sessionID = cur.SessionID
 	}
@@ -1379,6 +1410,11 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		}
 	}
 	agent.carriedName = carried
+	agent.person.remoteControl = ""
+	if agent.adhoc && agent.harness == apigen.AgentTypeAgy && cmd.Kind == apigen.CommandKindTerminal &&
+		!resume && !isJavaBlank(opening) && !r.terminalTurns.Holds(cmd.ID) {
+		agent.person.remoteControl = cmd.ID
+	}
 	r.writeMetadata(agent)
 	if said != nil {
 		said.gated = r.terminalTurns.Holds(cmd.ID)
@@ -1664,6 +1700,8 @@ func (r *AgentRuntime) writeMetadata(agent *runtimeAgent) {
 		LastTakenAt:   agent.lastTakenAt,
 		SessionName:   agent.carriedName,
 		Project:       agent.project,
+
+		NotificationsBlocked: agent.notificationsBlocked,
 	}
 	raw, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {

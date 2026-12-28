@@ -130,19 +130,50 @@ func TestAgyCodeAgentStartRunChatAndValidation(t *testing.T) {
 		t.Fatalf("Chat script = %q, want %q", chatSpec.Script, wantChat)
 	}
 
-	// Interactive Start with Remote Control enabled emits boolean --remote-control (no name argument).
-	rcStartSpec, err := NewAgyCodeAgent().
+	// Fresh interactive Start with Remote Control and an opening prompt omits --remote-control
+	// (typed via /remote-control once idle to avoid the fresh -i race, qits-5678).
+	rcStartWithPromptSpec, err := NewAgyCodeAgent().
 		RemoteControl("session-name").
 		SkipPermissions().
 		InitialContext("hello world").
 		Start()
 	if err != nil {
-		t.Fatalf("Start with RemoteControl: %v", err)
+		t.Fatalf("Start with RemoteControl + InitialContext: %v", err)
 	}
-	wantRCStart := "agy --no-server --remote-control --dangerously-skip-permissions" +
+	wantRCStartWithPrompt := "agy --no-server --dangerously-skip-permissions" +
 		` --settings '{"trustedWorkspaces":['"$QITS_AGY_DIR"']}' -i 'hello world'`
-	if lastLine(rcStartSpec.Script) != wantRCStart {
-		t.Fatalf("RC Start script =\n%s\nwant:\n%s", rcStartSpec.Script, wantRCStart)
+	if lastLine(rcStartWithPromptSpec.Script) != wantRCStartWithPrompt {
+		t.Fatalf("RC Start (+prompt) script =\n%s\nwant:\n%s", rcStartWithPromptSpec.Script, wantRCStartWithPrompt)
+	}
+
+	// Blank interactive Start with Remote Control enabled emits boolean --remote-control.
+	rcBlankStartSpec, err := NewAgyCodeAgent().
+		RemoteControl("session-name").
+		SkipPermissions().
+		Start()
+	if err != nil {
+		t.Fatalf("Blank Start with RemoteControl: %v", err)
+	}
+	wantRCBlankStart := "agy --no-server --remote-control --dangerously-skip-permissions" +
+		` --settings '{"trustedWorkspaces":['"$QITS_AGY_DIR"']}'`
+	if lastLine(rcBlankStartSpec.Script) != wantRCBlankStart {
+		t.Fatalf("RC Blank Start script =\n%s\nwant:\n%s", rcBlankStartSpec.Script, wantRCBlankStart)
+	}
+
+	// Resumed interactive Start with Remote Control + opening prompt keeps boolean --remote-control.
+	rcResumedStartSpec, err := NewAgyCodeAgent().
+		RemoteControl("session-name").
+		Resume(sid).
+		SkipPermissions().
+		InitialContext("hello world").
+		Start()
+	if err != nil {
+		t.Fatalf("Resumed Start with RemoteControl + InitialContext: %v", err)
+	}
+	wantRCResumedStart := "agy --no-server --remote-control --dangerously-skip-permissions --conversation " + sid +
+		` --settings '{"trustedWorkspaces":['"$QITS_AGY_DIR"']}' -i 'hello world'`
+	if lastLine(rcResumedStartSpec.Script) != wantRCResumedStart {
+		t.Fatalf("RC Resumed Start script =\n%s\nwant:\n%s", rcResumedStartSpec.Script, wantRCResumedStart)
 	}
 
 	// Headless stream-json Chat with Remote Control enabled emits boolean --remote-control.

@@ -12,6 +12,7 @@ const (
 	ConnectionFailed     Reason = "connection_failed"
 	GitConfigTampered    Reason = "git_config_tampered"
 	GitFailed            Reason = "git_failed"
+	HarnessError         Reason = "harness_error"
 	InputNotTaken        Reason = "input_not_taken"
 	InvalidInput         Reason = "invalid_input"
 	InvalidText          Reason = "invalid_text"
@@ -34,6 +35,7 @@ const (
 	RequestFailed        Reason = "request_failed"
 	RestoreIncomplete    Reason = "restore_incomplete"
 	RuntimeFailed        Reason = "runtime_failed"
+	SessionLost          Reason = "session_lost"
 	StreamRefused        Reason = "stream_refused"
 	SubmoduleInvalid     Reason = "submodule_invalid"
 	Timeout              Reason = "timeout"
@@ -48,7 +50,7 @@ var ExportedKeys = []string{
 	"branch", "buildTime", "bytes", "commandId", "count", "cycle", "exitCode", "failed", "failures",
 	"frameworks", "frameworksBefore", "harness", "held", "hostSize", "imageVersion",
 	"keptLastGood", "kind", "line", "localSize", "maxMessageBytes", "maxTunnels", "memoryCapBytes",
-	"messageId", "mode", "port", "position", "project", "reason", "repository", "result", "retrySeconds",
+	"messageId", "mode", "port", "position", "previousSessionId", "project", "reason", "repository", "result", "retrySeconds",
 	"sessionId", "size", "status", "stoppedBy", "suppressedSinceLastLog", "timeout", "tooBig",
 	"type", "typings", "version", "workspaceId",
 	// The start of the container (qits-5438); steps is rebuilt from plain names and numbers only.

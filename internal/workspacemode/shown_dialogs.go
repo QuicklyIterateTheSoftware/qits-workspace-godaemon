@@ -112,7 +112,7 @@ func (p *personTurns) tellDialog(commandID string, activity *AgentActivity) {
 	if since := p.shown.since(); !since.IsZero() {
 		ms := since.UnixMilli()
 		activity.DialogSince = &ms
-	} else if V(activity.HookEvent) == "Notification" {
+	} else if V(activity.State) == StateWaiting && V(activity.HookEvent) == "Notification" {
 		activity.AwaitingInput = nil // the dialog has ended since
 	}
 }

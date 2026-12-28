@@ -59,6 +59,7 @@ type HookWebhook struct {
 	agySubagents        map[agyConversation]struct{}            // those that work, as their hooks tell
 	agySubagentEnded    map[string]time.Time                    // when a command's last one did
 	agySettle           time.Duration
+	limits              harnessLimits
 	closed              bool
 	seq                 uint64
 
@@ -96,6 +97,9 @@ type HarnessHook struct {
 	Subagents, Unwatched bool
 	// Background: anything may still run, whatever it is and however long it does, or the hook does not say.
 	Background bool
+
+	// Limited: the harness waits for the reset of a usage limit. Resumed: with this hook it goes on after one.
+	Limited, Resumed bool
 }
 
 // HookAnswer is what the answer to a UserPromptSubmit tells Claude Code. The zero value is an empty answer.
@@ -212,6 +216,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		agySubagents:         make(map[agyConversation]struct{}),
 		agySubagentEnded:     make(map[string]time.Time),
 		agySettle:            agySettleTime,
+		limits:               newHarnessLimits(),
 	}
 }
 
@@ -311,10 +316,19 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	h.mu.Unlock()
 
 	claude := h.isClaudeCommand(commandID, body)
+	resumed, onError := h.observeLimit(hookEvent, body, commandID, claude)
 	if h.onHook != nil && !synthetic {
-		answer = h.onHook(commandID, h.harnessHook(hookEvent, body, claude))
+		hook := h.harnessHook(hookEvent, body, claude)
+		hook.Limited, hook.Resumed = h.limitedNow(commandID), resumed
+		answer = h.onHook(commandID, hook)
 	}
 	state := mapHookState(hookEvent)
+	if quotaNotice(hookEvent, body) {
+		if !resumed {
+			return true, answer
+		}
+		state = StateBusy
+	}
 	if state == "" {
 		return true, answer
 	}
@@ -334,7 +348,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		h.frames.Unlock()
 		return false, answer
 	}
-	if hookEvent != "Notification" {
+	if hookEvent != "Notification" || resumed {
 		h.cancelGraceLocked(commandID)
 	}
 	// A StopFailure ends the turn on an API error. It carries no task list (qits-4745).
@@ -357,7 +371,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		} else {
 			delete(h.backgroundByCommand, commandID)
 		}
-	} else if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" || state == StateEnded {
+	} else if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" || resumed || state == StateEnded {
 		delete(h.backgroundByCommand, commandID)
 	}
 
@@ -373,7 +387,17 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		if verdict.grace > 0 {
 			h.armGraceLocked(commandID, verdict.grace, verdict.clearsInFlightOnExpir)
 		}
+		limit := h.limits.of(commandID)
+		moved := (limit == nil) != (current.UsageLimit == nil)
+		if moved { // the dialog stays, and so does the rest of its frame
+			h.seq++
+			current.Seq, current.At, current.UsageLimit = h.seq, h.now().UnixMilli(), limit
+			h.lastByCommand[commandID] = current
+		}
 		h.mu.Unlock()
+		if moved {
+			h.send(current)
+		}
 		h.frames.Unlock()
 		h.forward(commandID, forwardState)
 		return true, answer
@@ -382,6 +406,8 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	var awaiting *bool
 	if isStop {
 		awaiting = verdict.awaitingNow
+	} else if resumed {
+		awaiting = boolPtr(false)
 	} else {
 		awaiting = h.awaitingInputFor(hookEvent, body, commandID)
 	}
@@ -407,6 +433,8 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		AwaitingInput:  awaiting,
 		BackgroundWork: boolPtr(bg),
 		Synthetic:      synthetic,
+		UsageLimit:     h.limits.of(commandID),
+		StoppedOnError: onError,
 	}
 	if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" {
 		activity.Prompt = rawJSONString(body, "prompt")
@@ -453,6 +481,7 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	last, hadLast := h.lastByCommand[commandID]
 	delete(h.lastByCommand, commandID)
 	delete(h.seenCommands, commandID)
+	h.limits.forget(commandID)
 	maps.DeleteFunc(h.agyCalls, func(c agyConversation, _ map[string]struct{}) bool { return c.command == commandID })
 	h.noAgySubagentsLocked(commandID)
 	var sessionID, transcriptPath *string
@@ -596,6 +625,8 @@ func (h *HookWebhook) graceExpired(commandID string, entry *graceEntry, clearOnE
 		At:             h.now().UnixMilli(),
 		AwaitingInput:  boolPtr(true),
 		BackgroundWork: boolPtr(bg),
+		UsageLimit:     last.UsageLimit,
+		StoppedOnError: last.StoppedOnError,
 	}
 	h.lastByCommand[commandID] = waiting
 	h.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 
 type promptWatch struct {
 	blocked, dialog atomic.Bool
+	held            atomic.Pointer[bool] // nil where nobody can
 	answers         atomic.Int32
 	beforeCalls     atomic.Int32
 	onBefore        func(commandID string)
@@ -23,6 +24,13 @@ func (w *promptWatch) BeforePersonInput(id string) {
 	if w.onBefore != nil {
 		w.onBefore(id)
 	}
+}
+func (w *promptWatch) BlockNotifications(_ string, block bool) { w.held.Store(&block) }
+func (w *promptWatch) NotificationsBlocked(string) (blocked, ok bool) {
+	if held := w.held.Load(); held != nil {
+		return *held, true
+	}
+	return false, false
 }
 func (w *promptWatch) DialogOpen(string) bool { return w.dialog.Load() }
 func (w *promptWatch) PromptBlock(string) string {
@@ -106,6 +114,13 @@ func TestAViewerHearsWhatBlocksThePrompt(t *testing.T) {
 	watch.dialog.Store(true)
 	if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"type":"prompt"}`; got != want {
 		t.Fatalf("%s, want %s", got, want)
+	}
+	send(t, conn, `{"type":"blockNotifications"}`) // does not say what
+	for _, block := range []string{"true", "false"} {
+		send(t, conn, `{"type":"blockNotifications","block":`+block+`}`)
+		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"notificationsBlocked":`+block+`,"type":"prompt"}`; got != want {
+			t.Fatalf("%s, want %s", got, want)
+		}
 	}
 	// A viewer that did not ask gets text only.
 	other := attach()

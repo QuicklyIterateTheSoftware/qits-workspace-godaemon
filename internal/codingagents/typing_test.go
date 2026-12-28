@@ -76,3 +76,29 @@ func TestARenameKeepsTheInputLineAfterItsEnter(t *testing.T) {
 	}
 	end()
 }
+
+func TestRemoteControlKeepsTheInputLineAfterItsEnter(t *testing.T) {
+	c, reg, entered := typingTerminal(t)
+	done := make(chan commands.GuardedInput)
+	go func() { done <- c.SendKeystrokesUnlessDraft("t", RemoteControlCommand) }()
+	for range 500 {
+		if entered() != "" {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if entered() != RemoteControlCommand+"\n" {
+		t.Fatalf("entered %q", entered())
+	}
+	if _, ok := reg.BeginTyping("t"); ok {
+		t.Fatal("the line is free right after the Enter")
+	}
+	if got := <-done; got != commands.GuardedInputWritten {
+		t.Fatal(got)
+	}
+	end, ok := reg.BeginTyping("t")
+	if !ok {
+		t.Fatal("the line was not given back")
+	}
+	end()
+}
