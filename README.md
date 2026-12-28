@@ -563,6 +563,27 @@ the main conversation all the same.
 - Work, desk and standing agents get the handover too. They stay at three typings, and qits-workspaces raises
   `MESSAGE_UNHEARD`.
 
+**A message that the person took back** (qits-5741, `internal/workspacemode/taken_back.go`). On an Esc before the first
+answer Claude Code takes the whole prompt back into the input line. The model never gets it, and no hook tells of it.
+The message stays `TAKEN` for qits-workspaces, and later ones do not wait for it.
+
+- The next prompt of the main conversation gets it with the answer to its `UserPromptSubmit`, as above, and the person
+  sees one line. If that prompt is taken back too, the one after it gets the message. It is never typed again.
+- The session file tells: no `assistant` entry and no `[Request interrupted by user` follows the message, and the hook
+  has another `prompt_id` than the prompt that had it. The same `prompt_id` is a prompt that waits behind the running
+  turn. The chain of `parentUuid` does not tell it.
+- Claude Code writes the file up to 80 ms late, and the hook of a background task can be faster than the answer before
+  it. So a `Stop` with the message's `prompt_id` counts as an answer too, and before a message is given the file is read
+  once more after 300 ms.
+- A prompt that has the whole text itself gets nothing more: the person pressed Enter on what came back.
+- `/compact`, `/clear` and `/branch` leave the message owed. After a resume it is not given: that conversation has its
+  prompts again, or it is another one. A new harness gets nothing either, since the daemon keeps the messages in memory
+  only, the last 20 of an agent.
+- Everything in one answer has 10,000 characters at most. What does not fit goes with a later prompt, and of a longer
+  message the prompt gets the session file and the `uuid` of the entry where the text is.
+- Without a `prompt_id` in the hook, or without a session file, `TAKEN` is final. So it is for a goal, which stays in
+  spite of the Esc, and for Kimi and Antigravity.
+
 **The person can hold every message** (qits-5759, `internal/workspacemode/notification_block.go`): `blockNotifications`
 on the socket of an ad-hoc agent's terminal.
 

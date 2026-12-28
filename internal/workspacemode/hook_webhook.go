@@ -90,6 +90,7 @@ type HookWebhookOptions struct {
 // main conversation.
 type HarnessHook struct {
 	Event, AgentID, Source, Notification, Prompt string
+	PromptID                                     string // the running turn's one for a prompt that is only queued
 	Title                                        string // the session's own one, not one that Claude Code made up
 	TranscriptPath                               string
 	At                                           time.Time
@@ -171,6 +172,7 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage,
 		Source:         rawJSONString(body, "source"),
 		Notification:   rawJSONString(body, "notification_type"),
 		Prompt:         cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
+		PromptID:       rawJSONString(body, "prompt_id"),
 		Title:          rawJSONString(body, "session_title"),
 		TranscriptPath: cmp.Or(rawJSONString(body, "transcript_path"), rawJSONString(body, "transcriptPath")),
 		At:             h.now(),
@@ -457,6 +459,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		Synthetic:      synthetic,
 		UsageLimit:     h.limits.of(commandID),
 		StoppedOnError: onError,
+		PromptID:       rawJSONString(body, "prompt_id"),
 	}
 	if hookEvent == "UserPromptSubmit" || hookEvent == "PreInvocation" {
 		activity.Prompt = rawJSONString(body, "prompt")

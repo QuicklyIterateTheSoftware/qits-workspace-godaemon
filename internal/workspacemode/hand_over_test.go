@@ -247,6 +247,35 @@ func TestASlowLookDoesNotHoldTheHook(t *testing.T) {
 	})
 }
 
+// The limit is a number here: handOverLook must not grow unseen.
+func TestAHookIsAnsweredWhileTheSessionFileHangs(t *testing.T) {
+	s := newMissSession(t)
+	s.misses("m1", "notice")
+	read, release := s.rt.promptLines, make(chan struct{})
+	defer close(release)
+	s.rt.promptLines = func(path string, offset int64) []string {
+		<-release
+		return read(path, offset)
+	}
+	began := time.Now()
+	s.hands("")
+	if took := time.Since(began); took > 1500*time.Millisecond {
+		t.Fatal(took)
+	}
+}
+
+// An arrow key may have opened a menu, so the message is not typed again. It is not held either.
+func TestAMessageThatWasNotTakenIsNotTypedIntoAMenu(t *testing.T) {
+	s := newMissSession(t)
+	s.say("m1", "first", isTyped, "")
+	s.idles()
+	s.types("\x1b[A")
+	s.ages(time.Minute)
+	time.Sleep(3 * s.rt.messagePatience)
+	s.say("m1", "first", isTyped, "")
+	s.submitted("first")
+}
+
 func TestAHandoverLeavesTheDraft(t *testing.T) {
 	s := newMissSession(t)
 	s.misses("m1", "first")
