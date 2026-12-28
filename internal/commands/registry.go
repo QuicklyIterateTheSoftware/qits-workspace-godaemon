@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,6 +51,8 @@ type TerminalWatch interface {
 	UnlessDialog(commandID string, write func()) bool
 	// Interrupted hears that an Esc or a Ctrl-C went to the terminal: no hook tells what it closed.
 	Interrupted(commandID string)
+	// Answered hears that the person pressed a key that answers a dialog: an Enter, or an option's digit.
+	Answered(commandID string)
 	// PromptBlock is why no message is typed into the terminal's prompt, if that is something the person
 	// pressed or typed there: DRAFT or MENU, else "".
 	PromptBlock(commandID string) string
@@ -394,8 +397,16 @@ func (r *CommandRegistry) PersonInput(commandID string, data []byte) bool {
 	_ = s.PersonInput(data)
 	if watch := r.terminalWatch(); watch != nil && s.draft.Interrupts() != before {
 		watch.Interrupted(commandID)
+	} else if watch != nil && answers(string(data)) {
+		watch.Answered(commandID)
 	}
 	return true
+}
+
+// answers reports whether a person's input is an Enter or a digit. xterm.js sends a frame for each key.
+func answers(input string) bool {
+	key := StripTerminalReports(input)
+	return key == "\r" || key == "\n" || strings.HasPrefix(key, "\x1b[13u") || (len(key) == 1 && key[0] >= '1' && key[0] <= '9')
 }
 
 // Interrupt sends an Esc to a running terminal.

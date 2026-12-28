@@ -7,10 +7,14 @@ import (
 	"github.com/coder/websocket"
 )
 
-type promptWatch struct{ blocked, dialog atomic.Bool }
+type promptWatch struct {
+	blocked, dialog atomic.Bool
+	answers         atomic.Int32
+}
 
 func (w *promptWatch) UnlessDialog(_ string, write func()) bool { write(); return true }
 func (w *promptWatch) Interrupted(string)                       {}
+func (w *promptWatch) Answered(string)                          { w.answers.Add(1) }
 func (w *promptWatch) FreePrompt(string)                        { w.blocked.Store(false) }
 func (w *promptWatch) DialogOpen(string) bool                   { return w.dialog.Load() }
 func (w *promptWatch) PromptBlock(string) string {
@@ -18,6 +22,19 @@ func (w *promptWatch) PromptBlock(string) string {
 		return "DRAFT"
 	}
 	return ""
+}
+
+func TestAnAnswerIsAnEnterOrADigit(t *testing.T) {
+	reg, _, _ := viewerTerminal(t, "echo ready; exec cat")
+	watch := &promptWatch{}
+	reg.SetWatch(watch)
+	for input, want := range map[string]int32{"\r": 1, "\x1b[13u": 1, "1": 1, "0": 0, "x": 0, "12": 0, "\x1b": 0, "\x1b[B": 0, "\x1b[I": 0} {
+		watch.answers.Store(0)
+		reg.PersonInput("t", []byte(input))
+		if got := watch.answers.Load(); got != want {
+			t.Errorf("%q: %d answers", input, got)
+		}
+	}
 }
 
 func TestAViewerHearsWhatBlocksThePrompt(t *testing.T) {

@@ -41,6 +41,7 @@ type personTurns struct {
 	asking map[string]bool
 	before inputLine // when the first of those dialogs opened
 	dialog bool      // one that only a Notification told of, seconds after it opened
+	shown  shownDialogs
 
 	idle       bool      // the turn of the main conversation has ended
 	interrupts uint64    // commands.Interrupts, as far as it was looked at
@@ -106,6 +107,7 @@ func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) {
 	defer r.mu.Unlock()
 	asked := agent.person.asks()
 	r.observePersonLocked(agent, commandID, hook)
+	r.dialogChangedLocked(agent, commandID)
 	if asked && !agent.person.asks() {
 		r.dialogsEndedLocked(agent, commandID)
 	}
@@ -213,8 +215,10 @@ func (r *AgentRuntime) interruptedLocked(agent *runtimeAgent, commandID string) 
 		return
 	}
 	p.interrupts = count
+	defer r.dialogChangedLocked(agent, commandID)
 	for id, open := range p.asking {
 		if open && id != "" {
+			p.shown.answered(time.Now())
 			return
 		}
 	}
@@ -272,7 +276,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 	p := &agent.person
 	first := p.hooked != commandID
 	if first {
-		p.hooked, p.asking, p.dialog = commandID, nil, false
+		p.hooked, p.asking, p.dialog, p.shown = commandID, nil, false, shownDialogs{}
 		p.background = true
 		p.idle, p.interrupts = false, r.registry.Interrupts(commandID)
 	}
@@ -294,13 +298,23 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 	switch hook.Event {
 	case "PreToolUse", "PermissionRequest":
 		r.asksLocked(p, commandID, hook.AgentID, hook.Event == "PermissionRequest")
+		if hook.Event == "PermissionRequest" {
+			p.shown.named(hook.AgentID)
+		}
 		return
 	case "PostToolBatch", "SubagentStop":
+		_, asked := p.asking[hook.AgentID]
+		p.shown.toolsEnded(hook.AgentID, asked)
 		r.askedLocked(p, commandID, hook.AgentID)
 		return
 	case "Notification":
 		// It comes 6 s after a dialog opened, and does not say whose that is.
-		if p.dialogOpen() || (hook.Notification != "permission_prompt" && hook.Notification != "elicitation_dialog") {
+		if hook.Notification != "permission_prompt" && hook.Notification != "elicitation_dialog" {
+			return
+		}
+		// Where the harness denies its questions, no hook names the conversation of a dialog that comes.
+		p.shown.notified(len(p.asking) == 0 || !agent.adhoc && deniesPrompts(agent.surface))
+		if p.dialogOpen() {
 			return
 		}
 		if p.dialog = len(p.asking) == 0; p.dialog {
@@ -324,6 +338,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 	case "UserPromptSubmit", "PreInvocation":
 		p.opening, p.background = false, true
+		p.shown.notMain = true
 		// The person pressed Enter on a turn that was left in the input line.
 		if len(p.held) > 0 {
 			turn := p.held[0]
@@ -338,6 +353,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 	case "Stop", "StopFailure":
 		p.background = hook.Background
+		p.shown.notMain = true
 		r.askedLocked(p, commandID, "")
 		if !hook.Subagents {
 			for id := range p.asking { // a subagent that is stopped sends no hook
@@ -377,6 +393,7 @@ func (r *AgentRuntime) asksLocked(p *personTurns, commandID, id string, opens bo
 func (r *AgentRuntime) askedLocked(p *personTurns, commandID, id string) {
 	opened := p.asking[id]
 	delete(p.asking, id)
+	delete(p.shown.opened, id)
 	if opened && !p.dialogOpen() {
 		r.lineAfterLocked(p, commandID, true)
 	}
@@ -387,6 +404,7 @@ func (r *AgentRuntime) unnamedEndedLocked(p *personTurns, commandID string) {
 	if !p.dialog {
 		return
 	}
+	p.shown.notice = time.Time{}
 	if p.dialog = false; !p.dialogOpen() {
 		r.lineAfterLocked(p, commandID, false)
 	}

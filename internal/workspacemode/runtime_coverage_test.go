@@ -323,6 +323,19 @@ func TestCovRTRunStartProvisionAndCallbacks(t *testing.T) {
 	rt.forwardActivity("c1", StateIdle)
 	_ = rt.harnessStoppedByDaemon("c1")
 	_ = rt.harnessInFlight("c1")
+	// An opened or ended dialog sends the command's last frame again (qits-5596).
+	rt.hooks.Handle("SessionStart", nil, "c-dialog")
+	again := make(chan Message, 1)
+	rt.hooks.frames.Lock()
+	rt.hooks.send = func(m Message) { again <- m }
+	rt.hooks.frames.Unlock()
+	rt.agents.onDialog("c-dialog")
+	if m := (<-again).(AgentActivity); V(m.CommandID) != "c-dialog" {
+		t.Fatalf("%+v", m)
+	}
+	rt.hooks.frames.Lock()
+	rt.hooks.send = rt.sendTagged
+	rt.hooks.frames.Unlock()
 	rt.reportKill("c1", "Stop", 137, "oom")
 	_ = rt.exitOwner("c1")
 	rt.harnessExited(AgentHarnessExit{CommandID: S("c1")})
