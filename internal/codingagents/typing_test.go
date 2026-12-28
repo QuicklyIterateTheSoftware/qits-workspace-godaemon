@@ -67,6 +67,17 @@ func TestARenameKeepsTheInputLineAfterItsEnter(t *testing.T) {
 	if _, ok := reg.BeginTyping("t"); ok {
 		t.Fatal("the line is free right after the Enter")
 	}
+	// Person input is NOT blocked during the trailing SubmitPause after Enter.
+	personDone := make(chan struct{})
+	go func() {
+		reg.PersonInput("t", []byte("p\r"))
+		close(personDone)
+	}()
+	select {
+	case <-personDone:
+	case <-time.After(SubmitPause / 2):
+		t.Fatal("person input was blocked during trailing SubmitPause after /rename Enter")
+	}
 	if got := <-done; got != commands.GuardedInputWritten {
 		t.Fatal(got)
 	}
@@ -101,4 +112,112 @@ func TestRemoteControlKeepsTheInputLineAfterItsEnter(t *testing.T) {
 		t.Fatal("the line was not given back")
 	}
 	end()
+}
+
+func TestSendKeystrokesRefusesWhenDraftPresent(t *testing.T) {
+	c, reg, entered := typingTerminal(t)
+	reg.PersonInput("t", []byte("my draft"))
+	if !reg.HasDraft("t") {
+		t.Fatal("expected HasDraft true")
+	}
+	if got := c.SendKeystrokes("t", "/compact"); got != commands.GuardedInputHeldForDraft {
+		t.Fatalf("got %v, want GuardedInputHeldForDraft", got)
+	}
+	if !reg.HasDraft("t") || reg.Left("t") != "" || entered() != "" {
+		t.Fatalf("draft=%v left=%q entered=%q", reg.HasDraft("t"), reg.Left("t"), entered())
+	}
+	reg.PersonInput("t", []byte("\r"))
+	for range 200 {
+		if entered() == "my draft\n" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if reg.HasDraft("t") {
+		t.Fatal("expected HasDraft false after Enter")
+	}
+	if got := c.SendKeystrokes("t", "/compact"); got != commands.GuardedInputWritten {
+		t.Fatalf("got %v, want GuardedInputWritten", got)
+	}
+	for range 200 {
+		if entered() == "my draft\n/compact\n" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := entered(); got != "my draft\n/compact\n" {
+		t.Fatalf("entered %q", got)
+	}
+}
+
+func TestPersonKeystrokeDuringSubmitPauseWaitsCleanly(t *testing.T) {
+	c, reg, entered := typingTerminal(t)
+	turnDone := make(chan commands.GuardedInput, 1)
+	go func() { turnDone <- c.SendKeystrokes("t", "/compact") }()
+	for range 500 {
+		if reg.Left("t") == "/compact" {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if reg.Left("t") != "/compact" {
+		t.Fatalf("never entered SubmitPause: left=%q", reg.Left("t"))
+	}
+	personDone := make(chan struct{})
+	go func() {
+		reg.PersonInput("t", []byte("next"))
+		close(personDone)
+	}()
+	if got := <-turnDone; got != commands.GuardedInputWritten {
+		t.Fatalf("got %v, want GuardedInputWritten", got)
+	}
+	<-personDone
+	for range 200 {
+		if entered() == "/compact\n" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := entered(); got != "/compact\n" {
+		t.Fatalf("person keystroke joined /compact: %q", got)
+	}
+	if !reg.HasDraft("t") {
+		t.Fatal("expected person keystroke to remain as an unsent draft")
+	}
+	reg.PersonInput("t", []byte("\r"))
+	for range 200 {
+		if entered() == "/compact\nnext\n" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := entered(); got != "/compact\nnext\n" {
+		t.Fatalf("entered %q", got)
+	}
+}
+
+func TestConcurrentMarkDraftAbortsTurnEnter(t *testing.T) {
+	c, reg, entered := typingTerminal(t)
+	turnDone := make(chan commands.GuardedInput, 1)
+	go func() { turnDone <- c.SendKeystrokes("t", "/compact") }()
+	for range 500 {
+		if reg.Left("t") == "/compact" {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if reg.Left("t") != "/compact" {
+		t.Fatalf("never entered SubmitPause: left=%q", reg.Left("t"))
+	}
+	reg.MarkDraft("t", true)
+	if got := <-turnDone; got != commands.GuardedInputHeldForDraft {
+		t.Fatalf("got %v, want GuardedInputHeldForDraft", got)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := entered(); got != "" {
+		t.Fatalf("Enter was pressed despite MarkDraft(true): %q", got)
+	}
+	if !reg.HasDraft("t") {
+		t.Fatal("expected HasDraft true")
+	}
 }

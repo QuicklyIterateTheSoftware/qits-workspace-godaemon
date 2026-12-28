@@ -751,8 +751,8 @@ paths:
         Antigravity its empty input line on the screen counts as that hook. A
         harness without a hook after 60 s gets no more such texts: the answer is a `503`.
         Without a `messageId`, `delivered` means that the text was accepted for a live session,
-        never that a prompt consumed it. Beside an open dialog nothing is typed, and the answer is
-        a `503` at once.
+        never that a prompt consumed it. Beside an open dialog or a person's unsent draft nothing
+        is typed, and the answer is a `503` at once.
 
         **With a `messageId` the call can be repeated** (qits-4749): the same id never types again
         a message that the session took, it answers what became of it. Repeat the call until `state`

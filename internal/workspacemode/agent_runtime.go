@@ -826,7 +826,7 @@ func (r *AgentRuntime) Turn(agentID, text string) (AgentTurnResult, error) {
 			if !delivered && (typed != commands.GuardedInputNotRunning || r.supersededLocked(agent, cmd.ID)) {
 				r.logger.Warn("a turn was not typed", "reason", daemonlog.InputNotTaken, "agentId", agentID, "commandId", cmd.ID, "result", typed.String())
 				return AgentTurnResult{}, newAgentWorktreeError(http.StatusServiceUnavailable,
-					"The text was not typed: the agent's terminal was taken or stopped meanwhile. Send it again.")
+					"The text was not typed: the agent's terminal had a person's draft, was taken, or was stopped meanwhile. Send it again.")
 			}
 		}
 		if delivered {

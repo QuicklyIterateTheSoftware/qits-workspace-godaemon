@@ -31,8 +31,9 @@ type AgentCommands interface {
 
 	ChatSend(commandID, text string) bool
 	ChatRename(commandID, name string) bool
-	// SendKeystrokes types text and Enter. It waits while another text has the input line; anything
-	// but GuardedInputWritten means that text was not submitted.
+	// SendKeystrokes types text and Enter, refusing with GuardedInputHeldForDraft if the person has
+	// an unsent draft in the input line. It waits while another server turn has the input line;
+	// anything but GuardedInputWritten means that text was not submitted.
 	SendKeystrokes(commandID, text string) commands.GuardedInput
 	HasDraft(commandID string) bool
 	// SendKeystrokesUnlessDraft does not wait, and types nothing behind a person's text. Without a text it
@@ -114,26 +115,24 @@ func (c *CommandsAgentCommands) SendKeystrokesUnlessDraft(commandID, text string
 	return c.typeTurn(commandID, text, true)
 }
 
-// typeTurn has the input line for itself from the first character to the Enter: a harness takes two
-// texts typed at the same time as one (qits-4749). Each piece and the Enter are written only while no
-// dialog is open (qits-5186). What such a dialog leaves in the line is erased before the next text.
+// typeTurn has the input line for itself from the first character to the Enter, holding the person's
+// keystrokes out until after Enter so they cannot join the turn: a harness takes two texts typed at
+// the same time as one (qits-4749). Each piece and the Enter are written only while no dialog is
+// open (qits-5186) and the person has no unsent draft (qits-5790). What an aborted turn leaves in
+// the line is erased before the next text.
 func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) commands.GuardedInput {
+	wait := c.typingWait
 	if guarded {
-		end, ok := c.registry.BeginTyping(commandID)
-		if !ok {
-			return commands.GuardedInputHeldForDraft // another turn's text is in the input line
-		}
-		defer end()
-	} else {
-		end, claimed := c.registry.WaitTyping(commandID, c.typingWait)
-		if claimed != commands.GuardedInputWritten {
-			return claimed
-		}
-		defer end()
+		wait = 0
 	}
+	releasePerson, endTyping, claimed := c.registry.HoldTyping(commandID, wait)
+	if claimed != commands.GuardedInputWritten {
+		return claimed
+	}
+	defer endTyping()
 	for left := c.registry.Left(commandID); left != ""; {
 		keys, rest := EraseEnd(left)
-		if erased := c.write(commandID, keys, true); erased != commands.GuardedInputWritten {
+		if erased := c.write(commandID, keys); erased != commands.GuardedInputWritten {
 			return erased
 		}
 		left = rest
@@ -146,7 +145,7 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 			time.Sleep(TerminalChunkPause)
 		}
 		mark := c.registry.OutputMark(commandID)
-		if written := c.write(commandID, chunk, i == 0 && guarded); written != commands.GuardedInputWritten {
+		if written := c.write(commandID, chunk); written != commands.GuardedInputWritten {
 			return written
 		}
 		typed += string(chunk)
@@ -156,25 +155,22 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 		}
 	}
 	time.Sleep(SubmitPause)
-	if entered := c.write(commandID, TurnEnter(), false); entered != commands.GuardedInputWritten {
+	if entered := c.write(commandID, TurnEnter()); entered != commands.GuardedInputWritten {
 		return entered
 	}
 	c.registry.SetLeft(commandID, "")
+	releasePerson()
 	if strings.HasPrefix(text, RenameCommand) || text == RemoteControlCommand {
 		time.Sleep(SubmitPause) // the harness takes the command before the next text comes
 	}
 	return commands.GuardedInputWritten
 }
 
-// write writes data if no dialog is open and, with unlessDraft, the person has no unsent text.
-func (c *CommandsAgentCommands) write(commandID string, data []byte, unlessDraft bool) commands.GuardedInput {
+// write writes data if no dialog is open and the person has no unsent text.
+func (c *CommandsAgentCommands) write(commandID string, data []byte) commands.GuardedInput {
 	written := commands.GuardedInputNotRunning
 	if !c.registry.UnlessDialog(commandID, func() {
-		if unlessDraft {
-			written = c.registry.InputUnlessDraft(commandID, data)
-		} else if c.registry.Input(commandID, data) {
-			written = commands.GuardedInputWritten
-		}
+		written = c.registry.InputUnlessDraft(commandID, data)
 	}) {
 		return commands.GuardedInputHeldForDialog
 	}
