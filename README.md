@@ -343,8 +343,11 @@ and the host answers a chunk only when it does not start where its copy ends. So
   more seldom, up to every 5 minutes. No time limit leads to sending.
 - After 1 MiB of a file it asks again and waits. When less has arrived than was sent, it asks once more after a
   pause, since that answer may be an old one, and goes back only then. So a lost chunk costs at most that 1 MiB again.
-- Over all files it sends at most 2 MiB in 3 seconds, and nothing while 16 frames wait for the line. The file with
-  the least to send goes first, so a live session's new lines pass the old files.
+- Over all files it sends at most 2 MiB in 3 seconds, and no data while 16 frames wait for the line. It goes on when
+  that queue is empty. The file with the least to send goes first, so a live session's new lines pass the old files.
+- The goroutine that reads the control socket only puts an answer in a list, in the order of arrival. One other
+  goroutine takes all that wait and then looks at the files once. So the host's other messages do not wait, also
+  when thousands of files are missing. A new connection empties the list.
 - After a new connection it asks only for files with bytes the host has not confirmed.
 
 `internal/workspacemode/testdata/transcript-host.json` states the host's answers and is the same file in
