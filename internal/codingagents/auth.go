@@ -15,6 +15,8 @@ import (
 
 const (
 	authProbeTimeout = 30 * time.Second
+	// agyAuthTimeout is short, as each start waits for it: signed out, agy answers within a second.
+	agyAuthTimeout = 5 * time.Second
 
 	// ClaudeEgressPlaceholderToken is written to .credentials.json when qits-egress
 	// holds the real Claude OAuth login for this node.
@@ -105,21 +107,51 @@ func (s *AgentAuthStatus) probeKimi() bool {
 	return res.ExitCode == 0
 }
 
-// probeAgy reads Antigravity's token file: agy starts also with a login that no longer works, and
+// probeAgy reads Antigravity's token file, and then asks agy itself: agy starts also with a login that no longer works, and
 // fails at the first prompt (qits-5305).
 func (s *AgentAuthStatus) probeAgy(nobody string) (bool, string) {
 	if strings.TrimSpace(s.claudeMount) == "" {
 		return false, nobody
 	}
-	raw, err := os.ReadFile(filepath.Join(configDirFor(s.claudeMount, apigen.AgentTypeAgy), "antigravity-oauth-token"))
+	dir := configDirFor(s.claudeMount, apigen.AgentTypeAgy)
+	raw, err := os.ReadFile(filepath.Join(dir, "antigravity-oauth-token"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nobody
 	}
 	if err != nil {
 		return false, "The Antigravity login on the shared credential volume cannot be read."
 	}
-	return agyLogin(raw, time.Now())
+	if _, err := os.Lstat(filepath.Join(dir, agyUnifiedSession)); err == nil {
+		// Whether agy takes the unified login that it reads instead is not known here.
+		if held, err := os.Stat(filepath.Join(dir, "antigravity-oauth-token-unified")); err != nil || held.Size() == 0 {
+			return false, "The Antigravity login on the shared credential volume is not looked at, as " + agyUnifiedSession + " lies beside it."
+		}
+	}
+	if works, why := agyLogin(raw, time.Now()); !works {
+		return false, why
+	}
+	if s.agySaysSignedOut() {
+		return false, "Antigravity itself says that it is not signed in, though there is a login on the shared credential volume."
+	}
+	return true, ""
 }
+
+// agySignedOut is what `agy models` says without a login that it takes, at once and offline (agy 1.6.4).
+const agySignedOut = "Please sign in"
+
+// agySaysSignedOut asks agy, as only it knows which login it takes (qits-5626). No answer in time is no such word: with
+// a login that it takes it asks Google for the models.
+func (s *AgentAuthStatus) agySaysSignedOut() bool {
+	if s.processes == nil {
+		return false
+	}
+	res, err := s.processes.Exec([]string{"agy", "models"}, s.workspaceRoot, map[string]string{"HOME": s.claudeMount}, agyAuthTimeout)
+	return err == nil && !res.TimedOut && res.ExitCode != 0 && strings.Contains(res.Output(), agySignedOut)
+}
+
+// agyUnifiedSession is the empty file that agy leaves beside its token for the newer, unified sign-in. While it is
+// there agy does not read antigravity-oauth-token, and starts signed out without a unified one (agy 1.6.4, qits-5626).
+const agyUnifiedSession = "antigravity-oauth-token-unified-session"
 
 // agyToken is the part of an OAuth token that tells whether it still works.
 type agyToken struct {
