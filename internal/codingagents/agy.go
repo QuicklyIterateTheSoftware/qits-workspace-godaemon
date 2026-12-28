@@ -21,6 +21,7 @@ const agyJSONStringFunction = `qits_mcp_json() { local s="$1" b='\' q='"'; s="${
 type AgyCodeAgent struct {
 	baseCodingAgent
 	mcpHeaderEnv map[string]string
+	denyPrompts  bool
 }
 
 var _ CodingAgent = (*AgyCodeAgent)(nil)
@@ -71,6 +72,12 @@ func (a *AgyCodeAgent) Environment(key, value string) CodingAgent {
 }
 func (a *AgyCodeAgent) SkipPermissions() CodingAgent {
 	a.skipPermissions = true
+	return a
+}
+
+// DenyPrompts refuses the tools that ask a person something, as nobody answers there (qits-5626).
+func (a *AgyCodeAgent) DenyPrompts() CodingAgent {
+	a.denyPrompts = true
 	return a
 }
 func (a *AgyCodeAgent) FlatOutput() CodingAgent {
@@ -334,9 +341,20 @@ var AgyEnvironmentGuardHookCommand = environmentGuard("CommandLine",
 		set("decision", "deny").
 		set("reason", EnvironmentGuardRefusal).encode())+`; exit 0`) + `; printf '{}'`
 
-// agyDialogTools matches the tools that ask the person something also when permissions are skipped: a
-// question, a permission the model asks for, and an MCP server's elicitation.
-const agyDialogTools = "ask_question|ask_permission|.*mcp.*"
+// agyAskTools ask the person a question, or for a permission that the model wants.
+const agyAskTools = "ask_question|ask_permission"
+
+// agyDialogTools matches the tools that ask the person something also when permissions are skipped:
+// agyAskTools, and an MCP server's elicitation.
+const agyDialogTools = agyAskTools + "|" + agyMcpTools
+
+const agyMcpTools = ".*mcp.*"
+
+// AgyAskRefusal is what an agent without a person reads in place of an answer.
+const AgyAskRefusal = "Nobody reads this terminal, so nobody can answer. Decide it yourself, or write the question where you " +
+	"were told to, end your turn, and go on when you are told more."
+
+var agyDenyAskCommand = `printf '%s\n' ` + shellQuote(newOrderedObject().set("decision", "deny").set("reason", AgyAskRefusal).encode())
 
 // agySessionStart is the staged answer of the SessionStart hook that brings the system prompt text.
 const agySessionStart = `"$HOME/.gemini/config/qits-session-start.json"`
@@ -348,6 +366,10 @@ const agySessionStart = `"$HOME/.gemini/config/qits-session-start.json"`
 func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder, interactive bool) error {
 	config := newOrderedObject().set("qits-environment-guard", newOrderedObject().
 		set("PreToolUse", []*orderedObject{agyToolHook("run_command", agyHook(AgyEnvironmentGuardHookCommand, 5))}))
+	if a.denyPrompts {
+		config.set("qits-no-questions", newOrderedObject().
+			set("PreToolUse", []*orderedObject{agyToolHook(agyAskTools, agyHook(agyDenyAskCommand, 5))}))
+	}
 	answer := `printf '{}'`
 	if text := a.systemPromptText(); text != "" {
 		answer = "cat " + agySessionStart
@@ -372,7 +394,10 @@ func (a *AgyCodeAgent) appendAgyHooksConfig(script *strings.Builder, interactive
 				// Calls that may open a dialog, and their end (workspacemode, observeAgy). No hook
 				// tells of a permission dialog, so without a skip every call may open one.
 				matcher := ".*"
-				if a.skipPermissions {
+				switch {
+				case a.skipPermissions && a.denyPrompts: // a refused call opens nothing
+					matcher = agyMcpTools
+				case a.skipPermissions:
 					matcher = agyDialogTools
 				}
 				calls := []*orderedObject{agyToolHook(matcher, post...)}

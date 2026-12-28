@@ -56,6 +56,9 @@ type HookWebhook struct {
 	graceTimers         map[string]*graceEntry
 	backgroundByCommand map[string]struct{}
 	agyCalls            map[agyConversation]map[string]struct{} // running calls that may open a dialog
+	agySubagents        map[agyConversation]struct{}            // those that work, as their hooks tell
+	agySubagentEnded    map[string]time.Time                    // when a command's last one did
+	agySettle           time.Duration
 	closed              bool
 	seq                 uint64
 
@@ -176,6 +179,9 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		graceTimers:          make(map[string]*graceEntry),
 		backgroundByCommand:  make(map[string]struct{}),
 		agyCalls:             make(map[agyConversation]map[string]struct{}),
+		agySubagents:         make(map[agyConversation]struct{}),
+		agySubagentEnded:     make(map[string]time.Time),
+		agySettle:            agySettleTime,
 	}
 }
 
@@ -303,9 +309,13 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	failed := hookEvent == "StopFailure"
 	isStop := hookEvent == "Stop" || failed
 	var verdict stopVerdict
-	if failed || (isStop && !claude) {
-		// Non-Claude harnesses (Antigravity, Kimi) do not report background_tasks/session_crons
-		// on Stop; when Stop fires their execution loop has ended and the prompt awaits input.
+	if isStop && !failed && !claude && agyBackground(body) {
+		// Its subagents or background commands go on, as after a Stop of Claude Code that lists some (qits-5626).
+		verdict = h.agyStopVerdictLocked(commandID)
+		h.backgroundByCommand[commandID] = struct{}{}
+	} else if failed || (isStop && !claude) {
+		// Other harnesses (Antigravity, Kimi) list no background_tasks/session_crons on Stop; when it fires
+		// without agyBackground their execution loop has ended and the prompt awaits input.
 		verdict.awaitingNow = boolPtr(true)
 		delete(h.backgroundByCommand, commandID)
 	} else if isStop {
@@ -412,6 +422,7 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	delete(h.lastByCommand, commandID)
 	delete(h.seenCommands, commandID)
 	maps.DeleteFunc(h.agyCalls, func(c agyConversation, _ map[string]struct{}) bool { return c.command == commandID })
+	h.noAgySubagentsLocked(commandID)
 	var sessionID, transcriptPath *string
 	if hadLast {
 		sessionID = last.SessionID

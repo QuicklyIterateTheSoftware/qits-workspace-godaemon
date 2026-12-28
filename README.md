@@ -427,6 +427,13 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   call that may open one holds a message until the call has ended: a question, a permission request and an MCP
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
   dialogs only, never for the turn of the main conversation.
+  - On the surfaces of `deniesPrompts` a hook refuses `ask_question` and `ask_permission` (qits-5626), and the
+    agent reads why. An MCP server's question can still open a dialog there.
+  - A `Stop` with `fullyIdle: false` leaves background work, as one of Claude Code that lists some (qits-5626): the
+    agent counts as at work until a later `Stop`, or until its last subagent has ended: often the main
+    conversation's last `Stop` comes just before that, and no other follows. Then it counts as idle 2 seconds
+    later, if no turn has begun. If no subagent works, as its own hooks tell, it is a command, which counts for
+    the grace time of a shell only.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
