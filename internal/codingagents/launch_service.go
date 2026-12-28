@@ -86,9 +86,9 @@ type interactiveName struct {
 type PinnedSession struct {
 	CommandID string
 	Ref       *commands.AgentSessionRef
-	// TrackActivity and PersonLed are AgentLaunchRequest's, and PersonName is its name for the person.
-	TrackActivity, PersonLed bool
-	PersonName               string
+	// TrackActivity, PersonLed and DenyPrompts are AgentLaunchRequest's, and PersonName is its name for the person.
+	TrackActivity, PersonLed, DenyPrompts bool
+	PersonName                            string
 }
 
 // RenderedLaunch pairs the rendered LaunchSpec with its AgentLaunchRecord and secret redactions.
@@ -346,6 +346,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 		return commands.Command{}, err
 	}
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
+	pinned.DenyPrompts = req.DenyPrompts
 	entityKey := s.rememberEntity(req)
 	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
 	if err != nil {
@@ -469,6 +470,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		return commands.Command{}, err
 	}
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
+	pinned.DenyPrompts = req.DenyPrompts
 	cfg := s.configurationFor(surface)
 	// All that is said first is one launch prompt: text typed while the harness starts can be cut.
 	prompt := strings.Join(s.openingTurns(cfg, req), "\n\n")
@@ -853,6 +855,9 @@ func (s *AgentLaunchService) configureAgent(
 	}
 	if cfg.PermissionMode == apigen.AgentLaunchRecordPermissionModeSkipPermissions {
 		agent.SkipPermissions()
+	}
+	if claude, ok := agent.(*ClaudeCodeAgent); ok && pinned.DenyPrompts {
+		claude.DenyPrompts()
 	}
 	if strings.TrimSpace(cfg.Model) != "" {
 		agent.Model(cfg.Model)

@@ -178,6 +178,7 @@ func NoAttributionFlag() string {
 type ClaudeCodeAgent struct {
 	baseCodingAgent
 	mcpHeaderEnv map[string]string
+	denyPrompts  bool
 }
 
 var _ CodingAgent = (*ClaudeCodeAgent)(nil)
@@ -229,6 +230,14 @@ func (a *ClaudeCodeAgent) Environment(key, value string) CodingAgent {
 }
 func (a *ClaudeCodeAgent) SkipPermissions() CodingAgent {
 	a.skipPermissions = true
+	return a
+}
+
+// DenyPrompts makes Claude Code deny at once each call that it would ask a person about, also a
+// subagent's and with SkipPermissions (qits-5596). It never allows one. Claude Code also leaves out
+// AskUserQuestion and the plan mode's tools then.
+func (a *ClaudeCodeAgent) DenyPrompts() CodingAgent {
+	a.denyPrompts = true
 	return a
 }
 func (a *ClaudeCodeAgent) FlatOutput() CodingAgent {
@@ -460,6 +469,9 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 	if strings.TrimSpace(resolveClaudeEnv(a.environment, QitsEgressProxyEnv)) != "" {
 		settings.set("skipWebFetchPreflight", true)
 	}
+	if a.denyPrompts {
+		settings.set("permissions", newOrderedObject().set("denyInsteadOfPrompting", true))
+	}
 	// Always last into the single --settings blob.
 	settings.set("attribution", newOrderedObject().
 		set("commit", "").
@@ -549,11 +561,17 @@ func (a *ClaudeCodeAgent) postHook() string {
 // main conversation's dialog does not wait for PermissionRequest, only for PreToolUse: so AskUserQuestion
 // and ExitPlanMode, which always open one, are reported there too (qits-5186).
 // PostToolBatch comes when each call of a step has ended or was refused.
+// With DenyPrompts a call is denied, not asked about, so a PermissionRequest would tell of a dialog that
+// never opens. A dialog that comes all the same is told by its Notification.
 func (a *ClaudeCodeAgent) withDialogHooks(settings *orderedObject) {
 	// An exit code 2 would refuse the call.
 	hook := []*orderedObject{newOrderedObject().set("type", "command").set("command", a.postHook()+" || true")}
 	hooks := settingsHooks(settings)
-	for _, event := range []string{"PermissionRequest", "PostToolBatch", "SubagentStop"} {
+	events := []string{"PostToolBatch", "SubagentStop"}
+	if !a.denyPrompts {
+		events = append(events, "PermissionRequest")
+	}
+	for _, event := range events {
 		hooks.set(event, []*orderedObject{newOrderedObject().set("hooks", hook)})
 	}
 	before, _ := hooks.get("PreToolUse")
