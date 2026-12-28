@@ -755,17 +755,20 @@ type AgentTurnRequest = json.RawMessage
 // while it works at all, on the turns before this one too. For an ad-hoc agent only: the
 // person pressed a key at the prompt that may have opened a menu; something in the background
 // may open a dialog unannounced, or the harness did not say what runs there.
+// `NOTIFICATIONS_BLOCKED`: the person holds every message until they unblock them; a harness
+// that is stopped is not started for it.
 type AgentTurnResultReason struct{ isAgentTurnResultReason string }
 
 // The values of AgentTurnResultReason. There are no others: the zero AgentTurnResultReason is no value, and is not written.
 var (
-	AgentTurnResultReasonStarting       = AgentTurnResultReason{"STARTING"}
-	AgentTurnResultReasonDialog         = AgentTurnResultReason{"DIALOG"}
-	AgentTurnResultReasonDraft          = AgentTurnResultReason{"DRAFT"}
-	AgentTurnResultReasonLineBusy       = AgentTurnResultReason{"LINE_BUSY"}
-	AgentTurnResultReasonWorking        = AgentTurnResultReason{"WORKING"}
-	AgentTurnResultReasonMenu           = AgentTurnResultReason{"MENU"}
-	AgentTurnResultReasonBackgroundWork = AgentTurnResultReason{"BACKGROUND_WORK"}
+	AgentTurnResultReasonStarting             = AgentTurnResultReason{"STARTING"}
+	AgentTurnResultReasonDialog               = AgentTurnResultReason{"DIALOG"}
+	AgentTurnResultReasonDraft                = AgentTurnResultReason{"DRAFT"}
+	AgentTurnResultReasonLineBusy             = AgentTurnResultReason{"LINE_BUSY"}
+	AgentTurnResultReasonWorking              = AgentTurnResultReason{"WORKING"}
+	AgentTurnResultReasonMenu                 = AgentTurnResultReason{"MENU"}
+	AgentTurnResultReasonBackgroundWork       = AgentTurnResultReason{"BACKGROUND_WORK"}
+	AgentTurnResultReasonNotificationsBlocked = AgentTurnResultReason{"NOTIFICATIONS_BLOCKED"}
 )
 
 // ParseAgentTurnResultReason is the AgentTurnResultReason that s names, or an *apicall.EnumError.
@@ -785,6 +788,8 @@ func ParseAgentTurnResultReason(s string) (AgentTurnResultReason, error) {
 		return AgentTurnResultReasonMenu, nil
 	case "BACKGROUND_WORK":
 		return AgentTurnResultReasonBackgroundWork, nil
+	case "NOTIFICATIONS_BLOCKED":
+		return AgentTurnResultReasonNotificationsBlocked, nil
 	}
 	return AgentTurnResultReason{}, &apicall.EnumError{Enum: "AgentTurnResultReason", Value: s}
 }
@@ -838,7 +843,8 @@ type AgentTurnResult struct {
 	// unannounced, such as one of an MCP tool; an ad-hoc agent also while it works at all, on the
 	// turns before this one too. For an ad-hoc agent only: the person pressed a key at the prompt
 	// that may have opened a menu; something in the background may open a dialog unannounced, or
-	// the harness did not say what runs there.
+	// the harness did not say what runs there. `NOTIFICATIONS_BLOCKED`: the person holds every
+	// message until they unblock them; a harness that is stopped is not started for it.
 	Reason AgentTurnResultReason `json:"reason,omitzero"`
 	// True for a goal that is `HELD`: it was not typed and never will be, unless it is sent
 	// again. Else left out.

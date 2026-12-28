@@ -61,6 +61,11 @@ type TerminalWatch interface {
 	DialogOpen(commandID string) bool
 	// FreePrompt takes the person's word that the prompt is empty and no menu is open.
 	FreePrompt(commandID string)
+	// NotificationsBlocked reports whether the person blocked the platform's messages. ok is false for a
+	// terminal where they cannot.
+	NotificationsBlocked(commandID string) (blocked, ok bool)
+	// BlockNotifications holds every platform message for the terminal's agent, until it is called with false.
+	BlockNotifications(commandID string, block bool)
 	// BeforePersonInput runs under personLock before a person's non-report keystrokes reach the
 	// terminal, so leftover daemon housekeeping text can be erased first (qits-5667).
 	BeforePersonInput(commandID string)
@@ -111,6 +116,21 @@ func (r *CommandRegistry) DialogOpen(commandID string) bool {
 func (r *CommandRegistry) FreePrompt(commandID string) {
 	if watch := r.terminalWatch(); watch != nil {
 		watch.FreePrompt(commandID)
+	}
+}
+
+// NotificationsBlocked is TerminalWatch's.
+func (r *CommandRegistry) NotificationsBlocked(commandID string) (blocked, ok bool) {
+	if watch := r.terminalWatch(); watch != nil {
+		return watch.NotificationsBlocked(commandID)
+	}
+	return false, false
+}
+
+// BlockNotifications is TerminalWatch's.
+func (r *CommandRegistry) BlockNotifications(commandID string, block bool) {
+	if watch := r.terminalWatch(); watch != nil {
+		watch.BlockNotifications(commandID, block)
 	}
 }
 

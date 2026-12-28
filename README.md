@@ -534,8 +534,18 @@ the main conversation all the same.
 - Work, desk and standing agents get the handover too. They stay at three typings, and qits-workspaces raises
   `MESSAGE_UNHEARD`.
 
+**The person can hold every message** (qits-5759, `internal/workspacemode/notification_block.go`): `blockNotifications`
+on the socket of an ad-hoc agent's terminal.
+
+- Only the person's own unblocking ends it. It is in the agent's metadata file, so it outlasts a restart of the harness
+  and of the daemon, and a new container on the same volume.
+- Nothing is typed, handed over with a hook, or given to a harness as its opening message, and no message starts a
+  harness that is stopped. What waits is typed after the unblocking.
+- The session's name, and a first turn without an id, which tells a new session what it is, are no messages. A message
+  that Claude Code has already, such as one in its own queue, stays there.
+
 A held message with an id names its `reason`: `STARTING`, `WORKING`, `DIALOG`, `DRAFT`, `MENU`,
-`BACKGROUND_WORK` or `LINE_BUSY` (`docs/openapi.yml`, `AgentTurnResult`).
+`BACKGROUND_WORK`, `LINE_BUSY` or `NOTIFICATIONS_BLOCKED` (`docs/openapi.yml`, `AgentTurnResult`).
 
 All of this was seen in Claude Code 2.1.337 and 2.1.356. Check it again when hooks or dialogs change there.
 

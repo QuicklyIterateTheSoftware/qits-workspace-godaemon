@@ -90,7 +90,7 @@ func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook Harn
 // it m, as far as is known without a new look into the session file.
 func (r *AgentRuntime) handsOverLocked(agent *runtimeAgent, m *agentMessage, commandID string, hook HarnessHook) bool {
 	cmd := r.runningLocked(agent)
-	if m == nil || m.goal || m.giving || m.queued || m.state == apigen.AgentMessageStateTaken.String() ||
+	if m == nil || agent.holdsMessages() || m.goal || m.giving || m.queued || m.state == apigen.AgentMessageStateTaken.String() ||
 		cmd == nil || cmd.ID != commandID || cmd.Kind != apigen.CommandKindTerminal || !isClaude(*cmd) ||
 		len(utf16.Encode([]rune(handOverIntro+m.text))) > maxHookText || transcript.ContainsText(hook.Prompt, m.text) {
 		return false

@@ -2014,7 +2014,7 @@ components:
           description: When the session took the message. With `TAKEN` only.
         reason:
           type: string
-          enum: [STARTING, DIALOG, DRAFT, LINE_BUSY, WORKING, MENU, BACKGROUND_WORK]
+          enum: [STARTING, DIALOG, DRAFT, LINE_BUSY, WORKING, MENU, BACKGROUND_WORK, NOTIFICATIONS_BLOCKED]
           description: |
             Why the message is `HELD`: no hook of the harness has come yet, so it is still starting or
             shows a sign-in or trust dialog of its start, however long that takes (Antigravity sends
@@ -2025,7 +2025,8 @@ components:
             an ad-hoc agent also while it works at all, on the turns before this one too.
             For an ad-hoc agent only: the person pressed a key at the prompt that may have opened a
             menu; something in the background may open a dialog unannounced, or the harness did not
-            say what runs there.
+            say what runs there. `NOTIFICATIONS_BLOCKED`: the person holds every message until they
+            unblock them; a harness that is stopped is not started for it.
         dropped:
           type: boolean
           description: |
@@ -2912,7 +2913,14 @@ x-websockets:
           shape: '{"type":"freePrompt"}'
           description: |
             The person says that the prompt is empty and no menu is open. What they pressed before no
-            longer holds a message. While a dialog is open it does nothing.
+            longer holds a message. While a dialog is open it does nothing. It does not end
+            blockNotifications.
+        - type: blockNotifications
+          shape: '{"type":"blockNotifications","block":<bool>}'
+          description: |
+            The person of an ad-hoc agent holds every message of the platform (true), until they send
+            false. Nothing else ends it, also no prompt and no restart. Held messages arrive then.
+            Does nothing for another agent, or without block.
         - type: "(anything else)"
           description: |
             Silently ignored. An unknown type is a newer client, not a fault — and an undecodable
@@ -2924,7 +2932,9 @@ x-websockets:
         `{"type":"prompt","blocked":"DRAFT","dialog":false}`. blocked says why no message is typed into the prompt
         because of what the person did there: DRAFT, their unsent text or a key that may have changed
         the line; MENU, a key that may have opened a menu; or empty. dialog says whether an Enter could
-        answer a dialog: one is open, or the harness is still starting.
+        answer a dialog: one is open, or the harness is still starting. An ad-hoc agent's frame also has
+        `"notificationsBlocked":<bool>`: whether blockNotifications is on. A daemon that does not know it
+        leaves it out.
       gone: |
         A command that is no longer running is told so as literal bytes the terminal renders as its
         familiar yellow line — `\r\n\u001b[33mThis command is no longer running.\u001b[0m\r\n` —

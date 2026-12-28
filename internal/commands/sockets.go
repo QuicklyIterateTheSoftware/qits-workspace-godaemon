@@ -273,6 +273,7 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 		Rows *int   `json:"rows"`
 		// "terminal" for the qits CLI; a browser says nothing.
 		Viewer string `json:"viewer"`
+		Block  *bool  `json:"block"`
 	}
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		return
@@ -298,25 +299,35 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 		}
 	case "freePrompt":
 		s.registry.FreePrompt(commandID)
+	case "blockNotifications":
+		if frame.Block != nil {
+			s.registry.BlockNotifications(commandID, *frame.Block)
+		}
 	default:
 		// Unknown frame types are silently ignored for forward compatibility.
 	}
 }
 
 // watchPrompt tells the viewer what blocks the prompt (qits-5324), and whether a dialog is open there
-// (qits-5436): once now, then at each change. The
-// frames are binary, so that no viewer takes them for output.
+// (qits-5436), and whether the person blocked the platform's messages (qits-5759): once now, then at each
+// change. The frames are binary, so that no viewer takes them for output.
 func (s *CommandSockets) watchPrompt(sink *wsSink, commandID string) {
 	tick := time.NewTicker(promptLook)
 	defer tick.Stop()
 	type state struct {
-		blocked string
-		dialog  bool
+		blocked                 string
+		dialog, held, canBeHeld bool
 	}
 	for told, first := (state{}), true; ; first = false {
-		if now := (state{s.registry.PromptBlock(commandID), s.registry.DialogOpen(commandID)}); first || now != told {
+		now := state{blocked: s.registry.PromptBlock(commandID), dialog: s.registry.DialogOpen(commandID)}
+		now.held, now.canBeHeld = s.registry.NotificationsBlocked(commandID)
+		if first || now != told {
 			told = now
-			frame, _ := json.Marshal(map[string]any{"type": "prompt", "blocked": now.blocked, "dialog": now.dialog})
+			says := map[string]any{"type": "prompt", "blocked": now.blocked, "dialog": now.dialog}
+			if now.canBeHeld {
+				says["notificationsBlocked"] = now.held
+			}
+			frame, _ := json.Marshal(says)
 			sink.push(wsFrame{websocket.MessageBinary, string(frame)})
 		}
 		select {

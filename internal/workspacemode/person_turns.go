@@ -624,6 +624,10 @@ func (r *AgentRuntime) typeHeldOnce(agent *runtimeAgent) bool {
 	if r.closed || cmd == nil || (len(p.held) == 0 && !r.renameWaitsLocked(agent) && !r.remoteControlWaitsLocked(agent)) {
 		return false
 	}
+	if len(p.held) > 0 && agent.holdsMessages() {
+		r.eraseHeldLocked(agent, cmd.ID)
+		return false
+	}
 	if cmd.Kind == apigen.CommandKindChat { // the agent's next session was started as a chat
 		if r.stoppingLocked(cmd.ID) {
 			return false
@@ -696,7 +700,7 @@ func (r *AgentRuntime) typeHeldOnce(agent *runtimeAgent) bool {
 		if renames {
 			return len(p.held) == 0 && agent.sessionName == name && r.runningLocked(agent) != nil
 		}
-		return len(p.held) > 0 && p.held[0] == turn
+		return len(p.held) > 0 && p.held[0] == turn && !agent.holdsMessages()
 	}
 	if turn.typedIn != cmd.ID {
 		turn.typed = ""
@@ -745,17 +749,16 @@ func (r *AgentRuntime) typeHeldOnce(agent *runtimeAgent) bool {
 			return true
 		},
 	}
-	if remoteControl || renames || turn.goal != nil {
-		attempt.UnlessDialog = func(write func() bool) bool {
-			p.line.Lock()
-			defer p.line.Unlock()
-			r.mu.Lock()
-			running := r.runningLocked(agent)
-			ok := !r.closed && r.agents[agent.agentID] == agent && running != nil && running.ID == cmd.ID &&
-				r.dialogLocked(agent, cmd.ID) == ""
-			r.mu.Unlock() // a terminal that is not read blocks the write
-			return ok && write()
-		}
+	attempt.UnlessDialog = func(write func() bool) bool {
+		p.line.Lock()
+		defer p.line.Unlock()
+		r.mu.Lock()
+		running := r.runningLocked(agent)
+		ok := (remoteControl || renames || turn.goal != nil || agent.holdsMessages()) &&
+			!r.closed && r.agents[agent.agentID] == agent && running != nil && running.ID == cmd.ID &&
+			r.dialogLocked(agent, cmd.ID) == ""
+		r.mu.Unlock() // a terminal that is not read blocks the write
+		return ok && write()
 	}
 	r.mu.Unlock()
 	typed, sure, submitted := codingagents.TypePersonTurn(r.registry, cmd.ID, attempt)
