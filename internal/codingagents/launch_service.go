@@ -882,8 +882,8 @@ func (s *AgentLaunchService) configureAgent(
 	if cfg.PermissionMode == apigen.AgentLaunchRecordPermissionModeSkipPermissions {
 		agent.SkipPermissions()
 	}
-	if claude, ok := agent.(*ClaudeCodeAgent); ok && pinned.DenyPrompts {
-		claude.DenyPrompts()
+	if quiet, ok := agent.(interface{ DenyPrompts() CodingAgent }); ok && pinned.DenyPrompts { // not Kimi
+		quiet.DenyPrompts()
 	}
 	if strings.TrimSpace(cfg.Model) != "" {
 		agent.Model(cfg.Model)

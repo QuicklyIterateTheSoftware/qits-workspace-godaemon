@@ -1,6 +1,9 @@
 package workspacemode
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"maps"
+)
 
 // Antigravity's hooks tell of a tool call only, not of a dialog (qits-5303). This reads them as the
 // hooks that personTurns knows from Claude Code.
@@ -21,6 +24,22 @@ func agyAgent(body map[string]json.RawMessage) string {
 // agyBackground reports whether a Stop says that something still runs in the background.
 func agyBackground(body map[string]json.RawMessage) bool {
 	return string(body["fullyIdle"]) == "false"
+}
+
+// agyStopVerdictLocked is the verdict on a Stop with agyBackground. It does not say what goes on, but the
+// subagents' own hooks do. Without one it is a command, which counts for a while only: it may be a server
+// that never ends.
+func (h *HookWebhook) agyStopVerdictLocked(commandID string) stopVerdict {
+	for c := range h.agySubagents {
+		if c.command == commandID {
+			return stopVerdict{awaitingNow: boolPtr(false), grace: h.backgroundWorkGrace}
+		}
+	}
+	return stopVerdict{awaitingNow: boolPtr(false), grace: h.backgroundShellGrace, clearsInFlightOnExpir: true}
+}
+
+func (h *HookWebhook) noAgySubagentsLocked(commandID string) {
+	maps.DeleteFunc(h.agySubagents, func(c agyConversation, _ struct{}) bool { return c.command == commandID })
 }
 
 // observeAgy takes in an Antigravity hook. True: it says nothing of the main conversation's turn, and
@@ -63,6 +82,15 @@ func (h *HookWebhook) observeAgy(event string, body map[string]json.RawMessage, 
 	ended := open && len(calls) == 0
 	if len(calls) == 0 {
 		delete(h.agyCalls, in)
+	}
+	switch {
+	case agent == "" && event == "Stop" && !agyBackground(body):
+		h.noAgySubagentsLocked(commandID) // one that was stopped tells nothing itself
+	case agent == "":
+	case event == "Stop" && !agyBackground(body):
+		delete(h.agySubagents, in)
+	default:
+		h.agySubagents[in] = struct{}{}
 	}
 	h.mu.Unlock()
 
