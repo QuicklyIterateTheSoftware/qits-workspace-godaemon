@@ -16,6 +16,10 @@ import (
 
 const agyJSONStringFunction = `qits_mcp_json() { local s="$1" b='\' q='"'; s="${s//"$b"/"$b$b"}"; s="${s//"$q"/"$b$q"}"; s="${s//$'\n'/"${b}n"}"; s="${s//$'\r'/"${b}r"}"; s="${s//$'\t'/"${b}t"}"; printf '"%s"' "$s"; }`
 
+// RemoteControlCommand turns Remote Control on from an interactive Antigravity prompt,
+// avoiding the startup race between --remote-control and -i on a fresh conversation (qits-5678).
+const RemoteControlCommand = "/remote-control"
+
 // AgyCodeAgent renders Google Antigravity CLI (`agy`) invocations
 // (interactive TTY, one-off headless print, and bidirectional stream-json chat).
 type AgyCodeAgent struct {
@@ -140,7 +144,7 @@ func (a *AgyCodeAgent) Start() (LaunchSpec, error) {
 	}
 	var cmd strings.Builder
 	cmd.WriteString("agy --no-server")
-	a.appendRemoteControl(&cmd)
+	a.appendRemoteControl(&cmd, a.resumeSessionID == "" && strings.TrimSpace(a.initialContext) != "")
 	a.appendCommonFlags(&cmd)
 	a.appendSettings(&cmd, true)
 	if strings.TrimSpace(a.initialContext) != "" {
@@ -190,7 +194,7 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 	}
 	var cmd strings.Builder
 	cmd.WriteString("agy --no-server")
-	a.appendRemoteControl(&cmd)
+	a.appendRemoteControl(&cmd, false)
 	cmd.WriteString(" --input-format stream-json --output-format stream-json")
 	a.appendCommonFlags(&cmd)
 	a.appendSettings(&cmd, false)
@@ -202,12 +206,16 @@ func (a *AgyCodeAgent) Chat() (LaunchSpec, error) {
 
 // appendRemoteControl turns Remote Control on, and names agy's log after the command, so that
 // AgentKillWatch finds what became of the remote session (qits-5311). Without a command to name it
-// after, agy names its log itself.
-func (a *AgyCodeAgent) appendRemoteControl(cmd *strings.Builder) {
+// after, agy names its log itself. When deferRemoteControl is set, --remote-control is omitted on
+// the command line and typed via /remote-control once idle to avoid the fresh -i race (qits-5678),
+// while --log-file is still passed so AgentKillWatch tracks the remote session.
+func (a *AgyCodeAgent) appendRemoteControl(cmd *strings.Builder, deferRemoteControl bool) {
 	if a.remoteControlName == "" {
 		return
 	}
-	cmd.WriteString(" --remote-control")
+	if !deferRemoteControl {
+		cmd.WriteString(" --remote-control")
+	}
 	report, err := url.Parse(a.sessionReportingURL)
 	if err != nil {
 		return

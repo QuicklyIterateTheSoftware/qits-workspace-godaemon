@@ -22,10 +22,11 @@ const DefaultHeldTurnRetry = 2 * time.Second
 // Background work does not hold it: Claude Code opens a subagent's dialog only after the hook that
 // announces it was answered (qits-5172).
 type personTurns struct {
-	held     []*heldTurn
-	rename   heldTurn // the /rename that is typed when no turn waits (session_name.go)
-	left     heldTurn // what may be in the input line of a message that was given in another way: the next text erases it
-	retrying bool
+	held          []*heldTurn
+	rename        heldTurn // the /rename (or deferred /remote-control) that is typed when no turn waits (session_name.go)
+	left          heldTurn // what may be in the input line of a message that was given in another way: the next text erases it
+	remoteControl string   // the command whose /remote-control still has to be typed once idle (qits-5678)
+	retrying      bool
 
 	// atPrompt is the command whose harness is idle at its prompt, or "": then away says why not. keys
 	// is commands.OtherKeys at that time: such a key pressed since then may have opened a menu, which
@@ -589,19 +590,35 @@ func (r *AgentRuntime) personTurn(agent *runtimeAgent, cmd *commands.Command, te
 	}
 }
 
-// typeHeld types the oldest held turn if the harness is idle at its prompt, or without one the
-// session's new name. It types one only: a turn sets the harness to work.
+// remoteControlWaitsLocked reports whether a fresh interactive Antigravity launch still has to type
+// /remote-control once idle (qits-5678).
+func (r *AgentRuntime) remoteControlWaitsLocked(agent *runtimeAgent) bool {
+	if agent.person.remoteControl == "" {
+		return false
+	}
+	cmd := r.runningLocked(agent)
+	return cmd != nil && cmd.ID == agent.person.remoteControl && cmd.Kind == apigen.CommandKindTerminal
+}
+
+// typeHeld types the oldest held turn if the harness is idle at its prompt, or without one a
+// deferred /remote-control and the session's new name. It types one turn only: a turn sets the
+// harness to work; /remote-control leaves it idle so a waiting /rename runs right after.
 func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
+	for r.typeHeldOnce(agent) {
+	}
+}
+
+func (r *AgentRuntime) typeHeldOnce(agent *runtimeAgent) bool {
 	p := &agent.person
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cmd := r.runningLocked(agent)
-	if r.closed || cmd == nil || (len(p.held) == 0 && !r.renameWaitsLocked(agent)) {
-		return
+	if r.closed || cmd == nil || (len(p.held) == 0 && !r.renameWaitsLocked(agent) && !r.remoteControlWaitsLocked(agent)) {
+		return false
 	}
 	if cmd.Kind == apigen.CommandKindChat { // the agent's next session was started as a chat
 		if r.stoppingLocked(cmd.ID) {
-			return
+			return false
 		}
 		for len(p.held) > 0 && r.registry.ChatSend(cmd.ID, p.held[0].text) {
 			m := agent.messageOfTurn(p.held[0])
@@ -610,7 +627,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 				r.givenLocked(agent, m, cmd.ID)
 			}
 		}
-		return
+		return false
 	}
 	if !r.atPromptLocked(agent, cmd.ID) {
 		if len(p.held) > 0 && p.hooked != cmd.ID && p.warned != cmd.ID && time.Since(p.held[0].since) > r.terminalTurns.timeout {
@@ -618,10 +635,10 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 			r.logger.Warn("no hook from the harness yet; its turns stay held until one tells that it is idle", "reason", daemonlog.Timeout,
 				"agentId", agent.agentID, "commandId", cmd.ID, "held", len(p.held), "timeout", r.terminalTurns.timeout)
 		}
-		return
+		return false
 	}
 	if p.missHolds(cmd.ID) {
-		return
+		return false
 	}
 
 	// The input line is claimed without r.mu: a keystroke in progress may have to end first.
@@ -629,17 +646,23 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	end, ok := r.registry.HoldInputLine(cmd.ID)
 	r.mu.Lock()
 	if !ok {
-		return
+		return false
 	}
 	defer end()
-	renames := len(p.held) == 0
-	if renames && (!r.renameWaitsLocked(agent) || agent.unheardLocked()) {
-		return
+	remoteControl := len(p.held) == 0 && r.remoteControlWaitsLocked(agent)
+	renames := len(p.held) == 0 && !remoteControl
+	if (remoteControl || renames) && agent.unheardLocked() {
+		return false
+	}
+	if renames && !r.renameWaitsLocked(agent) {
+		return false
 	}
 	turn := &p.rename
 	name := agent.sessionName
 	var oldRename heldTurn
-	if renames {
+	if remoteControl {
+		turn.text = codingagents.RemoteControlCommand
+	} else if renames {
 		turn.text = codingagents.RenameCommand + name
 	} else {
 		turn = p.held[0]
@@ -658,6 +681,9 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	ready := func() bool {
 		if !r.atPromptLocked(agent, cmd.ID) {
 			return false
+		}
+		if remoteControl {
+			return len(p.held) == 0 && p.remoteControl == cmd.ID && r.runningLocked(agent) != nil
 		}
 		if renames {
 			return len(p.held) == 0 && agent.sessionName == name && r.runningLocked(agent) != nil
@@ -692,6 +718,11 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 			if !enter() {
 				return false
 			}
+			if remoteControl { // no hook tells of /remote-control: the harness stays idle at its prompt
+				p.rename = heldTurn{}
+				p.remoteControl = ""
+				return true
+			}
 			if renames { // no hook tells of a /rename: the harness stays idle at its prompt
 				p.rename = heldTurn{}
 				agent.carriedName, agent.given.typed = name, true
@@ -706,7 +737,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 			return true
 		},
 	}
-	if renames || turn.goal != nil {
+	if remoteControl || renames || turn.goal != nil {
 		attempt.UnlessDialog = func(write func() bool) bool {
 			p.line.Lock()
 			defer p.line.Unlock()
@@ -720,14 +751,14 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 	}
 	r.mu.Unlock()
 	typed, sure, submitted := codingagents.TypePersonTurn(r.registry, cmd.ID, attempt)
-	if renames && submitted {
+	if (remoteControl || renames) && submitted {
 		time.Sleep(codingagents.SubmitPause) // the harness takes the command before the next text comes
 	}
 	r.mu.Lock()
 	if !submitted {
 		if typed == "" {
 			turn.typed, turn.typedIn = "", ""
-		} else if !renames && oldRename.typed != "" && typed == oldRename.typed {
+		} else if !remoteControl && !renames && oldRename.typed != "" && typed == oldRename.typed {
 			p.rename = oldRename
 			if sure {
 				p.rename.keys = r.registry.PersonKeys(cmd.ID)
@@ -739,18 +770,20 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 				turn.keys = r.registry.PersonKeys(cmd.ID)
 			}
 		}
-		if renames && typed != "" && left.typedIn == cmd.ID && strings.HasPrefix(left.typed, typed) {
+		if (remoteControl || renames) && typed != "" && left.typedIn == cmd.ID && strings.HasPrefix(left.typed, typed) {
 			// Nothing of the name is typed yet. It may come with a hook first, and no /rename is typed only to
 			// erase what is left.
 			p.left, p.rename = heldTurn{typed: typed, typedIn: cmd.ID, keys: turn.keys}, heldTurn{}
 		}
+		return false
 	}
+	return remoteControl && !r.closed && (len(p.held) > 0 || r.renameWaitsLocked(agent))
 }
 
-// retryHeldLocked tries the held turns and the session's new name again until none is left or the
-// harness has stopped. Turns left by a stopped harness go to the next one.
+// retryHeldLocked tries the held turns, deferred /remote-control and the session's new name again
+// until none is left or the harness has stopped. Turns left by a stopped harness go to the next one.
 func (r *AgentRuntime) retryHeldLocked(agent *runtimeAgent) {
-	if agent.person.retrying || (len(agent.person.held) == 0 && !r.renameWaitsLocked(agent)) {
+	if agent.person.retrying || (len(agent.person.held) == 0 && !r.renameWaitsLocked(agent) && !r.remoteControlWaitsLocked(agent)) {
 		return
 	}
 	agent.person.retrying = true

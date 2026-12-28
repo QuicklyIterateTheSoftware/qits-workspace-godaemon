@@ -108,4 +108,19 @@ func TestAnAntigravityLaunchWithRemoteControlNamesItsLogAfterItsCommand(t *testi
 			t.Fatalf("%q: %s\n%s", tc, start, chat)
 		}
 	}
+
+	// Fresh interactive launch with an opening prompt omits --remote-control (deferred to /remote-control)
+	// while keeping --log-file so AgentKillWatch still finds the remote session (qits-5678).
+	withPrompt, err := NewAgyCodeAgent().
+		RemoteControl("on").
+		SessionReporting("http://127.0.0.1:1/hooks/claude-code?commandId=c-1").
+		InitialContext("hello").
+		Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const logOnly = ` --log-file "$HOME/.gemini/antigravity-cli/log/cli-qits-c-1.log"`
+	if strings.Contains(withPrompt.Script, "--remote-control") || !strings.Contains(withPrompt.Script, logOnly) {
+		t.Fatalf("expected --log-file without --remote-control:\n%s", withPrompt.Script)
+	}
 }
