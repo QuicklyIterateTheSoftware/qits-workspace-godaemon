@@ -80,6 +80,9 @@ type interactiveName struct {
 	carried    string
 	pending    string
 	state      string
+	// opening: the launch gave a first prompt whose turn has not begun. The harness says that it is idle just
+	// before that, and a /rename typed then can be lost (qits-5619).
+	opening bool
 }
 
 // PinnedSession holds a launch's pre-generated command id and optional initial session ref.
@@ -287,6 +290,9 @@ func (s *AgentLaunchService) OnActivity(commandID, state string) {
 		return
 	}
 	sess.mu.Lock()
+	if word == "BUSY" {
+		sess.opening = false
+	}
 	sess.state = word
 	sess.mu.Unlock()
 	s.deliverRename(commandID, sess)
@@ -307,7 +313,7 @@ func (s *AgentLaunchService) retarget(commandID string, sess *interactiveName) b
 func (s *AgentLaunchService) deliverRename(commandID string, sess *interactiveName) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if sess.pending == "" || sess.state != "IDLE" {
+	if sess.pending == "" || sess.state != "IDLE" || sess.opening {
 		return true
 	}
 	switch s.commands.SendKeystrokesUnlessDraft(commandID, RenameCommand+sess.pending) {
@@ -510,6 +516,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 			entityKey:  entityKey,
 			surfaceKey: surface.String(),
 			carried:    rendered.Record.RemoteControlName,
+			opening:    prompt != "",
 		}
 		s.mu.Lock()
 		if s.hostName != "" && req.ResumeSessionID != "" {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 )
 
 func standingStart(harness apigen.AgentType, name string) AgentStartRequest {
@@ -95,4 +96,71 @@ func TestAStandingAgentsLaunchCarriesTheName(t *testing.T) {
 	s.prompt("work")
 	s.stop()
 	s.entered("/rename 1/1 worker-5")
+}
+
+// Idle at its SessionStart, the harness is about to take its opening prompt, and loses a line typed then.
+func TestAResumeWithAnOpeningPromptIsNamedAtItsEnd(t *testing.T) {
+	for _, opening := range []string{"", "carry on"} {
+		t.Run("opening "+opening, func(t *testing.T) {
+			s := newStanding(t, apigen.AgentTypeClaude, "0/1 worker-5")
+			s.hook("SessionStart", `"source":"startup"`)
+			agent := s.rt.agents["one"]
+			covARWriteSessionFile(t, s.rt, agent.directory, agent.sessionID)
+			s.rt.registry.TerminateAll()
+			s.await("the harness has ended", func() bool {
+				s.rt.mu.Lock()
+				defer s.rt.mu.Unlock()
+				return s.rt.runningLocked(agent) == nil
+			})
+			req := standingStart(apigen.AgentTypeClaude, "1/1 worker-5")
+			req.Instruction = opening
+			again, err := s.rt.Start(req)
+			if err != nil || !again.Resumed {
+				t.Fatalf("%+v %v", again, err)
+			}
+			s.id = again.CommandID
+			s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
+			s.hook("SessionStart", `"source":"resume"`)
+			if opening != "" {
+				time.Sleep(2 * codingagents.SubmitPause)
+				s.entered("")
+				s.prompt(opening)
+				s.entered("")
+				s.stop()
+			}
+			s.entered("/rename 1/1 worker-5")
+		})
+	}
+}
+
+// An ad-hoc agent's name takes another way, personTurns, which waits for the same end.
+func TestAnAdhocResumeWithAnOpeningPromptIsNamedAtItsEnd(t *testing.T) {
+	s := &told{t: t}
+	s.rt, s.hooks, s.pty = ptyRuntime(t, func(*AgentRuntime, AgentActivity) {})
+	s.rt.heldTurnRetry = 10 * time.Millisecond
+	req := adhocStart("one")
+	first, err := s.rt.Start(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	covARWriteSessionFile(t, s.rt, first.Path, *first.SessionID)
+	s.rt.registry.TerminateAll()
+	s.await("the harness has ended", func() bool {
+		s.rt.mu.Lock()
+		defer s.rt.mu.Unlock()
+		return s.rt.runningLocked(s.rt.agents["one"]) == nil
+	})
+	req.SessionName, req.Instruction = "one 1/2", "carry on"
+	again, err := s.rt.Start(req)
+	if err != nil || !again.Resumed {
+		t.Fatalf("%+v %v", again, err)
+	}
+	s.id = again.CommandID
+	s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
+	s.hook("SessionStart", `"source":"resume"`)
+	time.Sleep(2 * codingagents.SubmitPause)
+	s.entered("")
+	s.prompt("carry on")
+	s.stop()
+	s.entered("/rename one 1/2")
 }
