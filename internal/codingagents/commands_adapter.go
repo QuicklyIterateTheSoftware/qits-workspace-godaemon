@@ -132,7 +132,7 @@ func (c *CommandsAgentCommands) typeTurn(commandID, text string, guarded bool) c
 		defer end()
 	}
 	for left := c.registry.Left(commandID); left != ""; {
-		keys, rest := eraseEnd(left)
+		keys, rest := EraseEnd(left)
 		if erased := c.write(commandID, keys, true); erased != commands.GuardedInputWritten {
 			return erased
 		}

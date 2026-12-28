@@ -61,6 +61,9 @@ type TerminalWatch interface {
 	DialogOpen(commandID string) bool
 	// FreePrompt takes the person's word that the prompt is empty and no menu is open.
 	FreePrompt(commandID string)
+	// BeforePersonInput runs under personLock before a person's non-report keystrokes reach the
+	// terminal, so leftover daemon housekeeping text can be erased first (qits-5667).
+	BeforePersonInput(commandID string)
 }
 
 // NewCommandRegistry creates a CommandRegistry running commands in workspaceRoot
@@ -393,9 +396,14 @@ func (r *CommandRegistry) PersonInput(commandID string, data []byte) bool {
 	if s == nil {
 		return false
 	}
+	watch := r.terminalWatch()
+	var beforeInput func()
+	if watch != nil && StripTerminalReports(string(data)) != "" {
+		beforeInput = func() { watch.BeforePersonInput(commandID) }
+	}
 	before := s.draft.Interrupts()
-	_ = s.PersonInput(data)
-	if watch := r.terminalWatch(); watch != nil && s.draft.Interrupts() != before {
+	_ = s.personInput(data, beforeInput)
+	if watch != nil && s.draft.Interrupts() != before {
 		watch.Interrupted(commandID)
 	} else if watch != nil && answers(string(data)) {
 		watch.Answered(commandID)

@@ -66,3 +66,110 @@ func TestAServerTurnWaitsForAnother(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestTypePersonTurnUnlessDialogErasesOnAbort(t *testing.T) {
+	reg := commands.NewCommandRegistry(t.TempDir(), 300*time.Millisecond)
+	t.Cleanup(reg.TerminateAll)
+	var out strings.Builder
+	if _, err := reg.Start(commands.CommandSpec{
+		ID:     "t",
+		Script: "stty raw -echo; exec cat",
+		OnChunk: func(b []byte) {
+			out.Write(b)
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	idleFor := func(n int) func(func() bool) bool {
+		return func(write func() bool) bool { n--; return n >= 0 && write() }
+	}
+	allow := func(n int) func(func() bool) bool {
+		return func(write func() bool) bool { n--; return n >= 0 && write() }
+	}
+	noSubmit := func(func() bool) bool { return false }
+
+	// Submit failure: erases typed multi-byte UTF-8 text and leaves HasDraft false.
+	typed, sure, submitted := TypePersonTurn(reg, "t", PersonTurn{
+		Text:         "/rename größe",
+		IfIdle:       idleFor(9),
+		Submit:       noSubmit,
+		UnlessDialog: allow(9),
+	})
+	if submitted || !sure || typed != "" || reg.HasDraft("t") {
+		t.Fatalf("submit abort: typed=%q sure=%v submitted=%v draft=%v", typed, sure, submitted, reg.HasDraft("t"))
+	}
+
+	// IfIdle failure mid-typing across chunks: erases what was typed and clears draft.
+	long := strings.Repeat("a", TerminalChunkChars) + "tail"
+	typed, sure, submitted = TypePersonTurn(reg, "t", PersonTurn{
+		Text:         long,
+		IfIdle:       idleFor(1),
+		Submit:       noSubmit,
+		UnlessDialog: allow(9),
+	})
+	if submitted || !sure || typed != "" || reg.HasDraft("t") {
+		t.Fatalf("IfIdle abort: typed=%d sure=%v submitted=%v draft=%v", len(typed), sure, submitted, reg.HasDraft("t"))
+	}
+
+	// UnlessDialog returns false (dialog open): writes nothing and keeps draft.
+	typed, sure, submitted = TypePersonTurn(reg, "t", PersonTurn{
+		Text:         "/rename kept",
+		IfIdle:       idleFor(9),
+		Submit:       noSubmit,
+		UnlessDialog: allow(0),
+	})
+	if submitted || !sure || typed != "/rename kept" || !reg.HasDraft("t") {
+		t.Fatalf("dialog open: typed=%q sure=%v submitted=%v draft=%v", typed, sure, submitted, reg.HasDraft("t"))
+	}
+
+	// Early HasDraft return: does not call UnlessDialog and leaves draft alone.
+	called := false
+	typed, sure, submitted = TypePersonTurn(reg, "t", PersonTurn{
+		Text:         "/rename kept",
+		Typed:        "/rename kept",
+		Untouched:    false,
+		IfIdle:       idleFor(9),
+		Submit:       noSubmit,
+		UnlessDialog: func(write func() bool) bool { called = true; return write() },
+	})
+	if called || submitted || sure || typed != "/rename kept" || !reg.HasDraft("t") {
+		t.Fatalf("early draft: called=%v typed=%q sure=%v submitted=%v draft=%v", called, typed, sure, submitted, reg.HasDraft("t"))
+	}
+
+	// UnlessDialog turns false between chunks: stops mid-erase and keeps remaining text as draft.
+	reg.MarkDraft("t", false)
+	typed, sure, submitted = TypePersonTurn(reg, "t", PersonTurn{
+		Text:         long,
+		IfIdle:       idleFor(9),
+		Submit:       noSubmit,
+		UnlessDialog: allow(1),
+	})
+	if submitted || !sure || typed != long[:4] || !reg.HasDraft("t") {
+		t.Fatalf("mid-erase stop: typed=%q sure=%v submitted=%v draft=%v", typed, sure, submitted, reg.HasDraft("t"))
+	}
+
+	// Untouched=false with IfIdle failing on first Backspace (sure=false): UnlessDialog is not called.
+	reg.MarkDraft("t", false)
+	called = false
+	typed, sure, submitted = TypePersonTurn(reg, "t", PersonTurn{
+		Text:         "/rename new",
+		Typed:        "/rename old",
+		Untouched:    false,
+		IfIdle:       idleFor(0),
+		Submit:       noSubmit,
+		UnlessDialog: func(write func() bool) bool { called = true; return write() },
+	})
+	if called || submitted || sure || typed != "/rename old" || !reg.HasDraft("t") {
+		t.Fatalf("unsure abort: called=%v typed=%q sure=%v submitted=%v draft=%v", called, typed, sure, submitted, reg.HasDraft("t"))
+	}
+
+	// Verify EraseEnd handles multi-byte UTF-8 runes.
+	keys, rest := EraseEnd("/rename größe")
+	if len(keys) != 13 || rest != "" {
+		t.Fatalf("EraseEnd: len=%d rest=%q", len(keys), rest)
+	}
+	keys, rest = EraseEnd(long)
+	if len(keys) != TerminalChunkChars || rest != long[:4] {
+		t.Fatalf("EraseEnd long: len=%d rest=%q", len(keys), rest)
+	}
+}

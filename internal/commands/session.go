@@ -306,8 +306,15 @@ func (s *CommandSession) Input(data []byte) {
 // updates the draft tracker from them. The tracker comes first: once the
 // terminal has the text, nobody may read that the input line is empty.
 func (s *CommandSession) PersonInput(data []byte) error {
+	return s.personInput(data, nil)
+}
+
+func (s *CommandSession) personInput(data []byte, before func()) error {
 	s.personLock.Lock()
 	defer s.personLock.Unlock()
+	if before != nil {
+		before()
+	}
 	s.stdinLock.Lock()
 	defer s.stdinLock.Unlock()
 	s.draft.ObservePersonInput(data)
