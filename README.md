@@ -354,9 +354,18 @@ of one project on one machine. qits-workspaces carries the files to the project'
 
 An ad-hoc agent's Claude session shows the work it has (`internal/workspacemode/session_name.go`,
 qits-5063). qits-workspaces works the name out and sends it with
-`POST <base>/agent-worktrees/{agentId}/session-name`, or as `sessionName` on the start. The daemon types
-it as `/rename <name>`, under the rules for a notice to a person: only at an idle, empty prompt, and
-after a notice that waits. An Antigravity launch carries no name, so there the first one is typed too, and also a
+`POST <base>/agent-worktrees/{agentId}/session-name`, or as `sessionName` on the start. The session gets it
+in one of two ways, whichever comes first:
+
+- **With the next prompt** (qits-5632): the daemon answers Claude Code's `UserPromptSubmit` hook with
+  `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","sessionTitle":"<name>"}}`. Nothing is typed, so
+  it works beside a draft and behind a message that the session never took, and also for a turn that Claude
+  Code starts itself. The next such hook tells the title: is it still the one from before, the name is given
+  again, and after two lost answers it is typed as well. Every other hook gets an empty answer.
+- **Typed** as `/rename <name>`, when no turn starts, under the rules for a notice to a person: only at an
+  idle, empty prompt, after a notice that waits, and not behind a message that is typed but not taken.
+
+A name that the person gives with `/rename` stays until qits-workspaces sends another one. An Antigravity launch carries no name, so there the first one is typed too, and also a
 work agent's (qits-5312): after the first hook, which comes with the first prompt. A chat has no such command.
 
 A standing agent gets a name by the same two ways (qits-5619); qits-workspaces sends one for a worker, as `1/12 worker-5`.

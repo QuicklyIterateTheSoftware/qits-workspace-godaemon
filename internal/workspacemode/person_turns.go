@@ -93,13 +93,14 @@ func (t *heldTurn) lineIn(cmd commands.Command) string {
 }
 
 // ObserveHook takes in a hook of an agent's harness. What it keeps of dialogs holds for every agent
-// (qits-5186), the rest is read for an ad-hoc one only.
-func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) {
+// (qits-5186), the rest is read for an ad-hoc one only. It returns the title that the answer to the hook
+// gives the session, "" for none.
+func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) string {
 	r.mu.Lock()
 	agent := r.agents[r.commandAgents[commandID]]
 	r.mu.Unlock()
 	if agent == nil {
-		return
+		return ""
 	}
 	agent.person.line.Lock()
 	defer agent.person.line.Unlock()
@@ -111,6 +112,7 @@ func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) {
 	if asked && !agent.person.asks() {
 		r.dialogsEndedLocked(agent, commandID)
 	}
+	return r.titleLocked(agent, commandID, hook)
 }
 
 // UnlessDialog is commands.TerminalWatch's: every text for a work agent is written through it. No hook
@@ -598,7 +600,7 @@ func (r *AgentRuntime) typeHeld(agent *runtimeAgent) {
 			}
 			if renames { // no hook tells of a /rename: the harness stays idle at its prompt
 				p.rename = heldTurn{}
-				agent.carriedName = name
+				agent.carriedName, agent.given.typed = name, true
 				r.writeMetadata(agent)
 				return true
 			}

@@ -882,8 +882,10 @@ paths:
       x-qits-any-caller: The container's one API token. It carries no roles.
       summary: Set what the session of an ad-hoc or a standing agent is called (qits-5063, qits-5619).
       description: |
-        A running Claude Code session gets the name as a typed `/rename`, as soon as it is idle at an
-        empty prompt without an open dialog and no turn waits. Only the newest name waits. Nothing is
+        A running Claude Code session of an ad-hoc agent gets the name with its next prompt, in the
+        answer to the hook of that prompt (qits-5632), or as a typed `/rename`, as soon as it is idle at
+        an empty prompt without an open dialog and no turn waits, whichever comes first. A standing
+        agent's gets it typed. Only the newest name waits. Nothing is
         typed when the session has the name already. A name starts no harness, is no message, and is
         used by the agent's next launch too. The daemon does not keep it over its own restart: say it
         again after a reconnect. A Kimi session and a chat keep the name they have.

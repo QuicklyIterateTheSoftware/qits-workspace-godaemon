@@ -181,10 +181,14 @@ func TestHooksServer(t *testing.T) {
 		gotBody  []byte
 		calls    int
 	)
-	srv, err := NewHooksServer(HooksConfig{MaxBodyBytes: 64}, func(commandID string, body []byte) {
+	srv, err := NewHooksServer(HooksConfig{MaxBodyBytes: 64}, func(commandID string, body []byte) []byte {
 		gotCmdID = commandID
 		gotBody = body
 		calls++
+		if commandID == "answered" {
+			return []byte(`{"a":1}`)
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +236,17 @@ func TestHooksServer(t *testing.T) {
 		t.Fatalf("handler got calls=%d id=%q body=%q", calls, gotCmdID, string(gotBody))
 	}
 
+	// What the handler returns is the answer.
+	resp, err = http.Post(baseURL+HooksPath+"?commandId=answered", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyBytes, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(bodyBytes) != `{"a":1}` || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("answered %d %q %v", resp.StatusCode, bodyBytes, resp.Header)
+	}
+
 	// Oversized body -> 413.
 	resp, err = http.Post(baseURL+HooksPath+"?commandId=cmd-big", "application/json", bytes.NewReader(bytes.Repeat([]byte("x"), 128)))
 	if err != nil {
@@ -270,7 +285,7 @@ func TestReadJSON(t *testing.T) {
 
 func TestTheRegistrationIsUnknownUnlessThereIsOne(t *testing.T) {
 	for _, launches := range []http.HandlerFunc{nil, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }} {
-		srv, err := NewHooksServer(HooksConfig{Launches: launches}, func(string, []byte) { t.Error("a hook") })
+		srv, err := NewHooksServer(HooksConfig{Launches: launches}, func(string, []byte) []byte { t.Error("a hook"); return nil })
 		if err != nil {
 			t.Fatal(err)
 		}

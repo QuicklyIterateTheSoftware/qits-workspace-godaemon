@@ -798,13 +798,14 @@ func (r *Runtime) sendControl(msg Message) {
 	}
 }
 
-func (r *Runtime) observeHook(commandID string, hook HarnessHook) {
+func (r *Runtime) observeHook(commandID string, hook HarnessHook) string {
 	r.mu.RLock()
 	ag := r.agents
 	r.mu.RUnlock()
-	if ag != nil {
-		ag.ObserveHook(commandID, hook)
+	if ag == nil {
+		return ""
 	}
+	return ag.ObserveHook(commandID, hook)
 }
 
 func (r *Runtime) sendTagged(msg Message) {
