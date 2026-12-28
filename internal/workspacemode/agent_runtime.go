@@ -229,7 +229,9 @@ type runtimeAgent struct {
 	person               personTurns
 	hooks                map[string]*harnessHooks // by command
 	message              *agentMessage
-	lastTaken            string // the id of the last message that a session took, also on disk
+	taken                []*takenMessage // what may be taken back yet, oldest first (taken_back.go)
+	looking              bool            // a hook's look into the session files still runs
+	lastTaken            string          // the id of the last message that a session took, also on disk
 	lastTakenAt          string
 	unconfirmed          bool    // it was logged that nothing confirms this harness's messages
 	lastGoal             string  // the platform's last one that was typed, to tell it from a person's; also on disk
@@ -292,6 +294,7 @@ type AgentRuntime struct {
 
 	messagePatience time.Duration
 	promptLines     func(path string, offset int64) []string
+	lookBack        func(path string, offset int64, text, mark string) transcript.Fate
 	restSettle      time.Duration
 
 	mu            sync.Mutex
@@ -398,6 +401,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 
 		messagePatience: DefaultMessagePatience,
 		promptLines:     transcript.PromptLines,
+		lookBack:        transcript.LookBack,
 		restSettle:      restSettle,
 
 		agents:        make(map[string]*runtimeAgent),

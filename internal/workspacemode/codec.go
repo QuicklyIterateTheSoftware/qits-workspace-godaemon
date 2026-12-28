@@ -176,9 +176,10 @@ type AgentActivity struct {
 	StoppedOnError bool
 
 	// Not sent. Seq numbers the hooks, and a replayed frame keeps its number; Prompt is a
-	// UserPromptSubmit's text. Notification is that hook's type.
+	// UserPromptSubmit's text, and PromptID the turn that a hook belongs to. Notification is that hook's type.
 	Seq          uint64
 	Prompt       string
+	PromptID     string
 	Notification string
 	// Synthetic: no hook of the harness, only what is shown of it (HookWebhook.SyntheticSessionStart).
 	Synthetic bool
