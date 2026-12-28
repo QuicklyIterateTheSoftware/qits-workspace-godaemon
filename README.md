@@ -431,7 +431,7 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
     agent reads why. An MCP server's question can still open a dialog there.
   - A `Stop` with `fullyIdle: false` leaves background work, as one of Claude Code that lists some (qits-5626): the
     agent counts as at work until a later `Stop`. If no subagent works, as its own hooks tell, it is a command,
-    which counts for `QITS_WORKSPACE_DAEMON_BACKGROUND_SHELL_GRACE` only.
+    which counts for the grace time of a shell only.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
