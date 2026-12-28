@@ -10,7 +10,8 @@ import (
 )
 
 func standingStart(harness apigen.AgentType, name string) AgentStartRequest {
-	return AgentStartRequest{AgentID: "one", Standing: true, Mode: apigen.AgentLaunchModeInteractive, Harness: harness, SessionName: name}
+	return AgentStartRequest{AgentID: "one", Standing: true, Mode: apigen.AgentLaunchModeInteractive, Harness: harness, SessionName: name,
+		AgyTermsAccepted: true}
 }
 
 // newStanding is a worker in a real PTY, whose harness has started.

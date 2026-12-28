@@ -343,8 +343,11 @@ and the host answers a chunk only when it does not start where its copy ends. So
   more seldom, up to every 5 minutes. No time limit leads to sending.
 - After 1 MiB of a file it asks again and waits. When less has arrived than was sent, it asks once more after a
   pause, since that answer may be an old one, and goes back only then. So a lost chunk costs at most that 1 MiB again.
-- Over all files it sends at most 2 MiB in 3 seconds, and nothing while 16 frames wait for the line. The file with
-  the least to send goes first, so a live session's new lines pass the old files.
+- Over all files it sends at most 2 MiB in 3 seconds, and no data while 16 frames wait for the line. It goes on when
+  that queue is empty. The file with the least to send goes first, so a live session's new lines pass the old files.
+- The goroutine that reads the control socket only puts an answer in a list, in the order of arrival. One other
+  goroutine takes all that wait and then looks at the files once. So the host's other messages do not wait, also
+  when thousands of files are missing. A new connection empties the list.
 - After a new connection it asks only for files with bytes the host has not confirmed.
 
 `internal/workspacemode/testdata/transcript-host.json` states the host's answers and is the same file in
@@ -455,7 +458,8 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
   dialogs only, never for the turn of the main conversation.
   - On the surfaces of `deniesPrompts` a hook refuses `ask_question` and `ask_permission` (qits-5626), and the
-    agent reads why. An MCP server's question can still open a dialog there.
+    agent reads why, and that it asks the desk or files an issue instead. An MCP server's question can still open a
+    dialog there.
   - A `Stop` with `fullyIdle: false` leaves background work, as one of Claude Code that lists some (qits-5626): the
     agent counts as at work until a later `Stop`, or until its last subagent has ended: often the main
     conversation's last `Stop` comes just before that, and no other follows. Then it counts as idle 2 seconds
@@ -466,6 +470,11 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   beside `antigravity-oauth-token-unified-session`, an empty file of the newer sign-in: while it is there, `agy` does not
   look at `antigravity-oauth-token`. When the file looks right, `agy models` is asked too, before each start, for at most
   5 seconds: signed out it says so at once, and then nothing is started. No answer in time leaves it at the file.
+- Antigravity's first start on a credential volume asks for the colours and then for its terms (`agy_first_start.go`,
+  qits-5626). It asks until `cache/onboarding.json` has `onboardingComplete` or `consumerOnboardingComplete` as true.
+  - With `agyTermsAccepted` on the start (the owner has accepted the terms) the daemon writes both, and leaves the other keys.
+  - Without it nothing is written, and a start that nobody watches is a `409` that names the terms. A person's starts, and shows them.
+  - The answer about the data use is not in that file: `agy` sends it to the Google account.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.

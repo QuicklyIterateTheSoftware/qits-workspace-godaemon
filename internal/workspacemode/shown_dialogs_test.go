@@ -319,6 +319,115 @@ func TestADraftOutlivesANotifiedDialogBesideACall(t *testing.T) {
 	})
 }
 
+// An announced call without a dialog holds as WORKING, never as DIALOG, and frees the line when it ends (qits-5627).
+func TestAnAnnouncedCallWithoutADialogDoesNotCountAsADialog(t *testing.T) {
+	const call = `"tool_name":"mcp__x__y"`
+	surfaces := []apigen.AgentSurface{
+		apigen.AgentSurfaceTicketDispatch,
+		apigen.AgentSurfaceProjectAgent,
+		apigen.AgentSurfaceEpicChat,
+		apigen.AgentSurfaceProjectWork,
+		apigen.AgentSurfaceProjectUiBuilder,
+	}
+	calls := map[string]struct{ asks, end string }{
+		"main":     {call, ``},
+		"subagent": {subB + "," + call, subB},
+	}
+	for _, surface := range surfaces {
+		for who, tc := range calls {
+			t.Run(surface.String()+", "+who, func(t *testing.T) {
+				t.Parallel()
+				s := newDialogFrames(t, surface)
+				s.hook("PreToolUse", tc.asks)
+				s.held("m1", apigen.AgentTurnResultReasonWorking.String())
+				s.none()
+				s.hook("Notification", `"notification_type":"idle_prompt"`)
+				s.held("m1", apigen.AgentTurnResultReasonWorking.String())
+				s.none()
+				s.hook("PostToolBatch", tc.end)
+				s.typed("m1")
+				s.entered("do it")
+			})
+		}
+	}
+}
+
+// Pressing Esc while an announced call still runs ends a notified dialog on a denying surface (qits-5627).
+func TestEscWhileAnAnnouncedCallRunsEndsTheNotifiedDialog(t *testing.T) {
+	const call = `"tool_name":"mcp__x__y"`
+	for name, tc := range map[string]struct {
+		asks, end string
+	}{
+		"main":     {call, ``},
+		"subagent": {subB + "," + call, subB},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newDialogFrames(t, unwatched)
+			s.hook("PreToolUse", tc.asks)
+			s.hook("Notification", asksDialog)
+			s.open()
+			s.wantDialog()
+			s.types("\x1b")
+			s.none()
+			if tc.end != "" {
+				s.await("the hold drops to WORKING", func() bool {
+					res, err := s.rt.Say("one", "m1", "do it")
+					if err != nil {
+						t.Fatal(err)
+					}
+					return res.State == apigen.AgentMessageStateHeld.String() && res.Reason == apigen.AgentTurnResultReasonWorking.String()
+				})
+				s.hook("PostToolBatch", tc.end)
+			}
+			s.typed("m1")
+			s.entered("do it")
+		})
+	}
+}
+
+// Every denying surface holds across overlapping announced calls for both dialog notification kinds, and clears on Stop (qits-5627).
+func TestDenyingSurfacesHoldAcrossOverlappingCallsAndClearAfterStop(t *testing.T) {
+	const call = `"tool_name":"mcp__x__y"`
+	surfaces := []apigen.AgentSurface{
+		apigen.AgentSurfaceTicketDispatch,
+		apigen.AgentSurfaceProjectAgent,
+		apigen.AgentSurfaceEpicChat,
+	}
+	notifications := []string{"permission_prompt", "elicitation_dialog"}
+	for _, surface := range surfaces {
+		for _, kind := range notifications {
+			t.Run(surface.String()+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				s := newDialogFrames(t, surface)
+				s.hook("PreToolUse", call)
+				s.hook("PreToolUse", subB+","+call)
+				s.hook("Notification", `"notification_type":"`+kind+`"`)
+				s.open()
+				s.wantDialog()
+				s.hook("PostToolBatch", ``)
+				s.wantDialog()
+				s.hook("SubagentStop", subB)
+				s.wantDialog()
+				s.hook("Stop", beside)
+				s.wantDialog()
+				s.stop()
+				s.none()
+				s.typed("m1")
+				s.entered("do it")
+
+				s.prompt("do it")
+				s.hook("PreToolUse", call)
+				s.held("m2", apigen.AgentTurnResultReasonWorking.String())
+				s.none()
+				s.hook("PostToolBatch", ``)
+				s.typed("m2")
+				s.entered("do it", "do it")
+			})
+		}
+	}
+}
+
 // A dialog that has ended is not told to a new connection by its own Notification.
 func TestAnEndedDialogIsNotReplayed(t *testing.T) {
 	s := newDialogFrames(t, watched)

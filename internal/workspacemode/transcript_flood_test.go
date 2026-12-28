@@ -122,8 +122,9 @@ func (h *transcriptHost) run(limitMS int64, done func() bool) int64 {
 			if h.lose != nil && h.lose(c) {
 				continue
 			}
-			if answer := h.accept(c); answer != nil && h.shipper.Resync(*answer) {
-				h.shipper.Poll()
+			if answer := h.accept(c); answer != nil {
+				h.shipper.Resync(*answer)
+				h.shipper.TakeAnswers()
 			}
 		}
 		if (h.now-start)%floodPollMS == 0 {

@@ -318,6 +318,7 @@ func TestCovMiscTranscriptShipperEdges(t *testing.T) {
 	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 99999})
 	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 0})
 	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 0}) // less than before: doubted
+	ts.TakeAnswers()
 
 	// Connected forgets what is in doubt.
 	ts.Connected()

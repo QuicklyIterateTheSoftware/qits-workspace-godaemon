@@ -41,6 +41,9 @@ const (
 	transcriptAskMaxWait = 5 * time.Minute
 	// transcriptConfirmAfter is how long a file rests before the host is asked whether it has the end of it.
 	transcriptConfirmAfter = 30 * time.Second
+	// transcriptMaxAnswers is how many answers of the host may wait for the shipper. Each open question has one,
+	// so an honest host stays below it; the question of a dropped answer is repeated.
+	transcriptMaxAnswers = 16 * 1024
 )
 
 // transcriptCursor is what the daemon knows of one file at the host. Data is sent only from a known
@@ -185,6 +188,23 @@ func (s *transcriptSession) drained() bool {
 	return true
 }
 
+// transcriptInbox is what the control socket leaves for the shipper. Its lock is held for a moment only, never
+// while files are read or frames sent, so the reader of the socket does not wait behind a Poll (qits-5659).
+type transcriptInbox struct {
+	mu sync.Mutex
+	// reconnected: a new connection began before answers, which are all of that connection.
+	reconnected bool
+	// answers are in the order of their arrival. An old one taken for the newest would lead to wrong chunks.
+	answers []TranscriptResync
+	// due: a Poll was asked for. working: the one goroutine that does it, and takes the answers, runs.
+	due, working bool
+	// refused: a frame could not be sent, so there may be more to send once the queue of the socket is empty.
+	// goOn: it is empty now.
+	refused, goOn bool
+	// renewal: a Poll follows when the used up budget is renewed.
+	renewal bool
+}
+
 // TranscriptShipper ships agent session transcripts (main and subagent sidechains)
 // as whole-line offset-checked TranscriptChunk frames over the control socket.
 //
@@ -200,7 +220,11 @@ type TranscriptShipper struct {
 	logger          *slog.Logger
 	redactor        *redact.Redactor
 
+	inbox transcriptInbox
+
 	mu           sync.Mutex
+	looks        int               // at the size of a file, for the tests
+	rest         []transcriptReady // what the last Poll had still to send when a frame was refused
 	budget       int64
 	budgetSince  int64
 	sessions     map[string]*transcriptSession
@@ -333,10 +357,125 @@ func (ts *TranscriptShipper) CommandEnded(commandID string) {
 	}
 }
 
-// Resync takes the host's word on the size it holds of a file. It answers whether there is more to send now.
-func (ts *TranscriptShipper) Resync(resync TranscriptResync) bool {
+// Resync leaves the host's word on the size it holds of a file for the next TakeAnswers or Poll. It never waits.
+func (ts *TranscriptShipper) Resync(resync TranscriptResync) {
+	ts.inbox.mu.Lock()
+	defer ts.inbox.mu.Unlock()
+	if len(ts.inbox.answers) < transcriptMaxAnswers {
+		ts.inbox.answers = append(ts.inbox.answers, resync)
+	}
+}
+
+// Connected tells of a new connection. It must be called before the first Resync of that connection, and never
+// waits. Answers of the old connection that were not taken yet count no more.
+func (ts *TranscriptShipper) Connected() {
+	ts.inbox.mu.Lock()
+	defer ts.inbox.mu.Unlock()
+	ts.inbox.reconnected, ts.inbox.answers = true, nil
+}
+
+// QueueEmpty tells that no frame waits for the line any more. When one was refused before, another goroutine goes
+// on there. It never waits.
+func (ts *TranscriptShipper) QueueEmpty() {
+	ts.inbox.mu.Lock()
+	refused := ts.inbox.refused
+	ts.inbox.refused, ts.inbox.goOn = false, ts.inbox.goOn || refused
+	ts.inbox.mu.Unlock()
+	if refused {
+		ts.workSoon(false)
+	}
+}
+
+// PollSoon has a Poll done by another goroutine. Calls that come before it starts lead to one Poll.
+func (ts *TranscriptShipper) PollSoon() { ts.workSoon(true) }
+
+// TakeAnswersSoon has TakeAnswers done by another goroutine, once for all answers that came meanwhile.
+func (ts *TranscriptShipper) TakeAnswersSoon() { ts.workSoon(false) }
+
+func (ts *TranscriptShipper) workSoon(poll bool) {
+	ts.inbox.mu.Lock()
+	defer ts.inbox.mu.Unlock()
+	ts.inbox.due = ts.inbox.due || poll
+	if !ts.inbox.working {
+		ts.inbox.working = true
+		go ts.work()
+	}
+}
+
+// work ends as soon as nothing is left to do.
+func (ts *TranscriptShipper) work() {
+	for {
+		ts.inbox.mu.Lock()
+		poll := ts.inbox.due
+		ts.inbox.due = false
+		if !poll && !ts.inbox.goOn && !ts.inbox.reconnected && len(ts.inbox.answers) == 0 {
+			ts.inbox.working = false
+			ts.inbox.mu.Unlock()
+			return
+		}
+		ts.inbox.mu.Unlock()
+		if poll {
+			ts.Poll()
+		} else {
+			ts.TakeAnswers()
+		}
+		ts.pollAtRenewal()
+	}
+}
+
+// pollAtRenewal has a Poll done as soon as a used up budget is renewed. The poll of the runtime comes in the same
+// period, so it can be just too early and would leave out every other one.
+func (ts *TranscriptShipper) pollAtRenewal() {
+	ts.mu.Lock()
+	usedUp, wait := ts.budget <= 0, ts.budgetSince+transcriptBudgetPeriod.Milliseconds()-ts.clockMS()
+	ts.mu.Unlock()
+	ts.inbox.mu.Lock()
+	defer ts.inbox.mu.Unlock()
+	if !usedUp || ts.inbox.renewal {
+		return
+	}
+	ts.inbox.renewal = true
+	time.AfterFunc(time.Duration(wait)*time.Millisecond, func() {
+		ts.inbox.mu.Lock()
+		ts.inbox.renewal = false
+		ts.inbox.mu.Unlock()
+		ts.PollSoon()
+	})
+}
+
+// TakeAnswers applies the answers that wait, and polls once when they leave something to send now. Else it goes on
+// with what was refused, without another look at every file.
+func (ts *TranscriptShipper) TakeAnswers() {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
+	now := ts.clockMS()
+	more, goOn := ts.takeInboxLocked()
+	switch {
+	case more && (ts.budget > 0 || ts.budgetIsOverLocked(now)), goOn && len(ts.rest) == 0:
+		ts.pollLocked(now)
+	case goOn:
+		ts.shipReadyLocked(ts.rest, now)
+	}
+}
+
+// takeInboxLocked applies what waits. more: an answer leaves something to send. goOn: the queue is empty again
+// after a frame was refused.
+func (ts *TranscriptShipper) takeInboxLocked() (more, goOn bool) {
+	ts.inbox.mu.Lock()
+	reconnected, answers, goOn := ts.inbox.reconnected, ts.inbox.answers, ts.inbox.goOn
+	ts.inbox.reconnected, ts.inbox.answers, ts.inbox.goOn = false, nil, false
+	ts.inbox.mu.Unlock()
+	if reconnected {
+		ts.forgetConnectionLocked()
+	}
+	for _, answer := range answers {
+		more = ts.resyncLocked(answer) || more
+	}
+	return more, goOn
+}
+
+// resyncLocked answers whether there is more to send of the file.
+func (ts *TranscriptShipper) resyncLocked(resync TranscriptResync) bool {
 	sessionID := V(resync.SessionID)
 	file := V(resync.File)
 	sess, ok := ts.sessions[sessionID]
@@ -365,11 +504,9 @@ func (ts *TranscriptShipper) Resync(resync TranscriptResync) bool {
 	return resync.Size < local
 }
 
-// Connected forgets, after a (re)connect, the questions of the old connection and the position of each file
-// with bytes the host has not confirmed: they may be lost with that connection.
-func (ts *TranscriptShipper) Connected() {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
+// forgetConnectionLocked forgets the questions of the old connection and the position of each file with bytes
+// the host has not confirmed: they may be lost with that connection.
+func (ts *TranscriptShipper) forgetConnectionLocked() {
 	for _, sess := range ts.sessions {
 		for _, c := range sess.files {
 			c.known = c.known && !c.asking && c.confirmed == c.position
@@ -386,14 +523,39 @@ type transcriptReady struct {
 	size   int64
 }
 
-// Poll asks the host for the sizes that are not known, ships new whole-line chunks across all known sessions
-// up to the budget, and evicts ended sessions past linger/retention windows. The file with the least to send
-// goes first, so the new lines of a live session do not wait behind old files.
+// Poll takes the answers that wait, asks the host for the sizes that are not known, ships new whole-line chunks
+// across all known sessions up to the budget, and evicts ended sessions past linger/retention windows. The file
+// with the least to send goes first, so the new lines of a live session do not wait behind old files.
 func (ts *TranscriptShipper) Poll() {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
-	now := ts.clockMS()
-	if ts.budget == ts.pollBudgetBytes || now-ts.budgetSince >= transcriptBudgetPeriod.Milliseconds() {
+	ts.takeInboxLocked()
+	ts.pollLocked(ts.clockMS())
+}
+
+func (ts *TranscriptShipper) budgetIsOverLocked(now int64) bool {
+	return now-ts.budgetSince >= transcriptBudgetPeriod.Milliseconds()
+}
+
+// sendLocked sends a frame. When it is refused, QueueEmpty leads to the next try. That is noted before the
+// queue is looked at, or it could become empty in between.
+func (ts *TranscriptShipper) sendLocked(chunk TranscriptChunk) bool {
+	ts.setRefused(true)
+	if !ts.send(chunk) {
+		return false
+	}
+	ts.setRefused(false)
+	return true
+}
+
+func (ts *TranscriptShipper) setRefused(refused bool) {
+	ts.inbox.mu.Lock()
+	ts.inbox.refused = refused
+	ts.inbox.mu.Unlock()
+}
+
+func (ts *TranscriptShipper) pollLocked(now int64) {
+	if ts.budget == ts.pollBudgetBytes || ts.budgetIsOverLocked(now) {
 		ts.budget, ts.budgetSince = ts.pollBudgetBytes, now
 	}
 	ts.shipLocked(now)
@@ -401,6 +563,7 @@ func (ts *TranscriptShipper) Poll() {
 }
 
 func (ts *TranscriptShipper) shipLocked(now int64) {
+	ts.rest = nil
 	var ready []transcriptReady
 	for _, sid := range ts.sessionOrder {
 		sess := ts.sessions[sid]
@@ -408,6 +571,7 @@ func (ts *TranscriptShipper) shipLocked(now int64) {
 		for _, file := range sess.fileOrder {
 			f := transcriptReady{sess: sess, file: file, cursor: sess.files[file]}
 			f.size = transcriptSizeOf(f.cursor.path)
+			ts.looks++
 			if !ts.askLocked(f, now) {
 				return
 			}
@@ -427,8 +591,18 @@ func (ts *TranscriptShipper) shipLocked(now int64) {
 	sort.SliceStable(ready, func(i, j int) bool {
 		return ready[i].size-ready[i].cursor.position < ready[j].size-ready[j].cursor.position
 	})
-	for _, f := range ready {
+	ts.shipReadyLocked(ready, now)
+}
+
+func (ts *TranscriptShipper) shipReadyLocked(ready []transcriptReady, now int64) {
+	ts.rest = nil
+	for i, f := range ready {
+		// The files of a rest may have changed since they were looked at.
+		if ts.sessions[f.sess.sessionID] != f.sess || !f.cursor.known || f.cursor.asking {
+			continue
+		}
 		if !ts.shipFileLocked(f, now) || !ts.askLocked(f, now) {
+			ts.rest = ready[i:]
 			return
 		}
 	}
@@ -452,7 +626,7 @@ func (ts *TranscriptShipper) askLocked(f transcriptReady, now int64) bool {
 			return true
 		}
 	}
-	if !ts.send(f.chunk(transcriptAskOffset, "")) {
+	if !ts.sendLocked(f.chunk(transcriptAskOffset, "")) {
 		return false
 	}
 	switch {
@@ -506,7 +680,7 @@ func (ts *TranscriptShipper) shipFileLocked(f transcriptReady, now int64) bool {
 		slice = ts.holdBackPartialSecret(slice)
 		// Redaction is length-preserving, so Offset and the cursor stay on raw bytes.
 		data := ts.redactor.String(decodeUTF8(slice, cursor, ts.logger))
-		if !ts.send(f.chunk(cursor.position, data)) {
+		if !ts.sendLocked(f.chunk(cursor.position, data)) {
 			return false
 		}
 		cursor.position += int64(len(slice))

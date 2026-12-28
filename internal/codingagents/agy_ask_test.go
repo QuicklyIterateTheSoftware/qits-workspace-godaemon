@@ -16,7 +16,8 @@ func TestAntigravityAsksNobodyWhereNobodyIs(t *testing.T) {
 	svc := NewAgentLaunchService(fake, nil, nil, nil, nil, nil, nil, t.TempDir(), 1, "http://127.0.0.1:9/h")
 	for _, deny := range []bool{true, false} {
 		req := AgentLaunchRequest{Scope: AgentMcpScopeRepository, Surface: apigen.AgentSurfaceTicketDispatch,
-			Mode: apigen.AgentLaunchModeInteractive, AgentType: apigen.AgentTypeAgy, TrackActivity: true, DenyPrompts: deny}
+			Mode: apigen.AgentLaunchModeInteractive, AgentType: apigen.AgentTypeAgy, TrackActivity: true, DenyPrompts: deny,
+			AgyTermsAccepted: true}
 		if _, err := svc.Launch(req); err != nil {
 			t.Fatal(err)
 		}

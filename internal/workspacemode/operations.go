@@ -40,6 +40,7 @@ func refusalOf(err error) (int, apigen.Error) {
 	var unknown *UnknownAgentError
 	var file *files.Error
 	var memory *MemoryFileError
+	var terms *codingagents.AgyTermsError
 	switch {
 	case err == nil:
 		return 0, apigen.Error{Message: ""}
@@ -47,6 +48,8 @@ func refusalOf(err error) (int, apigen.Error) {
 		return http.StatusNotFound, apigen.Error{Code: CodeNoSuchAgent, Message: err.Error()}
 	case errors.As(err, &worktree):
 		return worktree.Status, apigen.Error{Message: worktree.Message}
+	case errors.As(err, &terms):
+		return http.StatusConflict, apigen.Error{Message: terms.Error()}
 	case errors.As(err, &unknown):
 		return http.StatusNotFound, apigen.Error{Code: unknown.Code(), Message: unknown.Error()}
 	case errors.As(err, &file):

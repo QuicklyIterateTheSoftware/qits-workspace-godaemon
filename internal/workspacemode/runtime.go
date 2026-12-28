@@ -89,7 +89,6 @@ type Runtime struct {
 	harnessAuth      *HarnessAuthOverlay
 	harnessCaps      []codingagents.HarnessCapabilities
 	provisionStarted atomic.Bool
-	shipQueued       atomic.Bool
 	stopCh           chan struct{}
 	closed           atomic.Bool
 	bgWG             sync.WaitGroup
@@ -248,10 +247,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 			r.mu.RLock()
 			cs := r.controlSocket
 			r.mu.RUnlock()
-			if cs == nil || (chunk.Data != "" && cs.QueueLen() >= transcriptQueueFrames) {
-				return false
-			}
-			return cs.SendIfConnected(chunk)
+			return cs != nil && sendTranscript(cs, chunk)
 		},
 		nil,
 		[]string{r.cfg.ClaudeMount, r.agentCfgDir},
@@ -312,8 +308,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 			}
 		},
 		OnResync: func(resync TranscriptResync) {
-			if r.shipper != nil && r.shipper.Resync(resync) {
-				r.shipTranscripts()
+			if r.shipper != nil {
+				r.shipper.Resync(resync)
+				r.shipper.TakeAnswersSoon()
 			}
 		},
 		OnReportHooks: func() {
@@ -325,6 +322,11 @@ func (r *Runtime) Start(ctx context.Context) error {
 			if r.shipper != nil {
 				r.shipper.Connected()
 				r.shipTranscripts()
+			}
+		},
+		OnQueueEmpty: func() {
+			if r.shipper != nil {
+				r.shipper.QueueEmpty()
 			}
 		},
 		Spans: r.opts.Spans,
@@ -918,14 +920,21 @@ func (r *Runtime) nudge(topic string) {
 // added: the rest stays in its file, not in memory, and other frames do not wait behind it.
 const transcriptQueueFrames = 16
 
-func (r *Runtime) shipTranscripts() {
-	if r.shipper == nil || !r.shipQueued.CompareAndSwap(false, true) {
-		return
+// sendTranscript refuses data while transcriptQueueFrames wait. A question is small and always goes.
+func sendTranscript(cs interface {
+	QueueLen() int
+	SendIfConnected(Message) bool
+}, chunk TranscriptChunk) bool {
+	if chunk.Data != "" && cs.QueueLen() >= transcriptQueueFrames {
+		return false
 	}
-	go func() {
-		r.shipQueued.Store(false)
-		r.shipper.Poll()
-	}()
+	return cs.SendIfConnected(chunk)
+}
+
+func (r *Runtime) shipTranscripts() {
+	if r.shipper != nil {
+		r.shipper.PollSoon()
+	}
 }
 
 func (r *Runtime) transcriptPollLoop(ctx context.Context, interval time.Duration) {

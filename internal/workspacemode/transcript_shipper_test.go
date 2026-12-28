@@ -44,7 +44,9 @@ func TestTranscriptShipperChunkingSidechainsAndResync(t *testing.T) {
 		got = nil
 	}
 	answer := func(file string, size int64) bool {
-		return shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(file), Size: size})
+		shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(file), Size: size})
+		more, _ := shipper.takeInboxLocked()
+		return more
 	}
 	const side = "subagents/agent-a1.jsonl"
 	ask := func(file string) string { return fmt.Sprintf("%s@%d:", file, int64(math.MaxInt64)) }

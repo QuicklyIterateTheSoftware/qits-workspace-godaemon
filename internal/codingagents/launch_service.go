@@ -487,6 +487,9 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	if err := s.requireSignedIn(agentType); err != nil {
 		return commands.Command{}, err
 	}
+	if err := s.agyFirstStart(agentType, req.AgyTermsAccepted, req.DenyPrompts); err != nil {
+		return commands.Command{}, err
+	}
 	pinned, err := s.PinSession(req.ResumeSessionID, req.Fork, agentType)
 	if err != nil {
 		return commands.Command{}, err

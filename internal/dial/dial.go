@@ -72,6 +72,8 @@ type Config struct {
 	OnMessage func(msg []byte)
 	// OnDisconnect is invoked after a connection closes.
 	OnDisconnect func(err error)
+	// OnQueueEmpty is invoked by the writer each time all queued frames of a connection are written.
+	OnQueueEmpty func()
 	// BuildHeartbeat returns the heartbeat payload to send periodically (nil/empty skips).
 	BuildHeartbeat func() []byte
 }
@@ -560,6 +562,9 @@ func (c *Client) writeLoop(connCtx context.Context, connCancel context.CancelFun
 	for {
 		if !drainQueue() {
 			return
+		}
+		if c.cfg.OnQueueEmpty != nil {
+			c.cfg.OnQueueEmpty()
 		}
 		select {
 		case <-connCtx.Done():

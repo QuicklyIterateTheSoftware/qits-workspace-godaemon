@@ -562,6 +562,10 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("newSession must be a boolean")
 	}
+	agyTermsAccepted, ok := objOptionalBool(obj, "agyTermsAccepted")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("agyTermsAccepted must be a boolean")
+	}
 	projects, ok := objStrings(obj, "projects")
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("projects must be a list of strings")
@@ -604,6 +608,8 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		SessionName:   V(sessionName),
 		Projects:      projects,
 		Project:       V(project),
+
+		AgyTermsAccepted: agyTermsAccepted,
 	}, nil
 }
 

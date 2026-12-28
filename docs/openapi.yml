@@ -2596,6 +2596,13 @@ components:
           description: |
             Slugs of the projects besides the workspace's own in which the agent needs a worktree
             (qits-5430). Left out, it gets none, and keeps those it has.
+        agyTermsAccepted:
+          type: boolean
+          description: |
+            True when the owner has accepted Antigravity's terms (qits-5626): what its first start asks is then
+            written as answered to the credential volume. The data use is not part of it, as Antigravity keeps that in the
+            Google account. Omit for false: nothing is written, and an agent whose terminal nobody watches is
+            refused with a `409` while Antigravity would ask. Other harnesses ignore it.
         agentConfig:
           type: object
           required: [repositoryId, repositoryPath]

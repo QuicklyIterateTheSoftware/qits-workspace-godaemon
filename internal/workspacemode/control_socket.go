@@ -16,17 +16,20 @@ import (
 // ControlSocketHandlers holds the callbacks ControlSocket invokes on inbound
 // frames, connects, and disconnects.
 type ControlSocketHandlers struct {
-	WorkspaceID   string
-	RepoID        string
-	BuildVersion  string
-	BuildTime     string
-	LocalAPIAddr  func() string
-	ConfigState   func() ConfigState
-	Describe      func() WorkspaceInfo
-	OnPullBranch  func(branch string)
+	WorkspaceID  string
+	RepoID       string
+	BuildVersion string
+	BuildTime    string
+	LocalAPIAddr func() string
+	ConfigState  func() ConfigState
+	Describe     func() WorkspaceInfo
+	OnPullBranch func(branch string)
+	// OnResync, OnShipConnect and OnQueueEmpty are called by the goroutines that read and write the socket, in
+	// the order things happen there. So they must not wait.
 	OnResync      func(resync TranscriptResync)
 	OnReportHooks func()
 	OnShipConnect func()
+	OnQueueEmpty  func()
 	OnRunCommand  func(cmd RunCommand, emit func(Message))
 	Spans         *telemetry.Spans
 }
@@ -95,6 +98,7 @@ func NewControlSocket(cfg Config, handlers ControlSocketHandlers, logger *slog.L
 		OnDisconnect: func(err error) {
 			logger.Debug("workspace-daemon control socket closed; reconnecting", "err", err)
 		},
+		OnQueueEmpty:   handlers.OnQueueEmpty,
 		BuildHeartbeat: cs.buildHeartbeat,
 	})
 	return cs
@@ -236,7 +240,8 @@ func (cs *ControlSocket) onConnect(_ context.Context, send dial.SendFunc) {
 		go cs.handlers.OnReportHooks()
 	}
 	if cs.handlers.OnShipConnect != nil {
-		go cs.handlers.OnShipConnect()
+		// Not in a goroutine: the answers of this connection come after it.
+		cs.handlers.OnShipConnect()
 	}
 	cs.logger.Info("workspace-daemon control socket established", "workspaceId", cs.handlers.WorkspaceID)
 }
@@ -307,7 +312,7 @@ func (cs *ControlSocket) onMessage(raw []byte) {
 		}
 	case TranscriptResync:
 		if cs.handlers.OnResync != nil {
-			// Not in a goroutine: the shipper needs the answers in their order.
+			// Not in a goroutine: the shipper needs the answers in their order. It takes them without waiting.
 			cs.handlers.OnResync(m)
 		}
 	default:

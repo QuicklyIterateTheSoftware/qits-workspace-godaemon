@@ -188,7 +188,7 @@ func TestWhoTakesNothingOver(t *testing.T) {
 	// An agent with a worktree of its own keeps its path.
 	x.start(AgentStartRequest{AgentID: "worker", WorkID: "w-1", WrapperBranch: "ticket/w-1", SessionID: formerSession})
 	// Another harness has no folder there.
-	x.start(AgentStartRequest{AgentID: "agy", Standing: true, Harness: apigen.AgentTypeAgy, SessionID: formerSession})
+	x.start(AgentStartRequest{AgentID: "agy", Standing: true, Harness: apigen.AgentTypeAgy, AgyTermsAccepted: true, SessionID: formerSession})
 	// In a workspace that was not filled the path is the former one still.
 	x.rt.formerBase = ""
 	x.start(AgentStartRequest{AgentID: "old", Standing: true, SessionID: formerSession})
