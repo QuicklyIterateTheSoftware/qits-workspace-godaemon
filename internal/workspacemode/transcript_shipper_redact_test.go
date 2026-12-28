@@ -40,6 +40,8 @@ func observeMain(shipper *TranscriptShipper, mainPath string) {
 		HookEvent:      S("Stop"),
 		TranscriptPath: S(mainPath),
 	})
+	// The host holds nothing of it.
+	shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(TranscriptMain), Size: 0})
 }
 
 func pollUntilDrained(t *testing.T, shipper *TranscriptShipper, chunks *[]TranscriptChunk) {

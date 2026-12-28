@@ -42,13 +42,16 @@ func agySubagentShips(t *testing.T, file string) {
 		shipper.Observe(AgentActivity{SessionID: S("parent"), State: S(StateIdle), HookEvent: S("Stop"), TranscriptPath: S(main)})
 		return shipper
 	}
-	start().Poll()
+	shipper := start()
+	shipper.Resync(TranscriptResync{SessionID: S("parent"), File: S(TranscriptMain), Size: 0})
+	shipper.Resync(TranscriptResync{SessionID: S("parent"), File: S(side), Size: 0})
+	shipper.Poll()
 	if len(got) != 2 || got[TranscriptMain] != "{\"p\":1}\n" || got[side] != "{\"c\":1}\n{\"c\":2}\n" {
 		t.Fatalf("%q", got)
 	}
 	// After a restart the host's resync may name the sidechain before the first poll found it.
 	clear(got)
-	shipper := start()
+	shipper = start()
 	shipper.Resync(TranscriptResync{SessionID: S("parent"), File: S(side), Size: 8})
 	shipper.Poll()
 	if got[side] != "{\"c\":2}\n" {

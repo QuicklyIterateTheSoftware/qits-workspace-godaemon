@@ -248,7 +248,10 @@ func (r *Runtime) Start(ctx context.Context) error {
 			r.mu.RLock()
 			cs := r.controlSocket
 			r.mu.RUnlock()
-			return cs != nil && cs.SendIfConnected(chunk)
+			if cs == nil || (chunk.Data != "" && cs.QueueLen() >= transcriptQueueFrames) {
+				return false
+			}
+			return cs.SendIfConnected(chunk)
 		},
 		nil,
 		[]string{r.cfg.ClaudeMount, r.agentCfgDir},
@@ -309,8 +312,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 			}
 		},
 		OnResync: func(resync TranscriptResync) {
-			if r.shipper != nil {
-				r.shipper.Resync(resync)
+			if r.shipper != nil && r.shipper.Resync(resync) {
 				r.shipTranscripts()
 			}
 		},
@@ -910,6 +912,10 @@ func (r *Runtime) nudge(topic string) {
 		Topic:       S(topic),
 	})
 }
+
+// transcriptQueueFrames is how many frames may wait for a slow line before no more transcript data is
+// added: the rest stays in its file, not in memory, and other frames do not wait behind it.
+const transcriptQueueFrames = 16
 
 func (r *Runtime) shipTranscripts() {
 	if r.shipper == nil || !r.shipQueued.CompareAndSwap(false, true) {

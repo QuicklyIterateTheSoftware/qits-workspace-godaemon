@@ -332,6 +332,24 @@ web app reads a running agent's transcript so, every 3 seconds.
 - A line in a log is never changed. A line of the transcript is appended when it is complete, and it is
   redacted before that. A secret learned later masks older lines only with the next import.
 
+## Shipping the transcripts (qits-5659)
+
+The daemon sends the transcripts of its agents to qits-workspaces, which keeps them
+(`internal/workspacemode/transcript_shipper.go`). A new container has the old files and knows no position in them,
+and the host answers a chunk only when it does not start where its copy ends. So:
+
+- Before any byte of a file the daemon asks for the size the host holds: an empty chunk at the offset 2^63-1, which
+  every host answers with a `TranscriptResync`. Without an answer it only asks again, after 5 seconds and then ever
+  more seldom, up to every 5 minutes. No time limit leads to sending.
+- After 1 MiB of a file it asks again and waits. When less has arrived than was sent, it asks once more after a
+  pause, since that answer may be an old one, and goes back only then. So a lost chunk costs at most that 1 MiB again.
+- Over all files it sends at most 2 MiB in 3 seconds, and nothing while 16 frames wait for the line. The file with
+  the least to send goes first, so a live session's new lines pass the old files.
+- After a new connection it asks only for files with bytes the host has not confirmed.
+
+`internal/workspacemode/testdata/transcript-host.json` states the host's answers and is the same file in
+qits-workspaces-goservice: change it, and what it states, only in both.
+
 ## Memory files
 
 Claude Code keeps its memory in `<claude mount>/.claude/projects/<folder>/memory/*.md`, on the sessions volume

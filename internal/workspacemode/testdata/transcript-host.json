@@ -1,0 +1,12 @@
+{
+  "about": "What qits-workspaces does with the transcript chunks of one file, one after the other (qits-5659). The daemon ships by these rules, so the same file is in qits-workspace-godaemon (internal/workspacemode/testdata) and in qits-workspaces-goservice (internal/transcripthost/testdata), and each side is tested against it. answer is the size in the TranscriptResync, null for no answer. held is the whole file afterwards.",
+  "steps": [
+    {"about": "a question about a file it does not hold", "offset": 9223372036854775807, "data": "", "answer": 0, "held": ""},
+    {"about": "the first chunk", "offset": 0, "data": "{\"n\":1}\n", "answer": null, "held": "{\"n\":1}\n"},
+    {"about": "the same chunk again", "offset": 0, "data": "{\"n\":1}\n", "answer": 8, "held": "{\"n\":1}\n"},
+    {"about": "a chunk after a gap", "offset": 16, "data": "{\"n\":3}\n", "answer": 8, "held": "{\"n\":1}\n"},
+    {"about": "a question about a file it holds", "offset": 9223372036854775807, "data": "", "answer": 8, "held": "{\"n\":1}\n"},
+    {"about": "the next chunk", "offset": 8, "data": "{\"é\":2}\n", "answer": null, "held": "{\"n\":1}\n{\"é\":2}\n"},
+    {"about": "sizes count bytes", "offset": 9223372036854775807, "data": "", "answer": 17, "held": "{\"n\":1}\n{\"é\":2}\n"}
+  ]
+}

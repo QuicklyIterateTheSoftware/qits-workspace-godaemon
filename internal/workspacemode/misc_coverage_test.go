@@ -317,9 +317,9 @@ func TestCovMiscTranscriptShipperEdges(t *testing.T) {
 	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptSubagents + "/agent-missing.jsonl"), Size: 1})
 	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 99999})
 	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 0})
-	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 0}) // stale ignored
+	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 0}) // less than before: doubted
 
-	// Connected resets fresh & lastResync.
+	// Connected forgets what is in doubt.
 	ts.Connected()
 
 	// Poll when send returns false stops early.
@@ -332,6 +332,8 @@ func TestCovMiscTranscriptShipperEdges(t *testing.T) {
 	// Poll with send enabled ships split line + invalid UTF-8 replacement + sidechain.
 	allowSend = true
 	ts.Poll()
+	ts.Resync(TranscriptResync{SessionID: S("s1"), File: S(TranscriptMain), Size: 0})
+	chunks = nil
 	ts.Poll()
 	if len(chunks) == 0 {
 		t.Fatal("expected shipped chunks")
