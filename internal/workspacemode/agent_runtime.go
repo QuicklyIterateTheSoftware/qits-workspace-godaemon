@@ -238,9 +238,10 @@ type runtimeAgent struct {
 	goalCleared          goalEnd // the last one that got it
 	// sessionName is what the session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
-	sessionName string
-	carriedName string
-	given       givenTitle
+	sessionName    string
+	carriedName    string
+	given          givenTitle
+	interruptWatch interruptWatch
 }
 
 type agentMetadata struct {
@@ -282,20 +283,26 @@ type AgentRuntime struct {
 	terminalTurns  *TerminalTurnGate
 	configs        *AgentConfigCheckout
 	plugins        PluginCache
-	inFlight       func(commandID string) bool
-	logger         *slog.Logger
-	spans          *telemetry.Spans
-	heldTurnRetry  time.Duration
-	onAgyReady     func(commandID, sessionID string)
-	onDialog       func(commandID string)
-	agyReadySettle time.Duration
+	inFlight        func(commandID string) bool
+	busySeq         func(commandID string) (uint64, bool)
+	onInterruptIdle func(commandID string, expectedHookSeq uint64) bool
+	logger          *slog.Logger
+	spans           *telemetry.Spans
+	heldTurnRetry   time.Duration
+	onAgyReady      func(commandID, sessionID string)
+	onDialog        func(commandID string)
+	agyReadySettle  time.Duration
 
-	messagePatience time.Duration
-	promptLines     func(path string, offset int64) []string
-	restSettle      time.Duration
+	messagePatience       time.Duration
+	promptLines           func(path string, offset int64) []string
+	restSettle            time.Duration
+	interruptPollInterval time.Duration
+	interruptSettle       time.Duration
+	interruptWatchTimeout time.Duration
 
 	mu            sync.Mutex
 	closed        bool
+	closedCh      chan struct{}
 	agents        map[string]*runtimeAgent
 	stopped       map[string]*KillWatchOwner
 	daemonStops   map[string]struct{}
@@ -326,7 +333,12 @@ type AgentRuntimeConfig struct {
 	// is refused. Nothing is typed before the hook, or before Antigravity's input line is seen.
 	ReadyTimeout time.Duration
 	InFlight     func(commandID string) bool
-	Configs      *AgentConfigCheckout
+	// BusySeq reports commandID's current hook sequence and true iff it is currently BUSY.
+	BusySeq func(commandID string) (uint64, bool)
+	// OnInterruptIdle transitions commandID from BUSY to IDLE with HookEvent "Interrupt" iff its
+	// hook sequence still equals expectedHookSeq.
+	OnInterruptIdle func(commandID string, expectedHookSeq uint64) bool
+	Configs         *AgentConfigCheckout
 	Plugins      PluginCache
 	Logger       *slog.Logger
 	Spans        *telemetry.Spans
@@ -386,20 +398,26 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		otherProjects:  cfg.OtherProjectsDir,
 		images:         NewAgentImages(cfg.ImagesDir),
 		terminalTurns:  NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
-		configs:        cfg.Configs,
-		plugins:        cfg.Plugins,
-		inFlight:       inFlight,
-		logger:         logger,
-		spans:          cfg.Spans,
-		heldTurnRetry:  heldTurnRetry,
-		onAgyReady:     cfg.OnAgyReady,
-		onDialog:       cfg.OnDialog,
-		agyReadySettle: agyReadySettle,
+		configs:         cfg.Configs,
+		plugins:         cfg.Plugins,
+		inFlight:        inFlight,
+		busySeq:         cfg.BusySeq,
+		onInterruptIdle: cfg.OnInterruptIdle,
+		logger:          logger,
+		spans:           cfg.Spans,
+		heldTurnRetry:   heldTurnRetry,
+		onAgyReady:      cfg.OnAgyReady,
+		onDialog:        cfg.OnDialog,
+		agyReadySettle:  agyReadySettle,
 
-		messagePatience: DefaultMessagePatience,
-		promptLines:     transcript.PromptLines,
-		restSettle:      restSettle,
+		messagePatience:       DefaultMessagePatience,
+		promptLines:           transcript.PromptLines,
+		restSettle:            restSettle,
+		interruptPollInterval: defaultInterruptPollInterval,
+		interruptSettle:       defaultInterruptSettle,
+		interruptWatchTimeout: defaultInterruptWatchTimeout,
 
+		closedCh:      make(chan struct{}),
 		agents:        make(map[string]*runtimeAgent),
 		stopped:       make(map[string]*KillWatchOwner),
 		daemonStops:   make(map[string]struct{}),
@@ -415,7 +433,10 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 // Close shuts down the terminal turn gate timers and stops retrying held turns.
 func (r *AgentRuntime) Close() {
 	r.mu.Lock()
-	r.closed = true
+	if !r.closed {
+		r.closed = true
+		close(r.closedCh)
+	}
 	r.mu.Unlock()
 	if r.terminalTurns != nil {
 		r.terminalTurns.Close()
@@ -784,7 +805,9 @@ func (r *AgentRuntime) Interrupt(agentID string) (InterruptOutcome, error) {
 	if !r.terminalTurns.IsStarted(cmd.ID) {
 		return InterruptOutcomeNotStarted, nil
 	}
+	_, titleSeqBefore := r.registry.TerminalTitle(cmd.ID)
 	if r.registry.Interrupt(cmd.ID) {
+		r.maybeWatchInterrupt(agent, cmd.ID, titleSeqBefore)
 		return InterruptOutcomeInterrupted, nil
 	}
 	return InterruptOutcomeNoHarness, nil

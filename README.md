@@ -523,6 +523,18 @@ cancels the goal, as the goal's text tells it to.
 `UserPromptSubmit`. So after a `Stop`, a tool call of the main conversation makes the agent `BUSY` again: the end of its
 calls (`PostToolBatch`), and the start of a Bash command, which may run for minutes (`PreToolUse`).
 
+**Idle after an interrupt** (qits-5793, `internal/workspacemode/interrupt_idle.go`). When a Claude Code turn is aborted
+by `POST …/interrupt` or by a person's Esc or Ctrl-C in the browser terminal, Claude Code emits no `Stop` hook, so the
+agent would otherwise count as `BUSY` until the host's launch window expires. For a busy Claude Code terminal the daemon
+starts a short post-interrupt watcher (150 ms poll, 400 ms settle, 5 s timeout) that observes both the terminal's OSC 0/2
+title (`✳ ` idle prefix vs. spinner) and the main-chain session file (`[Request interrupted by user`, ignoring sidechains
+and metadata). Once either signal shows the turn ended without a spinner, queued prompt, new hook, or open dialog, the
+daemon atomically transitions the command to `IDLE` (`hookEvent: "Interrupt"`, `awaitingInput: true`,
+`backgroundWork: false`), ships the interrupted transcript entries, and marks the prompt ready while keeping
+`background: true` (so `YieldIdle` still refuses with `BACKGROUND_WORK`) and leaving `DraftTracker` untouched so person
+drafts stay protected. Duplicate interrupts during the settle window keep the pre-interrupt title sequence and emit at
+most one `IDLE` frame; Antigravity, Kimi, and `CHAT` harnesses are unchanged.
+
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:
 

@@ -47,7 +47,7 @@ const (
 // daemon's own. No key belongs here whose value quotes a program, a file, an error or a person.
 var ExportedKeys = []string{
 	"actions", "actionsBefore", "agentId", "attempt", "bootstrapSteps", "bootstrapStepsBefore",
-	"branch", "buildTime", "bytes", "commandId", "count", "cycle", "exitCode", "failed", "failures",
+	"branch", "buildTime", "by", "bytes", "commandId", "count", "cycle", "exitCode", "failed", "failures",
 	"frameworks", "frameworksBefore", "harness", "held", "hostSize", "imageVersion",
 	"keptLastGood", "kind", "line", "localSize", "maxMessageBytes", "maxTunnels", "memoryCapBytes",
 	"messageId", "mode", "port", "position", "previousSessionId", "project", "reason", "repository", "result", "retrySeconds",

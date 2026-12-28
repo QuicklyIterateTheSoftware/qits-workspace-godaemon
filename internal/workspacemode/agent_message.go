@@ -99,7 +99,7 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		}
 	case event == "UserPromptSubmit", event == "PreInvocation", activity.Notification == quotaResumed:
 		h.idleSince = time.Time{}
-	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
+	case event == "Stop", event == "StopFailure", event == "Interrupt", activity.Notification == "idle_prompt":
 		idle()
 	case activity.AwaitingInput != nil && *activity.AwaitingInput: // a Notification of a dialog
 		h.idleSince = time.Time{}

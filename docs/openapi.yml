@@ -701,6 +701,15 @@ paths:
         would submit whatever already sits in the TUI's input line rather than merely interrupting
         it.
 
+        Because Claude Code emits no `Stop` hook after an interrupt, for a busy Claude Code
+        terminal the daemon watches the terminal's OSC 0/2 title (`✳ ` idle prefix) and main-chain
+        session file (`[Request interrupted by user`) for a short settle window (up to 5 seconds)
+        and emits an `IDLE` `AgentActivity` frame (`hookEvent: "Interrupt"`, `awaitingInput: true`,
+        `backgroundWork: false`) once the turn has ended. If a queued prompt, spinner, new hook, or
+        open dialog keeps the turn going, the agent stays `BUSY`; person drafts and `YieldIdle`'s
+        `BACKGROUND_WORK` guard are left intact. Antigravity, Kimi, and `CHAT` harnesses are
+        unchanged.
+
         Refused with `409` rather than attempted for every shape this cannot reach:
 
         | reason | `error` |
