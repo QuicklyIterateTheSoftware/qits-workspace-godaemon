@@ -397,6 +397,21 @@ func TestAPromptThatStaysLeavesNoDraft(t *testing.T) {
 		s.interrupts()
 		s.noDraft()
 	})
+	t.Run("sent as one with a message, and answered", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.persons("p1", "long work")
+		s.types("mine\r")
+		s.submits("p1", "mine")
+		s.say("m1", "one", isTyped, "")
+		s.submits("p1", "one")
+		s.answered("p1")
+		s.prompt("p1b", "mine")
+		s.prompt("p1b", "one")
+		s.answer()
+		s.interrupts()
+		s.interrupted("p1b")
+		s.noDraft()
+	})
 	t.Run("the person typed meanwhile", func(t *testing.T) {
 		s := newWorkedSession(t)
 		s.persons("p1", "mine")
@@ -502,11 +517,11 @@ func TestTheEscGoesAlone(t *testing.T) {
 				began := time.Now()
 				first(s)
 				done := make(chan struct{})
-				for range 2 { // at the same time
+				for range 3 { // at the same time: the last one waits longer than for the line
 					go func() { s.rt.Interrupt("one"); done <- struct{}{} }()
 				}
 				last := s.rt.registry.InterruptedAt(s.id)
-				for want := uint64(2); want <= 3; want++ {
+				for want := uint64(2); want <= 4; want++ {
 					s.told.await("the next Esc", func() bool { return s.rt.registry.Interrupts(s.id) >= want })
 					at := s.rt.registry.InterruptedAt(s.id)
 					if gap := at.Sub(last); gap < 1500*time.Millisecond || time.Since(began) > 10*time.Second {
@@ -514,8 +529,9 @@ func TestTheEscGoesAlone(t *testing.T) {
 					}
 					last = at
 				}
-				<-done
-				<-done
+				for range 3 {
+					<-done
+				}
 			})
 		}
 	})

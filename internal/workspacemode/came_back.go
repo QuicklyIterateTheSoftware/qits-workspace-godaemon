@@ -242,9 +242,12 @@ func (r *AgentRuntime) cameBackLocked(agent *runtimeAgent, p *lastPrompt, escape
 // oweOpeningLocked keeps the whole opening prompt as what may have to be given again: it can have more than the
 // message that it was started with.
 func (r *AgentRuntime) oweOpeningLocked(agent *runtimeAgent, p *lastPrompt) {
-	for _, t := range agent.taken {
+	for i, t := range agent.taken {
 		if t.commandID == p.commandID && transcript.ContainsText(p.text, t.text) {
-			t.text = p.text
+			whole := *t // a look into the session files may read the old one without the lock
+			whole.text = p.text
+			agent.taken = slices.Clone(agent.taken)
+			agent.taken[i] = &whole
 			return
 		}
 	}
