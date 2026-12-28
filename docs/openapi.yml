@@ -510,7 +510,9 @@ paths:
 
         **Other projects** (qits-5430). `projects` names those besides the workspace's own in which the
         agent needs a worktree, as `PUT …/projects` does. One that cannot be made is a warning in the
-        daemon's log and never fails the start, which waits up to 10 seconds for all of them.
+        daemon's log, is reported in `missing` with its code and reason, and never fails the start,
+        which waits up to 10 seconds for all of them. `missing` is omitted when every requested
+        project succeeded or none were asked.
 
         `instruction` is the opening turn, on a fresh or a resumed session alike. With an
         `instructionId` the answer tells its `instructionState`; `503` when the agent is being
@@ -932,10 +934,12 @@ paths:
         agent need not run, and a running one is left alone. The call waits up to 20 seconds; what is
         not made by then is made after the answer, and another call tells it.
 
-        The answer lists those of the asked projects in which the agent has a whole worktree now. Left
-        out, with a warning in the daemon's log: a name that is no slug, a project that this workspace
-        has no checkout of, a worktree that git would not make, and one that is still being made. An
-        agent without a worktree (`standing`) gets none.
+        The answer lists those of the asked projects in which the agent has a whole worktree now. Each
+        asked project without a worktree yet is reported in `missing` with its code and reason (omitted
+        when none is missing), and logged as a warning: a name that is no slug, a workspace without
+        checkouts of other projects, a project that this workspace has no checkout of, a checkout whose
+        origin is not at the git host, a worktree that git would not make, and one that is still being
+        made. An agent without a worktree (`standing`) gets none (`STANDING_AGENT`).
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: "#/components/parameters/AgentId"
@@ -2649,6 +2653,12 @@ components:
             Only when the request had an `instructionId`. `TYPED`: the launch prompt has it. `HELD`: a
             harness was already running (`launched: false`), so say it with `POST …/turn` and the
             same id.
+        missing:
+          type: array
+          items: {$ref: "#/components/schemas/AgentProjectWorktreeMissing"}
+          description: |
+            Requested `projects` that do not have a worktree yet, with the code and reason why.
+            Omitted when every requested project succeeded or none were asked.
     AgentWorktree:
       type: object
       required: [agentId, workQualifiedId, wrapperBranch, path, harnessRunning, commandId, sessionId,
@@ -2789,6 +2799,12 @@ components:
         worktrees:
           type: array
           items: {$ref: "#/components/schemas/AgentProjectWorktree"}
+        missing:
+          type: array
+          items: {$ref: "#/components/schemas/AgentProjectWorktreeMissing"}
+          description: |
+            Requested projects that do not have a worktree yet, with the code and reason why.
+            Omitted when none is missing.
     AgentProjectWorktree:
       type: object
       required: [projectSlug, directory]
@@ -2797,6 +2813,31 @@ components:
         directory:
           type: string
           description: The worktree of the project's wrapper.
+    AgentProjectWorktreeMissing:
+      type: object
+      required: [projectSlug, code, reason]
+      properties:
+        projectSlug: {type: string}
+        code:
+          type: string
+          enum:
+            - NO_OTHER_PROJECTS
+            - NO_CHECKOUT
+            - ORIGIN_NOT_AT_GIT_HOST
+            - INVALID_SLUG
+            - STANDING_AGENT
+            - MAKING
+            - FAILED
+          description: |
+            Why the agent has no worktree in this project yet. `NO_OTHER_PROJECTS`: this workspace was
+            not filled with checkouts of other projects. `NO_CHECKOUT`: no checkout directory for this
+            project exists here. `ORIGIN_NOT_AT_GIT_HOST`: the checkout's origin is outside the git
+            host. `INVALID_SLUG`: the requested name is not a valid project slug. `STANDING_AGENT`: a
+            standing agent gets no per-project worktrees here. `MAKING`: still being made after the
+            call's wait timeout. `FAILED`: git or checkout failure.
+        reason:
+          type: string
+          description: Redacted, bounded human-readable explanation.
     AgentImage:
       type: object
       required: [path]

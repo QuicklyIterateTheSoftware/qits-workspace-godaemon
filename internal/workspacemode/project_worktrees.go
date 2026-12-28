@@ -13,7 +13,9 @@ import (
 	"sync"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 // An agent can hold items of several projects (qits-5430). Beside the worktree of the workspace's own project,
@@ -54,6 +56,59 @@ type ProjectWorktrees struct {
 // ProjectWorktree is an agent's worktree in one project.
 type ProjectWorktree struct{ Slug, Directory string }
 
+// MissingProjectWorktree explains why an agent has no worktree in a requested project.
+type MissingProjectWorktree struct {
+	Slug   string
+	Code   apigen.AgentProjectWorktreeMissingCode
+	Reason string
+}
+
+type projectWorktreeError struct {
+	code   apigen.AgentProjectWorktreeMissingCode
+	reason string
+}
+
+func (e *projectWorktreeError) Error() string { return e.reason }
+
+func classifyProjectError(slug string, err error) MissingProjectWorktree {
+	var pe *projectWorktreeError
+	if errors.As(err, &pe) {
+		return MissingProjectWorktree{Slug: slug, Code: pe.code, Reason: pe.reason}
+	}
+	return MissingProjectWorktree{
+		Slug:   slug,
+		Code:   apigen.AgentProjectWorktreeMissingCodeFailed,
+		Reason: projectMissingReason(err),
+	}
+}
+
+func projectMissingReason(err error) string {
+	text := strings.TrimSpace(redact.ForLog(os.Environ()).Text(err.Error()))
+	if text == "" {
+		return "could not make the worktree"
+	}
+	const maxReason = 500
+	if len(text) > maxReason {
+		text = strings.TrimSpace(strings.ToValidUTF8(text[:maxReason], "")) + "..."
+	}
+	return text
+}
+
+func standingMissing(slugs []string) []MissingProjectWorktree {
+	var missing []MissingProjectWorktree
+	for i, slug := range slugs {
+		if slices.Contains(slugs[:i], slug) {
+			continue
+		}
+		missing = append(missing, MissingProjectWorktree{
+			Slug:   slug,
+			Code:   apigen.AgentProjectWorktreeMissingCodeStandingAgent,
+			Reason: "a standing agent gets no worktrees in projects",
+		})
+	}
+	return missing
+}
+
 // NewProjectWorktrees has own, the worktrees of the project ownSlug ("" when it is not known), and those of the
 // projects with a checkout below bases ("" for none).
 func NewProjectWorktrees(own *AgentWorktrees, ownSlug, bases, gitBase string, logger *slog.Logger) *ProjectWorktrees {
@@ -85,17 +140,27 @@ func slugOfWrapper(name string) string {
 	return slug
 }
 
+func (p *ProjectWorktrees) isOwn(slug string) bool {
+	return slug != "" && (slug == p.own.project || slug+"-"+slug == p.own.WrapperName())
+}
+
 // other has the worktrees of another project, or says why its checkout cannot be used.
 func (p *ProjectWorktrees) other(slug string) (*AgentWorktrees, error) {
 	if p.bases == "" {
-		return nil, errors.New("this workspace has no checkouts of other projects")
+		return nil, &projectWorktreeError{
+			code:   apigen.AgentProjectWorktreeMissingCodeNoOtherProjects,
+			reason: "this workspace has no checkouts of other projects",
+		}
 	}
 	base := filepath.Join(p.bases, slug)
 	err := func() error {
 		// A link could name any directory.
 		for _, dir := range []string{base, filepath.Join(base, ".git")} {
 			if !isRealDir(dir) {
-				return fmt.Errorf("%s is no directory", dir)
+				return &projectWorktreeError{
+					code:   apigen.AgentProjectWorktreeMissingCodeNoCheckout,
+					reason: "this workspace has no checkout of project " + slug,
+				}
 			}
 		}
 		return unusable(base)
@@ -111,7 +176,10 @@ func (p *ProjectWorktrees) other(slug string) (*AgentWorktrees, error) {
 	if known == nil {
 		// From here on the recorded origins are what the config guard compares with.
 		if origin := repoOriginURL(base); !strings.HasPrefix(origin, p.gitBase) {
-			return nil, errors.New("its origin is not at the git host")
+			return nil, &projectWorktreeError{
+				code:   apigen.AgentProjectWorktreeMissingCodeOriginNotAtGitHost,
+				reason: "its origin is not at the git host",
+			}
 		}
 		p.mu.Lock()
 		if known = p.others[slug]; known == nil {
@@ -237,18 +305,28 @@ func (p *ProjectWorktrees) made(agentID string, wait time.Duration) bool {
 }
 
 // Ensure makes the agent's worktrees in the projects slugs, and completes those that it has in others. It returns when
-// they are made, and after wait at the latest: the rest is made in the background. What fails is a warning.
-func (p *ProjectWorktrees) Ensure(agentID, wrapperBranch string, slugs []string, wait time.Duration) {
+// they are made, and after wait at the latest: the rest is made in the background. What fails is a warning and is
+// reported in missing for each requested slug that has no worktree yet.
+func (p *ProjectWorktrees) Ensure(agentID, wrapperBranch string, slugs []string, wait time.Duration) ([]ProjectWorktree, []MissingProjectWorktree) {
 	all := slices.Concat(slugs, p.othersOf(agentID))
 	slices.Sort(all)
+	var failMu sync.Mutex
+	failed := map[string]MissingProjectWorktree{}
 	var made sync.WaitGroup
 	for _, slug := range slices.Compact(all) {
 		if !projectSlug.MatchString(slug) {
 			// Not the text itself in a field that leaves the container: it is no slug.
 			p.logger.Warn("no worktree in a project: that is no slug", "reason", daemonlog.InvalidInput, "agentId", agentID, "target", slug)
+			failMu.Lock()
+			failed[slug] = MissingProjectWorktree{
+				Slug:   slug,
+				Code:   apigen.AgentProjectWorktreeMissingCodeInvalidSlug,
+				Reason: "not a valid project slug",
+			}
+			failMu.Unlock()
 			continue
 		}
-		if slug == p.own.project || slug+"-"+slug == p.own.WrapperName() {
+		if p.isOwn(slug) {
 			continue
 		}
 		key := agentID + "\x00" + slug
@@ -261,6 +339,13 @@ func (p *ProjectWorktrees) Ensure(agentID, wrapperBranch string, slugs []string,
 			defer func() {
 				if r := recover(); r != nil {
 					p.logger.Error("no worktree in a project", "reason", daemonlog.Panicked, "agentId", agentID, "project", slug, "panic", daemonlog.Panic(r))
+					failMu.Lock()
+					failed[slug] = MissingProjectWorktree{
+						Slug:   slug,
+						Code:   apigen.AgentProjectWorktreeMissingCodeFailed,
+						Reason: projectMissingReason(fmt.Errorf("%v", daemonlog.Panic(r))),
+					}
+					failMu.Unlock()
 				}
 				p.mu.Lock()
 				if p.making[key]--; p.making[key] == 0 {
@@ -269,7 +354,15 @@ func (p *ProjectWorktrees) Ensure(agentID, wrapperBranch string, slugs []string,
 				p.mu.Unlock()
 			}()
 			if err := p.ensure(agentID, wrapperBranch, slug); err != nil {
-				p.logger.Warn("no worktree in a project", "reason", daemonlog.GitFailed, "agentId", agentID, "project", slug, "err", err)
+				m := classifyProjectError(slug, err)
+				logReason := daemonlog.GitFailed
+				if m.Code == apigen.AgentProjectWorktreeMissingCodeNoOtherProjects {
+					logReason = daemonlog.NotConfigured
+				}
+				p.logger.Warn("no worktree in a project", "reason", logReason, "agentId", agentID, "project", slug, "err", err)
+				failMu.Lock()
+				failed[slug] = m
+				failMu.Unlock()
 			}
 		}()
 	}
@@ -282,6 +375,40 @@ func (p *ProjectWorktrees) Ensure(agentID, wrapperBranch string, slugs []string,
 	case <-timer.C:
 		p.logger.Warn("the worktrees in other projects are still being made; nobody waits for them any more", "reason", daemonlog.Timeout, "agentId", agentID)
 	}
+	worktrees := p.Worktrees(agentID, slugs)
+	have := make(map[string]bool, len(worktrees))
+	for _, w := range worktrees {
+		have[w.Slug] = true
+	}
+	failMu.Lock()
+	defer failMu.Unlock()
+	var missing []MissingProjectWorktree
+	for i, slug := range slugs {
+		if slices.Contains(slugs[:i], slug) || have[slug] {
+			continue
+		}
+		switch {
+		case p.makingOf(agentID, slug):
+			missing = append(missing, MissingProjectWorktree{
+				Slug:   slug,
+				Code:   apigen.AgentProjectWorktreeMissingCodeMaking,
+				Reason: "still being made",
+			})
+		case !failed[slug].Code.IsZero():
+			missing = append(missing, failed[slug])
+		default:
+			reason := "worktree was not created"
+			if !p.own.Exists(agentID) {
+				reason = "the agent was removed meanwhile"
+			}
+			missing = append(missing, MissingProjectWorktree{
+				Slug:   slug,
+				Code:   apigen.AgentProjectWorktreeMissingCodeFailed,
+				Reason: reason,
+			})
+		}
+	}
+	return worktrees, missing
 }
 
 func (p *ProjectWorktrees) ensure(agentID, wrapperBranch, slug string) error {
@@ -338,7 +465,7 @@ func (p *ProjectWorktrees) Worktrees(agentID string, slugs []string) []ProjectWo
 		w := p.own
 		if slices.Contains(slugs[:i], slug) {
 			continue
-		} else if slug != p.own.project || slug == "" {
+		} else if !p.isOwn(slug) {
 			if !slices.Contains(others, slug) || p.makingOf(agentID, slug) {
 				continue
 			}

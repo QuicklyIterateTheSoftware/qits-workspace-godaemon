@@ -1,6 +1,9 @@
 package workspacemode
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -8,6 +11,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
 // manyProjects is a filled workspace of the project "whole" beside "other". Both wrappers have the repositories
@@ -108,8 +115,8 @@ func TestAStartMakesTheWorktreesOfOtherProjects(t *testing.T) {
 	// Nothing has fetched the other project since the workspace was filled.
 	newest := x.push("p-2/part", newFile(t))
 	started := x.begin("other", "other", "whole")
-	if started.Path != x.agent("whole-whole") {
-		t.Errorf("the harness starts in %s", started.Path)
+	if started.Path != x.agent("whole-whole") || len(started.Missing) != 0 {
+		t.Errorf("the harness starts in %s, missing %+v", started.Path, started.Missing)
 	}
 	wrapper, part := x.agent("other-other"), x.agent("other-other", "components/part")
 	if x.branch(wrapper) != itsBranch || x.branch(part) != "" || x.head(part) != newest || !there(filepath.Join(part, "webui/README.md")) {
@@ -158,17 +165,21 @@ func TestAnAgentWithoutOtherProjectsHasOnlyItsOwn(t *testing.T) {
 func TestProjectsAreAddedToAnAgent(t *testing.T) {
 	x := newManyProjects(t)
 	x.begin()
-	want := `{"worktrees":[{"projectSlug":"other","directory":"` + x.agent("other-other") + `"}]}`
+	wantMixed := `{"worktrees":[{"projectSlug":"other","directory":"` + x.agent("other-other") + `"}],"missing":[{"projectSlug":"none","code":"NO_CHECKOUT","reason":"this workspace has no checkout of project none"},{"projectSlug":"../x","code":"INVALID_SLUG","reason":"not a valid project slug"}]}`
 	for range 2 {
-		if status, body := x.put("agent-1", `{"projects":["other","none","../x","other"]}`); status != 200 || body != want {
+		if status, body := x.put("agent-1", `{"projects":["other","none","../x","other"]}`); status != 200 || body != wantMixed {
 			t.Fatalf("%d %s", status, body)
 		}
 		writeTestFile(t, x.agent("other-other", "mine.txt"), "mine\n")
 	}
+	wantFull := `{"worktrees":[{"projectSlug":"other","directory":"` + x.agent("other-other") + `"}]}`
+	if status, body := x.put("agent-1", `{"projects":["other"]}`); status != 200 || body != wantFull {
+		t.Errorf("full success should omit missing: %d %s", status, body)
+	}
 	if status, body := x.put("agent-1", `{"projects":[]}`); status != 200 || body != `{"worktrees":[]}` || !there(x.agent("other-other", "mine.txt")) {
 		t.Errorf("none asked: %d %s", status, body)
 	}
-	if status, body := x.put("agent-1", `{"projects":["whole"]}`); status != 200 || !strings.Contains(body, x.agent("whole-whole")) {
+	if status, body := x.put("agent-1", `{"projects":["whole"]}`); status != 200 || !strings.Contains(body, x.agent("whole-whole")) || strings.Contains(body, `"missing"`) {
 		t.Errorf("the own one: %d %s", status, body)
 	}
 	// An older daemon says 405, or 404 "No such endpoint": these must read otherwise.
@@ -196,18 +207,20 @@ func TestProjectsAreAddedToAnAgent(t *testing.T) {
 func TestAProjectWithoutAWorktreeStopsNoStart(t *testing.T) {
 	outside := func(x *manyProjects) string { return filepath.Join(x.ws, "outside") }
 	for name, c := range map[string]struct {
-		slug  string
-		spoil func(x *manyProjects)
+		slug   string
+		code   apigen.AgentProjectWorktreeMissingCode
+		reason string // exact reason when non-empty
+		spoil  func(x *manyProjects)
 	}{
-		"unknown":       {"none", func(*manyProjects) {}},
-		"a path":        {"../base/other", func(*manyProjects) {}},
-		"upper case":    {"Other", func(*manyProjects) {}},
-		"not filled":    {"other", func(x *manyProjects) { x.bases = ""; x.restart() }},
-		"broken":        {"other", func(x *manyProjects) { remove(x.t, x.path("other", ".git/HEAD")) }},
-		"other origin":  {"other", func(x *manyProjects) { runTestGit(x.t, x.path("other"), "remote", "set-url", "origin", "file:///x") }},
-		"base is link":  {"linked", func(x *manyProjects) { symlink(x.t, x.path("other"), x.path("linked")) }},
-		"its .git link": {"linked", func(x *manyProjects) { symlink(x.t, x.path("other", ".git"), x.path("linked", ".git")) }},
-		"target is link": {"other", func(x *manyProjects) {
+		"unknown":       {"none", apigen.AgentProjectWorktreeMissingCodeNoCheckout, "this workspace has no checkout of project none", func(*manyProjects) {}},
+		"a path":        {"../base/other", apigen.AgentProjectWorktreeMissingCodeInvalidSlug, "not a valid project slug", func(*manyProjects) {}},
+		"upper case":    {"Other", apigen.AgentProjectWorktreeMissingCodeInvalidSlug, "not a valid project slug", func(*manyProjects) {}},
+		"not filled":    {"other", apigen.AgentProjectWorktreeMissingCodeNoOtherProjects, "this workspace has no checkouts of other projects", func(x *manyProjects) { x.bases = ""; x.restart() }},
+		"broken":        {"other", apigen.AgentProjectWorktreeMissingCodeFailed, "", func(x *manyProjects) { remove(x.t, x.path("other", ".git/HEAD")) }},
+		"other origin":  {"other", apigen.AgentProjectWorktreeMissingCodeOriginNotAtGitHost, "its origin is not at the git host", func(x *manyProjects) { runTestGit(x.t, x.path("other"), "remote", "set-url", "origin", "file:///x") }},
+		"base is link":  {"linked", apigen.AgentProjectWorktreeMissingCodeNoCheckout, "this workspace has no checkout of project linked", func(x *manyProjects) { symlink(x.t, x.path("other"), x.path("linked")) }},
+		"its .git link": {"linked", apigen.AgentProjectWorktreeMissingCodeNoCheckout, "this workspace has no checkout of project linked", func(x *manyProjects) { symlink(x.t, x.path("other", ".git"), x.path("linked", ".git")) }},
+		"target is link": {"other", apigen.AgentProjectWorktreeMissingCodeFailed, "", func(x *manyProjects) {
 			x.begin()
 			_ = os.MkdirAll(outside(x), 0o755)
 			symlink(x.t, outside(x), x.agent("other-other"))
@@ -219,11 +232,27 @@ func TestAProjectWithoutAWorktreeStopsNoStart(t *testing.T) {
 				_ = os.MkdirAll(x.path("linked"), 0o755)
 			}
 			c.spoil(x)
-			if started := x.begin(c.slug); started.Path != x.agent("whole-whole") || !started.Launched && name != "target is link" {
+			started := x.begin(c.slug)
+			if started.Path != x.agent("whole-whole") || !started.Launched && name != "target is link" {
 				t.Errorf("started %+v", started)
 			}
-			if status, body := x.put("agent-1", `{"projects":["`+c.slug+`"]}`); status != 200 || body != `{"worktrees":[]}` {
-				t.Errorf("%d %s", status, body)
+			if len(started.Missing) != 1 || started.Missing[0].Slug != c.slug || started.Missing[0].Code != c.code || started.Missing[0].Reason == "" {
+				t.Errorf("start missing: %+v, want slug=%q code=%s", started.Missing, c.slug, c.code)
+			} else if c.reason != "" && started.Missing[0].Reason != c.reason {
+				t.Errorf("start missing reason: %q, want %q", started.Missing[0].Reason, c.reason)
+			}
+			status, body := x.put("agent-1", `{"projects":["`+c.slug+`"]}`)
+			if status != 200 {
+				t.Fatalf("%d %s", status, body)
+			}
+			var got apigen.AgentProjectWorktrees
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatalf("unmarshal %s: %v", body, err)
+			}
+			if len(got.Worktrees) != 0 || len(got.Missing) != 1 || got.Missing[0].ProjectSlug != c.slug || got.Missing[0].Code != c.code || got.Missing[0].Reason == "" {
+				t.Errorf("put answer: %s (parsed %+v), want code %s", body, got, c.code)
+			} else if c.reason != "" && got.Missing[0].Reason != c.reason {
+				t.Errorf("put missing reason: %q, want %q", got.Missing[0].Reason, c.reason)
 			}
 			if there(x.agent("linked-linked")) || there(filepath.Join(outside(x), ".git")) || there(x.path("other", ".git/worktrees")) {
 				t.Error("a worktree was made")
@@ -603,13 +632,18 @@ func startWhileGitHangs(t *testing.T, in, command string) {
 	t.Setenv("PATH", covOSFakeGitDir(t, `case "$PWD $*" in "`+x.path("other", in)+`"*"`+command+`"*) while [ ! -e "`+gate+`" ]; do sleep 0.05; done;; esac
 PATH="`+path+`" exec git "$@"`)+string(os.PathListSeparator)+path)
 	began := time.Now()
-	if started := x.begin("other"); !started.Launched {
+	started := x.begin("other")
+	if !started.Launched {
 		t.Errorf("%+v", started)
+	}
+	if len(started.Missing) != 1 || started.Missing[0].Slug != "other" || started.Missing[0].Code != apigen.AgentProjectWorktreeMissingCodeMaking || started.Missing[0].Reason != "still being made" {
+		t.Errorf("start missing while making: %+v", started.Missing)
 	}
 	if took := time.Since(began); took > 5*time.Second {
 		t.Errorf("the start took %s", took)
 	}
-	if status, body := x.put("agent-1", `{"projects":["other"]}`); status != 200 || body != `{"worktrees":[]}` {
+	wantMaking := `{"worktrees":[],"missing":[{"projectSlug":"other","code":"MAKING","reason":"still being made"}]}`
+	if status, body := x.put("agent-1", `{"projects":["other"]}`); status != 200 || body != wantMaking {
 		t.Errorf("%d %s", status, body)
 	}
 	for _, force := range []bool{false, true} {
@@ -623,18 +657,69 @@ PATH="`+path+`" exec git "$@"`)+string(os.PathListSeparator)+path)
 			t.Fatal("it is never made")
 		}
 	}
-	if _, body := x.put("agent-1", `{"projects":["other"]}`); !strings.Contains(body, x.agent("other-other")) || !there(x.agent("other-other", "components/part/README.md")) {
+	if _, body := x.put("agent-1", `{"projects":["other"]}`); !strings.Contains(body, x.agent("other-other")) || strings.Contains(body, `"missing"`) || !there(x.agent("other-other", "components/part/README.md")) {
 		t.Errorf("%s", body)
 	}
 }
 
 func TestAStandingAgentGetsNoProjects(t *testing.T) {
 	x := newManyProjects(t)
-	if _, err := x.rt.Start(AgentStartRequest{AgentID: "agent-1", Standing: true, Projects: []string{"other"}}); err != nil {
+	started, err := x.rt.Start(AgentStartRequest{AgentID: "agent-1", Standing: true, Projects: []string{"other"}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if status, body := x.put("agent-1", `{"projects":["other"]}`); status != 200 || body != `{"worktrees":[]}` || there(x.agent("other-other")) {
+	if len(started.Missing) != 1 || started.Missing[0].Slug != "other" || started.Missing[0].Code != apigen.AgentProjectWorktreeMissingCodeStandingAgent {
+		t.Errorf("start missing: %+v", started.Missing)
+	}
+	wantStanding := `{"worktrees":[],"missing":[{"projectSlug":"other","code":"STANDING_AGENT","reason":"a standing agent gets no worktrees in projects"}]}`
+	if status, body := x.put("agent-1", `{"projects":["other"]}`); status != 200 || body != wantStanding || there(x.agent("other-other")) {
 		t.Errorf("%d %s", status, body)
+	}
+}
+
+func TestStartProjectsMissingWireAndRedaction(t *testing.T) {
+	x := newManyProjects(t)
+	// Full success over HTTP omits missing.
+	rec := covAPIDo(x.api, http.MethodPost, "/agent-worktrees",
+		strings.NewReader(`{"agentId":"agent-1","workId":"w-1","wrapperBranch":"`+itsBranch+`","projects":["other"]}`))
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), `"missing"`) {
+		t.Fatalf("full success start: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unfilled workspace returns NO_OTHER_PROJECTS over HTTP and logs with daemonlog.NotConfigured.
+	var logs bytes.Buffer
+	x.bases = ""
+	x.restart()
+	x.rt.projects.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	rec = covAPIDo(x.api, http.MethodPost, "/agent-worktrees",
+		strings.NewReader(`{"agentId":"agent-2","workId":"w-2","wrapperBranch":"epic/whole-2","projects":["nodes"]}`))
+	if rec.Code != 200 {
+		t.Fatalf("unfilled start: %d %s", rec.Code, rec.Body.String())
+	}
+	var started apigen.AgentWorktreeStarted
+	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
+		t.Fatalf("unmarshal %s: %v", rec.Body.String(), err)
+	}
+	if len(started.Missing) != 1 || started.Missing[0].ProjectSlug != "nodes" || started.Missing[0].Code != apigen.AgentProjectWorktreeMissingCodeNoOtherProjects ||
+		started.Missing[0].Reason != "this workspace has no checkouts of other projects" {
+		t.Errorf("unfilled start missing: %+v", started.Missing)
+	}
+	if !strings.Contains(logs.String(), "reason="+string(daemonlog.NotConfigured)) || strings.Contains(logs.String(), "reason="+string(daemonlog.GitFailed)) {
+		t.Errorf("expected NotConfigured log, got: %s", logs.String())
+	}
+
+	// FAILED reason redacts platform tokens and URL credentials and bounds length.
+	tok := redact.TokenPrefix + strings.Repeat("A", redact.TokenBodyLength)
+	redacted := projectMissingReason(os.ErrInvalid)
+	if redacted == "" {
+		t.Error("expected non-empty reason")
+	}
+	withSecret := projectMissingReason(&projectWorktreeError{reason: "fatal: https://user:pass@git.example/repo failed with " + tok + " " + strings.Repeat("x", 600)})
+	if strings.Contains(withSecret, tok) || strings.Contains(withSecret, "user:pass") {
+		t.Errorf("reason leaked secret: %q", withSecret)
+	}
+	if len(withSecret) > 510 {
+		t.Errorf("reason too long: %d", len(withSecret))
 	}
 }
 

@@ -1,3 +1,10 @@
 {
-  "worktrees": []
+  "worktrees": [],
+  "missing": [
+    {
+      "projectSlug": "nodes",
+      "code": "NO_OTHER_PROJECTS",
+      "reason": "this workspace has no checkouts of other projects"
+    }
+  ]
 }

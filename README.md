@@ -278,7 +278,10 @@ the one whose commit was refused and not its scope, else, once every token has i
 - The harness starts in the own project's worktree. No harness is confined to it, so nothing is set up for the others.
 - When no agent has a worktree of the project yet, its default branches are fetched first, for 8 seconds at most.
 - One that cannot be made is a WARN and stops no start. The start waits 10 seconds for all of them, the `PUT` 20; the
-  rest is made in the background, and until then the agent counts as busy.
+  rest is made in the background, and until then the agent counts as busy. Both answers report each requested project
+  without a worktree yet in `missing` (`projectSlug`, `code`, `reason`, omitted when empty): `NO_OTHER_PROJECTS`
+  (unfilled workspace), `NO_CHECKOUT`, `ORIGIN_NOT_AT_GIT_HOST`, `INVALID_SLUG`, `STANDING_AGENT`, `MAKING` or `FAILED`
+  (qits-5735).
 - Nothing is recorded: a directory of that name whose `.git` names a worktree of `/workspace/base/<slug>` is one. So
   they are there again after a restart, and the next start of the agent completes one that was cut off.
 - Fetching, pushing, the commit guard, the config guard and the cleanup check work as in the own project. Work in any of

@@ -92,6 +92,8 @@ type AgentStarted struct {
 	SessionID *string
 	// InstructionState is what became of an instruction with an id, else "".
 	InstructionState string
+	// Missing are requested projects that do not have a worktree yet, omitted when empty.
+	Missing []MissingProjectWorktree
 }
 
 // AgentTurnResult is the result of POST /agent-worktrees/{agentId}/turn.
@@ -475,6 +477,7 @@ func startReason(err error) daemonlog.Reason {
 
 func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (AgentStarted, error) {
 	var directory string
+	var missing []MissingProjectWorktree
 	if req.Standing {
 		agentDir, err := r.worktrees.AgentDir(req.AgentID)
 		if err != nil {
@@ -482,6 +485,10 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		}
 		if err := os.MkdirAll(agentDir, 0o755); err != nil {
 			return AgentStarted{}, err
+		}
+		if len(req.Projects) > 0 {
+			r.logger.Warn("a standing agent gets no worktrees in projects", "reason", daemonlog.InvalidInput, "agentId", req.AgentID)
+			missing = standingMissing(req.Projects)
 		}
 	} else {
 		var err error
@@ -492,7 +499,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		if len(req.Projects) > 0 || len(r.projects.othersOf(req.AgentID)) > 0 {
 			// The hooks and the other agents need r.mu meanwhile.
 			r.mu.Unlock()
-			r.projects.Ensure(req.AgentID, req.WrapperBranch, req.Projects, startWaitsForProjects)
+			_, missing = r.projects.Ensure(req.AgentID, req.WrapperBranch, req.Projects, startWaitsForProjects)
 			r.mu.Lock()
 			if !r.worktrees.Exists(req.AgentID) {
 				return AgentStarted{}, newAgentWorktreeError(http.StatusConflict, "the agent was removed while it was started")
@@ -615,6 +622,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 			Resumed:          false,
 			SessionID:        optStrPtr(agent.sessionID),
 			InstructionState: said.stateOrNone(),
+			Missing:          missing,
 		}, nil
 	}
 	if req.Restorable && r.restoreWanted(agent) {
@@ -627,7 +635,11 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		return AgentStarted{}, &SessionMissingError{SessionID: agent.sessionID}
 	}
 	if said == nil {
-		return r.launchLocked(ctx, agent, req.Instruction, nil)
+		started, err := r.launchLocked(ctx, agent, req.Instruction, nil)
+		if err == nil {
+			started.Missing = missing
+		}
+		return started, err
 	}
 	opening, carried := said.text, said
 	if said.state == apigen.AgentMessageStateTaken.String() {
@@ -639,6 +651,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	}
 	agent.person.held = slices.DeleteFunc(agent.person.held, func(t *heldTurn) bool { return t == said.turn })
 	started.InstructionState = said.state
+	started.Missing = missing
 	return started, nil
 }
 
@@ -974,14 +987,14 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 }
 
 // AddProjects makes the agent's worktrees in other projects too, and lists those of the asked ones that it has
-// now. It takes none away, and needs no harness: the agent may run or not.
-func (r *AgentRuntime) AddProjects(agentID string, slugs []string) ([]ProjectWorktree, error) {
+// now along with why any asked one is still missing. It takes none away, and needs no harness: the agent may run or not.
+func (r *AgentRuntime) AddProjects(agentID string, slugs []string) ([]ProjectWorktree, []MissingProjectWorktree, error) {
 	if err := r.requireExists(agentID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if r.IsStanding(agentID) { // it reads the checkouts themselves
 		r.logger.Warn("a standing agent gets no worktrees in projects", "reason", daemonlog.InvalidInput, "agentId", agentID)
-		return []ProjectWorktree{}, nil
+		return []ProjectWorktree{}, standingMissing(slugs), nil
 	}
 	r.mu.Lock()
 	branch := ""
@@ -991,8 +1004,8 @@ func (r *AgentRuntime) AddProjects(agentID string, slugs []string) ([]ProjectWor
 		branch = V(stored.WrapperBranch)
 	}
 	r.mu.Unlock()
-	r.projects.Ensure(agentID, branch, slugs, askWaitsForProjects)
-	return r.projects.Worktrees(agentID, slugs), nil
+	worktrees, missing := r.projects.Ensure(agentID, branch, slugs, askWaitsForProjects)
+	return worktrees, missing, nil
 }
 
 // List returns views for every agent with a worktree or standing record on disk.

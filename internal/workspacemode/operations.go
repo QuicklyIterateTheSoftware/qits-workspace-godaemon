@@ -343,7 +343,18 @@ func (a *WorkspaceAPI) StartAgentWorktree(_ context.Context, call apigen.StartAg
 	return refusals[apigen.StartAgentWorktreeAnswer]{400: apigen.StartAgentWorktree400, 404: apigen.StartAgentWorktree404, 409: said(apigen.StartAgentWorktree409),
 		503: apigen.StartAgentWorktree503}.of(apigen.StartAgentWorktree200(agentWorktreeStartedJSON{AgentID: started.AgentID,
 		Path: started.Path, CommandID: started.CommandID, Launched: started.Launched, Resumed: started.Resumed, SessionID: started.SessionID,
-		InstructionState: enum.Of(apigen.ParseAgentMessageState, started.InstructionState)}), err)
+		InstructionState: enum.Of(apigen.ParseAgentMessageState, started.InstructionState), Missing: toMissingProjectsJSON(started.Missing)}), err)
+}
+
+func toMissingProjectsJSON(in []MissingProjectWorktree) []apigen.AgentProjectWorktreeMissing {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]apigen.AgentProjectWorktreeMissing, len(in))
+	for i, m := range in {
+		out[i] = apigen.AgentProjectWorktreeMissing{ProjectSlug: m.Slug, Code: m.Code, Reason: m.Reason}
+	}
+	return out
 }
 
 func (a *WorkspaceAPI) GetAgentWorktree(_ context.Context, call apigen.GetAgentWorktreeCall) (apigen.GetAgentWorktreeAnswer, error) {
@@ -531,10 +542,11 @@ func (a *WorkspaceAPI) SetAgentProjects(_ context.Context, call apigen.SetAgentP
 		if !ok || projects == nil {
 			return badRequest("projects is required and must be a list of strings")
 		}
-		worktrees, err := a.runtime().AddProjects(call.AgentID(), projects)
+		worktrees, missing, err := a.runtime().AddProjects(call.AgentID(), projects)
 		for _, w := range worktrees {
 			out.Worktrees = append(out.Worktrees, apigen.AgentProjectWorktree{ProjectSlug: w.Slug, Directory: w.Directory})
 		}
+		out.Missing = toMissingProjectsJSON(missing)
 		return err
 	}()
 	return refusals[apigen.SetAgentProjectsAnswer]{400: apigen.SetAgentProjects400, 404: apigen.SetAgentProjects404}.of(

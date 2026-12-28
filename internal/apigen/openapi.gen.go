@@ -1235,6 +1235,9 @@ type AgentWorktreeStarted struct {
 	// harness was already running (`launched: false`), so say it with `POST …/turn` and the
 	// same id.
 	InstructionState AgentMessageState `json:"instructionState,omitzero"`
+	// Requested `projects` that do not have a worktree yet, with the code and reason why. Omitted
+	// when every requested project succeeded or none were asked.
+	Missing []AgentProjectWorktreeMissing `json:"missing,omitempty"`
 }
 
 // AgentWorktree is the document's schema.
@@ -1331,6 +1334,9 @@ type AgentProjects struct {
 // AgentProjectWorktrees is the document's schema.
 type AgentProjectWorktrees struct {
 	Worktrees []AgentProjectWorktree `json:"worktrees"`
+	// Requested projects that do not have a worktree yet, with the code and reason why. Omitted
+	// when none is missing.
+	Missing []AgentProjectWorktreeMissing `json:"missing,omitempty"`
 }
 
 // AgentProjectWorktree is the document's schema.
@@ -1338,6 +1344,81 @@ type AgentProjectWorktree struct {
 	ProjectSlug string `json:"projectSlug"`
 	// The worktree of the project's wrapper.
 	Directory string `json:"directory"`
+}
+
+// AgentProjectWorktreeMissingCode: Why the agent has no worktree in this project yet.
+// `NO_OTHER_PROJECTS`: this workspace was not filled with checkouts of other projects.
+// `NO_CHECKOUT`: no checkout directory for this project exists here.
+// `ORIGIN_NOT_AT_GIT_HOST`: the checkout's origin is outside the git host. `INVALID_SLUG`:
+// the requested name is not a valid project slug. `STANDING_AGENT`: a standing agent gets no
+// per-project worktrees here. `MAKING`: still being made after the call's wait timeout.
+// `FAILED`: git or checkout failure.
+type AgentProjectWorktreeMissingCode struct{ isAgentProjectWorktreeMissingCode string }
+
+// The values of AgentProjectWorktreeMissingCode. There are no others: the zero AgentProjectWorktreeMissingCode is no value, and is not written.
+var (
+	AgentProjectWorktreeMissingCodeNoOtherProjects    = AgentProjectWorktreeMissingCode{"NO_OTHER_PROJECTS"}
+	AgentProjectWorktreeMissingCodeNoCheckout         = AgentProjectWorktreeMissingCode{"NO_CHECKOUT"}
+	AgentProjectWorktreeMissingCodeOriginNotAtGitHost = AgentProjectWorktreeMissingCode{"ORIGIN_NOT_AT_GIT_HOST"}
+	AgentProjectWorktreeMissingCodeInvalidSlug        = AgentProjectWorktreeMissingCode{"INVALID_SLUG"}
+	AgentProjectWorktreeMissingCodeStandingAgent      = AgentProjectWorktreeMissingCode{"STANDING_AGENT"}
+	AgentProjectWorktreeMissingCodeMaking             = AgentProjectWorktreeMissingCode{"MAKING"}
+	AgentProjectWorktreeMissingCodeFailed             = AgentProjectWorktreeMissingCode{"FAILED"}
+)
+
+// ParseAgentProjectWorktreeMissingCode is the AgentProjectWorktreeMissingCode that s names, or an *apicall.EnumError.
+func ParseAgentProjectWorktreeMissingCode(s string) (AgentProjectWorktreeMissingCode, error) {
+	switch s {
+	case "NO_OTHER_PROJECTS":
+		return AgentProjectWorktreeMissingCodeNoOtherProjects, nil
+	case "NO_CHECKOUT":
+		return AgentProjectWorktreeMissingCodeNoCheckout, nil
+	case "ORIGIN_NOT_AT_GIT_HOST":
+		return AgentProjectWorktreeMissingCodeOriginNotAtGitHost, nil
+	case "INVALID_SLUG":
+		return AgentProjectWorktreeMissingCodeInvalidSlug, nil
+	case "STANDING_AGENT":
+		return AgentProjectWorktreeMissingCodeStandingAgent, nil
+	case "MAKING":
+		return AgentProjectWorktreeMissingCodeMaking, nil
+	case "FAILED":
+		return AgentProjectWorktreeMissingCodeFailed, nil
+	}
+	return AgentProjectWorktreeMissingCode{}, &apicall.EnumError{Enum: "AgentProjectWorktreeMissingCode", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero AgentProjectWorktreeMissingCode.
+func (e AgentProjectWorktreeMissingCode) String() string { return e.isAgentProjectWorktreeMissingCode }
+
+// IsZero reports whether e is no value.
+func (e AgentProjectWorktreeMissingCode) IsZero() bool { return e == AgentProjectWorktreeMissingCode{} }
+
+// MarshalText refuses the zero AgentProjectWorktreeMissingCode.
+func (e AgentProjectWorktreeMissingCode) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "AgentProjectWorktreeMissingCode"}
+	}
+	return []byte(e.isAgentProjectWorktreeMissingCode), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *AgentProjectWorktreeMissingCode) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseAgentProjectWorktreeMissingCode(string(text))
+	return err
+}
+
+// AgentProjectWorktreeMissing is the document's schema.
+type AgentProjectWorktreeMissing struct {
+	ProjectSlug string `json:"projectSlug"`
+	// Why the agent has no worktree in this project yet. `NO_OTHER_PROJECTS`: this workspace was
+	// not filled with checkouts of other projects. `NO_CHECKOUT`: no checkout directory for this
+	// project exists here. `ORIGIN_NOT_AT_GIT_HOST`: the checkout's origin is outside the git
+	// host. `INVALID_SLUG`: the requested name is not a valid project slug. `STANDING_AGENT`: a
+	// standing agent gets no per-project worktrees here. `MAKING`: still being made after the
+	// call's wait timeout. `FAILED`: git or checkout failure.
+	Code AgentProjectWorktreeMissingCode `json:"code"`
+	// Redacted, bounded human-readable explanation.
+	Reason string `json:"reason"`
 }
 
 // AgentImage is the document's schema.
