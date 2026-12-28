@@ -238,6 +238,16 @@ func TestWhoseANotifiedDialogMayBe(t *testing.T) {
 	}
 }
 
+// Once the platform's text is no longer held, no frame tells of a dialog.
+func TestADialogIsNotTakenForOpenLongerThanTheTextIsHeld(t *testing.T) {
+	s := newDialogFrames(t, unwatched)
+	s.hook("PreToolUse", `"tool_name":"mcp__x__y"`)
+	s.hook("Notification", asksDialog)
+	s.open()
+	s.hook("Stop", beside)
+	s.none()
+}
+
 // A dialog that has ended is not told to a new connection by its own Notification.
 func TestAnEndedDialogIsNotReplayed(t *testing.T) {
 	s := newDialogFrames(t, watched)
@@ -290,6 +300,34 @@ func TestNoOldFrameComesAfterTheEndOfADialog(t *testing.T) {
 		s.await("the end", func() bool { return s.last().DialogSince == nil })
 	}
 	s.none()
+}
+
+// A frame that is still being sent is not overtaken by a newer one.
+func TestFramesAreSentInTheirOrder(t *testing.T) {
+	first, goOn := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	var sent []string
+	h := NewHookWebhook(HookWebhookOptions{Send: func(m Message) {
+		state := V(m.(AgentActivity).State)
+		if state == StateBusy {
+			close(first)
+			<-goOn
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, state)
+	}})
+	t.Cleanup(h.Close)
+	var all sync.WaitGroup
+	all.Go(func() { h.Handle("UserPromptSubmit", nil, "c") })
+	<-first
+	all.Go(func() { h.Handle("Stop", mustRawMap(t, "{"+nothingLeft+"}"), "c") })
+	time.Sleep(30 * time.Millisecond) // the Stop would be sent by now
+	close(goOn)
+	all.Wait()
+	if got := strings.Join(sent, " "); got != "BUSY IDLE" {
+		t.Errorf("sent %s", got)
+	}
 }
 
 func TestTheFrameSaysSinceWhenLast(t *testing.T) {
