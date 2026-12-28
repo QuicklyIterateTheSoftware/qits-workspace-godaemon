@@ -359,6 +359,11 @@ it as `/rename <name>`, under the rules for a notice to a person: only at an idl
 after a notice that waits. An Antigravity launch carries no name, so there the first one is typed too, and also a
 work agent's (qits-5312): after the first hook, which comes with the first prompt. A chat has no such command.
 
+A standing agent gets a name by the same two ways (qits-5619); qits-workspaces sends one for a worker, as `1/12 worker-5`.
+Its launch service types it, as a work agent's name: at the end of a turn or while it is idle, never into a draft or
+a dialog. After a resume it is typed once more, as the session may have kept its old name. With an opening prompt
+that is at the end of its turn: a `/rename` typed while the prompt is taken in can be lost.
+
 ## A new conversation in place
 
 An agent that is never done, as the delivery desk's, gets a new, empty session without a new agent (qits-5513).
@@ -398,7 +403,9 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   - Such a session has no `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, and questions of MCP servers
     are cancelled.
   - It has no `PermissionRequest` hook, which would tell of a dialog that never opens. If a dialog comes all
-    the same, the `Notification` hook tells of it, 6 seconds late.
+    the same, the `Notification` hook tells of it, 6 seconds late. Nothing says whose it is, also not a call that
+    was announced and still runs. So messages stay held until an Esc or Ctrl-C, a `Stop` that lists no subagent,
+    a new session or the end of the harness (qits-5604).
 - Each interactive Claude session has the hooks of `withDialogHooks` (`internal/codingagents/claude.go`).
   Claude Code opens a subagent's permission dialog only once the `PermissionRequest` hook was answered, and
   the daemon does not answer while it writes. So nothing is typed into a dialog that has just opened.

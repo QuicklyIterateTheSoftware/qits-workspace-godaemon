@@ -240,12 +240,83 @@ func TestWhoseANotifiedDialogMayBe(t *testing.T) {
 
 // Once the platform's text is no longer held, no frame tells of a dialog.
 func TestADialogIsNotTakenForOpenLongerThanTheTextIsHeld(t *testing.T) {
+	for surface, end := range map[apigen.AgentSurface]string{watched: beside, unwatched: nothingLeft} {
+		s := newDialogFrames(t, surface)
+		s.hook("PreToolUse", `"tool_name":"mcp__x__y"`)
+		s.hook("Notification", asksDialog)
+		s.open()
+		s.hook("Stop", end)
+		s.none()
+		s.typed("m1")
+	}
+}
+
+// A dialog is open, and a call of another conversation that was announced ends beside it (qits-5604). Where the
+// harness denies its questions nothing says whose the dialog is, so the text is held until it has ended for certain.
+func TestACallThatEndsBesideANotifiedDialog(t *testing.T) {
+	const call = `"tool_name":"mcp__x__y"`
+	calls := map[string]struct{ asks, event, body string }{
+		"the main conversation's": {call, "PostToolBatch", ``},
+		"its turn's end":          {call, "Stop", beside},
+		"a subagent's":            {subB + "," + call, "PostToolBatch", subB},
+		"a subagent's end":        {subB + "," + call, "SubagentStop", subB},
+	}
+	ends := map[string]func(*dialogFrames){
+		"Stop":        func(s *dialogFrames) { s.stop() },
+		"Esc":         func(s *dialogFrames) { s.types("\x1b") },
+		"Interrupt":   func(s *dialogFrames) { s.rt.Interrupt("one") },
+		"new session": func(s *dialogFrames) { s.hook("SessionStart", `"source":"clear"`) },
+	}
+	for name, tc := range calls {
+		beside := func(t *testing.T, surface apigen.AgentSurface, adhoc bool) *dialogFrames {
+			s := newDialogFrames(t, surface)
+			s.rt.mu.Lock()
+			s.rt.agents["one"].adhoc = adhoc
+			s.rt.mu.Unlock()
+			s.hook("PreToolUse", tc.asks)
+			s.hook("Notification", asksDialog)
+			s.wantDialog()
+			s.hook(tc.event, tc.body)
+			return s
+		}
+		for end, do := range ends {
+			t.Run(name+", "+end, func(t *testing.T) {
+				t.Parallel()
+				s := beside(t, unwatched, false)
+				s.wantDialog()
+				do(s)
+				s.typed("m1")
+				s.entered("do it")
+			})
+		}
+		t.Run(name+", desk", func(t *testing.T) {
+			t.Parallel()
+			beside(t, watched, false).typed("m1")
+		})
+		t.Run(name+", ad-hoc", func(t *testing.T) {
+			t.Parallel()
+			s := beside(t, unwatched, true)
+			s.rt.mu.Lock()
+			defer s.rt.mu.Unlock()
+			if s.rt.agents["one"].person.asks() {
+				t.Error("the dialog is still open")
+			}
+		})
+	}
+}
+
+// What the person had typed before the dialog is still in the input line after an Enter and an Esc in it.
+func TestADraftOutlivesANotifiedDialogBesideACall(t *testing.T) {
 	s := newDialogFrames(t, unwatched)
+	s.types("half")
 	s.hook("PreToolUse", `"tool_name":"mcp__x__y"`)
 	s.hook("Notification", asksDialog)
-	s.open()
-	s.hook("Stop", beside)
-	s.none()
+	s.types("\r")
+	s.types("\x1b")
+	s.await("the draft holds it", func() bool {
+		res, _ := s.rt.Say("one", "m1", "do it")
+		return res.Reason == apigen.AgentTurnResultReasonDraft.String()
+	})
 }
 
 // A dialog that has ended is not told to a new connection by its own Notification.

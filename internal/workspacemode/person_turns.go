@@ -40,7 +40,7 @@ type personTurns struct {
 	// True: it did. A turn that starts or ends beside it says nothing about it.
 	asking map[string]bool
 	before inputLine // when the first of those dialogs opened
-	dialog bool      // one that only a Notification told of, seconds after it opened
+	dialog bool      // one that only a Notification told of, seconds after it opened; whose it is, is not known
 	shown  shownDialogs
 
 	idle       bool      // the turn of the main conversation has ended
@@ -226,7 +226,7 @@ func (r *AgentRuntime) interruptedLocked(agent *runtimeAgent, commandID string) 
 	if !main && !p.dialog {
 		return
 	}
-	if main && !open && r.registry.OnlyInterrupted(commandID) {
+	if main && !open && !p.dialog && r.registry.OnlyInterrupted(commandID) {
 		r.registry.MarkDraft(commandID, false) // the Esc interrupted a call and left no text
 	}
 	r.askedLocked(p, commandID, "")
@@ -312,13 +312,16 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		if hook.Notification != "permission_prompt" && hook.Notification != "elicitation_dialog" {
 			return
 		}
-		// Where the harness denies its questions, no hook names the conversation of a dialog that comes.
-		p.shown.notified(len(p.asking) == 0 || !agent.adhoc && deniesPrompts(agent.surface))
+		// Where the harness denies its questions, no hook names the conversation of a dialog that comes. An
+		// announced call is no likelier to have it than any other, so its end says nothing (qits-5604).
+		anyone := len(p.asking) == 0 || !agent.adhoc && deniesPrompts(agent.surface)
+		p.shown.notified(anyone)
 		if p.dialogOpen() {
 			return
 		}
-		if p.dialog = len(p.asking) == 0; p.dialog {
-			p.before = r.inputLineLocked(p, commandID)
+		if anyone {
+			p.dialog, p.before = true, r.inputLineLocked(p, commandID)
+			return
 		}
 		for id := range p.asking {
 			r.asksLocked(p, commandID, id, true)

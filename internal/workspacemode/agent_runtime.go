@@ -68,7 +68,8 @@ type AgentStartRequest struct {
 	Adhoc bool
 	// InstructionID makes Instruction a message with an id, as Say has it.
 	InstructionID string
-	// SessionName is what the host calls an ad-hoc agent's session (qits-5063); "" keeps the name.
+	// SessionName is what the host calls the session of an ad-hoc (qits-5063) or a standing agent (qits-5619);
+	// "" keeps the name.
 	SessionName string
 	// Projects are the slugs of other projects in which the agent needs a worktree (qits-5430). None that
 	// it has already goes when it is not among them.
@@ -224,7 +225,7 @@ type runtimeAgent struct {
 	unconfirmed   bool   // it was logged that nothing confirms this harness's messages
 	lastGoal      string // the platform's last one that was typed, to tell it from a person's
 	personGoal    string // the command in which the person set a goal
-	// sessionName is what an ad-hoc agent's session has to be called, "" when the host said nothing.
+	// sessionName is what the session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
 	carriedName string
@@ -505,7 +506,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	}
 	agent.standing = req.Standing
 	agent.adhoc = req.Adhoc
-	if name := codingagents.SessionName(req.SessionName); req.Adhoc && name != "" {
+	if name := codingagents.SessionName(req.SessionName); (req.Adhoc || req.Standing) && name != "" {
 		agent.sessionName = name
 	}
 	agent.workID = req.WorkID
@@ -560,6 +561,9 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 
 	if agent.launch == nil || ((agentCredential(agent.env) != prevCred || directory != prevDir) && r.runningLocked(agent) == nil) {
 		agent.launch = r.factory(r.seatFor(agent, req.Entity))
+	}
+	if !req.Adhoc && agent.sessionName != "" {
+		go agent.launch.StoreName(agent.sessionName)() // stored now, so a launch has it; the rename needs r.mu
 	}
 	if req.Entity != nil {
 		go agent.launch.StoreEntity("", "", *req.Entity)() // the rename needs r.mu
