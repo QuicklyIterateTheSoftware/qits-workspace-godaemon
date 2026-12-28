@@ -1,8 +1,11 @@
 package workspacemode
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -22,10 +25,10 @@ func TestTranscriptShipperChunkingSidechainsAndResync(t *testing.T) {
 	}
 
 	nowMS := int64(1000)
-	var chunks []TranscriptChunk
+	var got []string
 	shipper := NewTranscriptShipperWithLimits(
 		func(c TranscriptChunk) bool {
-			chunks = append(chunks, c)
+			got = append(got, fmt.Sprintf("%s@%d:%s", V(c.File), c.Offset, c.Data))
 			return true
 		},
 		func() int64 { return nowMS },
@@ -33,6 +36,18 @@ func TestTranscriptShipperChunkingSidechainsAndResync(t *testing.T) {
 		12,
 		1024,
 	)
+	expect := func(want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Fatalf("got  %q\nwant %q", got, want)
+		}
+		got = nil
+	}
+	answer := func(file string, size int64) bool {
+		return shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(file), Size: size})
+	}
+	const side = "subagents/agent-a1.jsonl"
+	ask := func(file string) string { return fmt.Sprintf("%s@%d:", file, int64(math.MaxInt64)) }
 
 	prompt := shipper.Observe(AgentActivity{
 		AgentID:        S("agent-1"),
@@ -46,56 +61,58 @@ func TestTranscriptShipperChunkingSidechainsAndResync(t *testing.T) {
 		t.Fatal("expected Stop to request prompt poll")
 	}
 
-	// First poll ships one chunk per fresh cursor.
+	// Nothing but the question goes out before the host's word, and it is not repeated at each poll.
 	shipper.Poll()
-	if len(chunks) != 2 {
-		t.Fatalf("expected 2 initial chunks (main + sidechain), got %d: %+v", len(chunks), chunks)
-	}
-	if V(chunks[0].File) != TranscriptMain || chunks[0].Offset != 0 || chunks[0].Data != "{\"n\":1}\n" {
-		t.Fatalf("unexpected main chunk: %+v", chunks[0])
-	}
-	if V(chunks[1].File) != "subagents/agent-a1.jsonl" || chunks[1].Data != "{\"sub\":1}\n" {
-		t.Fatalf("unexpected sidechain chunk: %+v", chunks[1])
-	}
-
-	// Second poll ships the next complete line, still holding the partial tail.
 	shipper.Poll()
-	if len(chunks) != 3 || chunks[2].Offset != 8 || chunks[2].Data != "{\"n\":2}\n" {
-		t.Fatalf("unexpected second main chunk: %+v", chunks)
+	expect(ask(TranscriptMain), ask(side))
+	if !answer(TranscriptMain, 0) || !answer(side, 0) {
+		t.Fatal("there is something to send")
 	}
+	// Whole lines only: the partial tail is held.
+	shipper.Poll()
+	expect("subagents/agent-a1.jsonl@0:{\"sub\":1}\n", "main@0:{\"n\":1}\n", "main@8:{\"n\":2}\n")
 
-	// Finish partial line.
+	// A line longer than a chunk is split once it is complete.
 	f, err := os.OpenFile(mainPath, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = f.WriteString(":true}\n")
 	_ = f.Close()
-
-	// Resync back to 8, then verify stale resync <= 8 is ignored until Connected().
-	// maxChunkBytes=12 splits the 17-byte complete line {"partial":true}\n into 12 + 5 bytes.
-	shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(TranscriptMain), Size: 8})
-	shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(TranscriptMain), Size: 0})
 	shipper.Poll()
-	if len(chunks) != 6 ||
-		chunks[3].Offset != 8 || chunks[3].Data != "{\"n\":2}\n" ||
-		chunks[4].Offset != 16 || chunks[4].Data != "{\"partial\":t" ||
-		chunks[5].Offset != 28 || chunks[5].Data != "rue}\n" {
-		t.Fatalf("expected resync to 8, stale 0 ignored, and oversized line split, got %+v", chunks[3:])
-	}
+	expect("main@16:{\"partial\":t", "main@28:rue}\n")
 
-	// Connected() clears remembered resync so 0 is accepted again.
+	// The host names less than was sent: only the answer to a second question is believed.
+	if answer(TranscriptMain, 8) || answer(TranscriptMain, 8) {
+		t.Fatal("an answer that may be old must not send anything")
+	}
+	shipper.Poll()
+	expect()
+	nowMS += transcriptAskWait.Milliseconds()
+	shipper.Poll()
+	expect(ask(TranscriptMain))
+	answer(TranscriptMain, 8)
+	shipper.Poll()
+	expect("main@8:{\"n\":2}\n", "main@16:{\"partial\":t", "main@28:rue}\n")
+
+	// What was not confirmed is asked for after a new connection, and only what is missing is sent.
+	answer(side, 10)
 	shipper.Connected()
-	shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(TranscriptMain), Size: 0})
 	shipper.Poll()
-	if len(chunks) != 7 || chunks[6].Offset != 0 {
-		t.Fatalf("expected reconnect resync to 0, got %+v", chunks[6:])
-	}
+	expect(ask(TranscriptMain))
+	answer(TranscriptMain, 28)
+	shipper.Poll()
+	expect("main@28:rue}\n")
 
-	// Eviction after linger once ended and drained.
-	shipper.Resync(TranscriptResync{SessionID: S("sess-1"), File: S(TranscriptMain), Size: transcriptSizeOf(mainPath)})
+	// An ended session stays until the host has confirmed all of it.
 	shipper.CommandEnded("cmd-1")
 	nowMS += TranscriptEndedLinger.Milliseconds() + 1
+	shipper.Poll()
+	expect(ask(TranscriptMain))
+	if shipper.SessionCount() != 1 {
+		t.Fatal("forgotten before the host confirmed it")
+	}
+	answer(TranscriptMain, transcriptSizeOf(mainPath))
 	shipper.Poll()
 	if shipper.SessionCount() != 0 {
 		t.Fatalf("expected ended drained session evicted, got %d", shipper.SessionCount())
@@ -172,6 +189,7 @@ func TestTranscriptShipperResolvesAgyPerLaunchSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	shipper.Resync(TranscriptResync{SessionID: S(sid), File: S(TranscriptMain), Size: 0})
 	shipper.Poll()
 	if len(chunks) != 1 || V(chunks[0].SessionID) != sid || chunks[0].Data != "{\"step_index\":1,\"type\":\"USER_INPUT\"}\n" {
 		t.Fatalf("expected AGY transcript shipped from resolved sharedHome path after temp home removal, got %+v", chunks)

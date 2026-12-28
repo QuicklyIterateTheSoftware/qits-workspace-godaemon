@@ -166,6 +166,11 @@ func (cs *ControlSocket) Connected() bool {
 	return cs.client.Connected()
 }
 
+// QueueLen is the number of frames that wait to be written.
+func (cs *ControlSocket) QueueLen() int {
+	return cs.client.QueueLen()
+}
+
 // TunnelManager returns the underlying reverse tunnel Manager.
 func (cs *ControlSocket) TunnelManager() *tunnel.Manager {
 	return cs.tunnels
@@ -302,7 +307,8 @@ func (cs *ControlSocket) onMessage(raw []byte) {
 		}
 	case TranscriptResync:
 		if cs.handlers.OnResync != nil {
-			go cs.handlers.OnResync(m)
+			// Not in a goroutine: the shipper needs the answers in their order.
+			cs.handlers.OnResync(m)
 		}
 	default:
 		cs.logger.Debug("workspace-daemon received unhandled control frame", "type", msg.Type())

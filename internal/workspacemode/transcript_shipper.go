@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,22 +18,61 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/redact"
 )
 
-// TranscriptShipper defaults matching Java's TranscriptShipper.
+// TranscriptShipper defaults.
 const (
 	DefaultTranscriptMaxChunkBytes = 128 * 1024
-	DefaultTranscriptPollBudget    = int64(2 * 1024 * 1024)
-	TranscriptEndedLinger          = 5 * time.Minute
-	TranscriptEndedRetention       = 24 * time.Hour
+	// DefaultTranscriptPollBudget is the most data sent in one transcriptBudgetPeriod, over all files.
+	DefaultTranscriptPollBudget = int64(2 * 1024 * 1024)
+	TranscriptEndedLinger       = 5 * time.Minute
+	TranscriptEndedRetention    = 24 * time.Hour
 )
 
+const (
+	// transcriptAskOffset is the offset of a question: no file ends there, so the host appends nothing and
+	// answers with the size it holds. Every host does, it is its answer to a chunk at a wrong offset.
+	transcriptAskOffset = math.MaxInt64
+	// transcriptWindow is how much of one file is sent before the host must have confirmed it.
+	transcriptWindow = int64(1024 * 1024)
+	// transcriptBudgetPeriod is the time the poll budget is for, however often Poll is called.
+	transcriptBudgetPeriod = 3 * time.Second
+	// transcriptAskWait is how long an answer is waited for before the question is repeated. It doubles up
+	// to transcriptAskMaxWait. Without an answer nothing but the question is ever sent.
+	transcriptAskWait    = 5 * time.Second
+	transcriptAskMaxWait = 5 * time.Minute
+	// transcriptConfirmAfter is how long a file rests before the host is asked whether it has the end of it.
+	transcriptConfirmAfter = 30 * time.Second
+)
+
+// transcriptCursor is what the daemon knows of one file at the host. Data is sent only from a known
+// position and never while a question is open, so a lost, late or repeated answer cannot start a flood.
 type transcriptCursor struct {
-	path          string
-	position      int64
-	fresh         bool
-	hasLastResync bool
-	lastResync    int64
-	shrunkLogged  bool
-	malformedLog  bool
+	path string
+	// known tells that position comes from the host's word.
+	known bool
+	// position is the next byte to send, confirmed the size the host last named.
+	position, confirmed int64
+	sentAt              int64
+
+	// asking: a question is open since askedAt, and is repeated after wait.
+	asking        bool
+	askedAt, wait int64
+	repeated      bool
+	// doubted: the host named less than was sent. That may be an old answer, so the question is asked again
+	// once no answer has come for wait. The answer to that one is sure, and is gone back to.
+	doubted, sure bool
+
+	shrunkLogged bool
+	malformedLog bool
+}
+
+// setHeld takes size as what the host holds, and closes the question.
+func (c *transcriptCursor) setHeld(size int64) {
+	c.known, c.position, c.confirmed = true, size, size
+	if !c.repeated {
+		c.wait = 0
+	}
+	// After a repeated question wait stays long: the answers to the others are still to come.
+	c.asking, c.repeated, c.doubted, c.sure = false, false, false, false
 }
 
 type transcriptSession struct {
@@ -54,7 +94,7 @@ func newTranscriptSession(sessionID, mainPath string) *transcriptSession {
 		sessionID: sessionID,
 		main:      mainPath,
 		subagents: subagents,
-		files:     map[string]*transcriptCursor{TranscriptMain: {path: mainPath, fresh: true}},
+		files:     map[string]*transcriptCursor{TranscriptMain: {path: mainPath}},
 		fileOrder: []string{TranscriptMain},
 	}
 }
@@ -84,7 +124,7 @@ func (s *transcriptSession) cursor(file string) *transcriptCursor {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	c := &transcriptCursor{path: path, fresh: true}
+	c := &transcriptCursor{path: path}
 	s.files[file] = c
 	s.fileOrder = append(s.fileOrder, file)
 	return c
@@ -138,7 +178,7 @@ func (s *transcriptSession) discoverSidechains() {
 func (s *transcriptSession) drained() bool {
 	for _, file := range s.fileOrder {
 		c := s.files[file]
-		if c.position < transcriptSizeOf(c.path) {
+		if size := transcriptSizeOf(c.path); size > 0 && (!c.known || c.confirmed < size) {
 			return false
 		}
 	}
@@ -148,7 +188,9 @@ func (s *transcriptSession) drained() bool {
 // TranscriptShipper ships agent session transcripts (main and subagent sidechains)
 // as whole-line offset-checked TranscriptChunk frames over the control socket.
 //
-// 1:1 port of Java's TranscriptShipper (qits-1752).
+// The host answers a chunk only when its offset is not the size it holds (TranscriptResync). So the shipper
+// asks for the size of each file before it sends any of it, and again after each transcriptWindow, with an
+// empty chunk at transcriptAskOffset (qits-5659).
 type TranscriptShipper struct {
 	send            func(TranscriptChunk) bool
 	clockMS         func() int64
@@ -159,6 +201,8 @@ type TranscriptShipper struct {
 	redactor        *redact.Redactor
 
 	mu           sync.Mutex
+	budget       int64
+	budgetSince  int64
 	sessions     map[string]*transcriptSession
 	sessionOrder []string
 }
@@ -193,7 +237,9 @@ func NewTranscriptShipperWithLimits(
 		send = func(TranscriptChunk) bool { return false }
 	}
 	if clockMS == nil {
-		clockMS = func() int64 { return time.Now().UnixMilli() }
+		// Monotonic: a clock set back must not stop the questions.
+		start := time.Now()
+		clockMS = func() int64 { return start.UnixMilli() + time.Since(start).Milliseconds() }
 	}
 	normRoots := make([]string, 0, len(roots))
 	for _, r := range roots {
@@ -209,6 +255,8 @@ func NewTranscriptShipperWithLimits(
 		roots:           normRoots,
 		maxChunkBytes:   maxChunkBytes,
 		pollBudgetBytes: pollBudgetBytes,
+		budget:          pollBudgetBytes,
+		budgetSince:     clockMS(),
 		logger:          slog.Default(),
 		sessions:        make(map[string]*transcriptSession),
 	}
@@ -245,7 +293,7 @@ func (ts *TranscriptShipper) Observe(activity AgentActivity) bool {
 	mainPath := ts.validateTranscriptPath(V(activity.TranscriptPath))
 	if mainPath != "" && (sess == nil || sess.main != mainPath) {
 		if sess != nil {
-			ts.logger.Info("transcript moved; shipping from 0", "sessionId", sessionID, "path", mainPath)
+			ts.logger.Info("transcript moved; asking the host for its size", "sessionId", sessionID, "path", mainPath)
 		} else {
 			ts.sessionOrder = append(ts.sessionOrder, sessionID)
 		}
@@ -285,9 +333,8 @@ func (ts *TranscriptShipper) CommandEnded(commandID string) {
 	}
 }
 
-// Resync moves a file's cursor to the size reported by the host, ignoring stale
-// resyncs within a single connection and clamping to the local file size.
-func (ts *TranscriptShipper) Resync(resync TranscriptResync) {
+// Resync takes the host's word on the size it holds of a file. It answers whether there is more to send now.
+func (ts *TranscriptShipper) Resync(resync TranscriptResync) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	sessionID := V(resync.SessionID)
@@ -295,64 +342,146 @@ func (ts *TranscriptShipper) Resync(resync TranscriptResync) {
 	sess, ok := ts.sessions[sessionID]
 	if !ok {
 		ts.logger.Debug("resync for unknown transcript session ignored", "sessionId", sessionID)
-		return
+		return false
 	}
 	cursor := sess.cursor(file)
 	if cursor == nil {
 		ts.logger.Debug("resync for missing transcript file ignored", "sessionId", sessionID, "file", file)
-		return
+		return false
 	}
-	if cursor.hasLastResync && resync.Size <= cursor.lastResync {
-		return
+	if cursor.known && resync.Size < cursor.position && !cursor.sure {
+		cursor.asking, cursor.doubted = true, true
+		cursor.askedAt = ts.clockMS()
+		cursor.wait = max(cursor.wait, transcriptAskWait.Milliseconds())
+		return false
 	}
 	local := transcriptSizeOf(cursor.path)
-	if resync.Size > local {
-		ts.logger.Warn("host transcript exceeds local file; clamping to EOF", "reason", daemonlog.TranscriptBehind,
+	if resync.Size > local && !cursor.shrunkLogged {
+		ts.logger.Warn("host transcript exceeds local file; waiting for growth", "reason", daemonlog.TranscriptBehind,
 			"sessionId", sessionID, "file", file, "hostSize", resync.Size, "localSize", local)
-		cursor.position = local
-		return
+		cursor.shrunkLogged = true
 	}
-	cursor.position = resync.Size
-	cursor.lastResync = resync.Size
-	cursor.hasLastResync = true
+	cursor.setHeld(resync.Size)
+	return resync.Size < local
 }
 
-// Connected marks every cursor fresh (one chunk per poll until resync) and
-// clears remembered resync sizes after a (re)connect.
+// Connected forgets, after a (re)connect, the questions of the old connection and the position of each file
+// with bytes the host has not confirmed: they may be lost with that connection.
 func (ts *TranscriptShipper) Connected() {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	for _, sess := range ts.sessions {
 		for _, c := range sess.files {
-			c.fresh = true
-			c.hasLastResync = false
-			c.lastResync = 0
+			c.known = c.known && !c.asking && c.confirmed == c.position
+			c.asking, c.repeated, c.doubted, c.sure, c.wait = false, false, false, false, 0
 		}
 	}
 }
 
-// Poll ships new whole-line chunks across all known sessions up to the poll budget
-// and evicts ended sessions past linger/retention windows.
+// transcriptReady is a file with bytes to send from a known position.
+type transcriptReady struct {
+	sess   *transcriptSession
+	file   string
+	cursor *transcriptCursor
+	size   int64
+}
+
+// Poll asks the host for the sizes that are not known, ships new whole-line chunks across all known sessions
+// up to the budget, and evicts ended sessions past linger/retention windows. The file with the least to send
+// goes first, so the new lines of a live session do not wait behind old files.
 func (ts *TranscriptShipper) Poll() {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	now := ts.clockMS()
-	budget := ts.pollBudgetBytes
-	open := true
+	if ts.budget == ts.pollBudgetBytes || now-ts.budgetSince >= transcriptBudgetPeriod.Milliseconds() {
+		ts.budget, ts.budgetSince = ts.pollBudgetBytes, now
+	}
+	ts.shipLocked(now)
+	ts.evictLocked(now)
+}
+
+func (ts *TranscriptShipper) shipLocked(now int64) {
+	var ready []transcriptReady
 	for _, sid := range ts.sessionOrder {
-		if !open || budget <= 0 {
-			break
-		}
 		sess := ts.sessions[sid]
 		sess.discoverSidechains()
 		for _, file := range sess.fileOrder {
-			if !ts.shipFileLocked(sess, file, sess.files[file], &budget) {
-				open = false
-				break
+			f := transcriptReady{sess: sess, file: file, cursor: sess.files[file]}
+			f.size = transcriptSizeOf(f.cursor.path)
+			if !ts.askLocked(f, now) {
+				return
+			}
+			if !f.cursor.known || f.cursor.asking {
+				continue
+			}
+			if f.cursor.position > f.size && !f.cursor.shrunkLogged {
+				ts.logger.Warn("transcript shrank below shipped offset; waiting for growth", "reason", daemonlog.TranscriptBehind,
+					"sessionId", sid, "file", file, "position", f.cursor.position, "size", f.size)
+				f.cursor.shrunkLogged = true
+			}
+			if f.cursor.position < f.size {
+				ready = append(ready, f)
 			}
 		}
 	}
-	ts.evictLocked(now)
+	sort.SliceStable(ready, func(i, j int) bool {
+		return ready[i].size-ready[i].cursor.position < ready[j].size-ready[j].cursor.position
+	})
+	for _, f := range ready {
+		if !ts.shipFileLocked(f, now) || !ts.askLocked(f, now) {
+			return
+		}
+	}
+}
+
+// askLocked asks the host for the size it holds of a file, when that is due. False when the frame could not
+// be sent.
+func (ts *TranscriptShipper) askLocked(f transcriptReady, now int64) bool {
+	c := f.cursor
+	if c.asking {
+		if now-c.askedAt < c.wait {
+			return true
+		}
+	} else {
+		unconfirmed := c.position - c.confirmed
+		switch {
+		case !c.known && f.size > 0:
+		case c.known && unconfirmed >= transcriptWindow:
+		case c.known && unconfirmed > 0 && now-c.sentAt >= transcriptConfirmAfter.Milliseconds():
+		default:
+			return true
+		}
+	}
+	if !ts.send(f.chunk(transcriptAskOffset, "")) {
+		return false
+	}
+	switch {
+	case !c.asking:
+		c.asking = true
+		c.wait = max(c.wait, transcriptAskWait.Milliseconds())
+	case c.doubted:
+		c.repeated, c.doubted, c.sure = true, false, true
+	default:
+		c.repeated = true
+		c.wait = min(2*c.wait, transcriptAskMaxWait.Milliseconds())
+	}
+	c.askedAt = now
+	return true
+}
+
+func (f transcriptReady) chunk(offset int64, data string) TranscriptChunk {
+	var agentID *string
+	if f.sess.agentID != "" {
+		agentID = S(f.sess.agentID)
+	}
+	return TranscriptChunk{
+		AgentID:   agentID,
+		CommandID: S(f.sess.commandID),
+		SessionID: S(f.sess.sessionID),
+		File:      S(f.file),
+		Offset:    offset,
+		Data:      data,
+	}
 }
 
 // SessionCount returns the number of tracked sessions.
@@ -362,55 +491,27 @@ func (ts *TranscriptShipper) SessionCount() int {
 	return len(ts.sessions)
 }
 
-func (ts *TranscriptShipper) shipFileLocked(
-	sess *transcriptSession,
-	file string,
-	cursor *transcriptCursor,
-	budget *int64,
-) bool {
-	once := cursor.fresh
-	cursor.fresh = false
-	size := transcriptSizeOf(cursor.path)
-	if cursor.position > size {
-		if !cursor.shrunkLogged {
-			ts.logger.Warn("transcript shrank below shipped offset; waiting for growth", "reason", daemonlog.TranscriptBehind,
-				"sessionId", sess.sessionID, "file", file, "position", cursor.position, "size", size)
-			cursor.shrunkLogged = true
-		}
-		return true
-	}
-	for cursor.position < size && *budget > 0 {
-		slice, err := ts.nextSlice(cursor.path, cursor.position, size)
+// shipFileLocked sends a file up to its window and the budget. False when a frame could not be sent.
+func (ts *TranscriptShipper) shipFileLocked(f transcriptReady, now int64) bool {
+	cursor := f.cursor
+	for cursor.position < f.size && ts.budget > 0 && cursor.position-cursor.confirmed < transcriptWindow {
+		slice, err := ts.nextSlice(cursor.path, cursor.position, f.size)
 		if err != nil {
 			ts.logger.Debug("could not read transcript", "path", cursor.path, "err", err)
 			return true
 		}
-		if slice == nil {
+		if len(slice) == 0 {
 			return true
 		}
 		slice = ts.holdBackPartialSecret(slice)
-		var agentID *string
-		if sess.agentID != "" {
-			agentID = S(sess.agentID)
-		}
 		// Redaction is length-preserving, so Offset and the cursor stay on raw bytes.
 		data := ts.redactor.String(decodeUTF8(slice, cursor, ts.logger))
-		chunk := TranscriptChunk{
-			AgentID:   agentID,
-			CommandID: S(sess.commandID),
-			SessionID: S(sess.sessionID),
-			File:      S(file),
-			Offset:    cursor.position,
-			Data:      data,
-		}
-		if !ts.send(chunk) {
+		if !ts.send(f.chunk(cursor.position, data)) {
 			return false
 		}
 		cursor.position += int64(len(slice))
-		*budget -= int64(len(slice))
-		if once {
-			return true
-		}
+		cursor.sentAt = now
+		ts.budget -= int64(len(slice))
 	}
 	return true
 }
@@ -501,7 +602,8 @@ func (ts *TranscriptShipper) evictLocked(nowMS int64) {
 		}
 		elapsed := nowMS - sess.endedAt
 		if elapsed >= TranscriptEndedRetention.Milliseconds() {
-			if !sess.drained() {
+			// A session of no agent, such as a sign-in terminal, is one the host never answers for.
+			if !sess.drained() && sess.agentID != "" {
 				ts.logger.Warn("forgetting ended transcript session with unshipped bytes", "reason", daemonlog.TranscriptUnfinished, "sessionId", sid)
 			}
 			delete(ts.sessions, sid)
