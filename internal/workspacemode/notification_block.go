@@ -29,7 +29,7 @@ func (r *AgentRuntime) BlockNotifications(commandID string, block bool) {
 	}
 	agent.notificationsBlocked = block
 	r.writeMetadata(agent)
-	r.logger.Info("the person changed whether messages are held", "agentId", agent.agentID, "commandId", commandID, "blocked", block)
+	r.logger.Info("the person changed whether messages are held", "agentId", agent.agentID, "commandId", commandID, "held", block)
 	go r.typeHeld(agent) // or erases what is left of one
 }
 
