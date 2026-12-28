@@ -13,7 +13,7 @@ import (
 // signInAgy puts a login that works on the credential volume mount.
 func signInAgy(t *testing.T, mount string) {
 	t.Helper()
-	writeAgyLogin(t, mount, `{"token":{"access_token":"a","refresh_token":"r"}}`)
+	writeAgyLogin(t, mount, `{"auth_method":"consumer","token":{"access_token":"a","refresh_token":"r"}}`)
 }
 
 func writeAgyLogin(t *testing.T, mount, file string) {
@@ -36,13 +36,16 @@ func TestAnAntigravityLoginCountsOnlyWhileItWorks(t *testing.T) {
 	}{
 		"none":                    {"", false, "Nobody has signed in"},
 		"valid":                   {`{"auth_method":"x","token":{"access_token":"a","expires_in":3599,"expiry":"` + future + `"}}`, true, "Signed in"},
-		"expired":                 {`{"token":{"access_token":"a","expiry":"` + past + `"}}`, false, "expired at"},
-		"expired, with a refresh": {`{"token":{"access_token":"a","refresh_token":"r","expiry":"` + past + `"}}`, true, "Signed in"},
-		"expired, flat":           {`{"access_token":"a","expiry":"` + past + `"}`, false, "expired at"},
-		"without an expiry":       {`{"token":{"access_token":"a"}}`, true, "Signed in"},
-		"held by qits-egress":     {`{"token":{"access_token":"` + ClaudeEgressPlaceholderToken + `","expiry":"` + past + `"}}`, true, "Signed in"},
-		"without a token":         {`{"token":{}}`, false, "holds no token"},
-		"cut off in the middle":   {`{"token":{"access_`, false, "cannot be read"},
+		"expired":                 {`{"auth_method":"consumer","token":{"access_token":"a","expiry":"` + past + `"}}`, false, "expired at"},
+		"expired, with a refresh": {`{"auth_method":"consumer","token":{"access_token":"a","refresh_token":"r","expiry":"` + past + `"}}`, true, "Signed in"},
+		"flat":                    {`{"auth_method":"consumer","access_token":"a","refresh_token":"r"}`, false, "does not read"},
+		"without an auth_method":  {`{"token":{"access_token":"a","refresh_token":"r"}}`, false, "does not read"},
+		"a stand-in of another":   {`{"auth_method":"gcp","token":{"access_token":"` + ClaudeEgressPlaceholderToken + `"}}`, false, "does not read"},
+		"a real one of another":   {`{"auth_method":"gcp","token":{"access_token":"a","refresh_token":"r"}}`, true, "Signed in"},
+		"without an expiry":       {`{"auth_method":"consumer","token":{"access_token":"a"}}`, true, "Signed in"},
+		"held by qits-egress":     {`{"auth_method":"consumer","token":{"access_token":"` + ClaudeEgressPlaceholderToken + `","expiry":"` + past + `"}}`, true, "Signed in"},
+		"without a token":         {`{"auth_method":"consumer","token":{}}`, false, "holds no token"},
+		"cut off in the middle":   {`{"auth_method":"consumer","token":{"access_`, false, "cannot be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mount := t.TempDir()

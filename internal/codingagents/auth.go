@@ -128,13 +128,18 @@ type agyToken struct {
 	Expiry       time.Time `json:"expiry"`
 }
 
+// agyStandInAuthMethod is the only auth_method with which agy takes a stand-in, which holds nothing but the token. agy
+// starts signed out with another one, without one, and with a token that is not nested (seen with agy 1.6.4, qits-5626).
+const agyStandInAuthMethod = "consumer"
+
 // agyLogin tells whether agy can work with the token file raw at now, and if not, why. A token with a
 // refresh token works on after its expiry, and so does the placeholder of a login that qits-egress
 // holds, whatever its expiry says (qits-5265). One without an expiry does not expire.
 func agyLogin(raw []byte, now time.Time) (bool, string) {
 	var file struct {
 		agyToken
-		Token *agyToken `json:"token"`
+		AuthMethod string    `json:"auth_method"`
+		Token      *agyToken `json:"token"`
 	}
 	if json.Unmarshal(raw, &file) != nil {
 		return false, "The Antigravity login on the shared credential volume cannot be read."
@@ -143,7 +148,11 @@ func agyLogin(raw []byte, now time.Time) (bool, string) {
 	if file.Token != nil {
 		token = *file.Token
 	}
+	standIn := token.AccessToken == ClaudeEgressPlaceholderToken || token.RefreshToken == ClaudeEgressPlaceholderToken
 	switch {
+	case (token.AccessToken != "" || token.RefreshToken != "") &&
+		(file.Token == nil || file.AuthMethod == "" || (standIn && file.AuthMethod != agyStandInAuthMethod)):
+		return false, "The Antigravity login on the shared credential volume is in a form that Antigravity does not read."
 	case token.RefreshToken != "" || token.AccessToken == ClaudeEgressPlaceholderToken:
 		return true, ""
 	case token.AccessToken == "":

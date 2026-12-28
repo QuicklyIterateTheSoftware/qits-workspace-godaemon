@@ -325,7 +325,7 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 	}
 	agyLogin := filepath.Join(fx.claudeMount, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	if err := errors.Join(os.MkdirAll(filepath.Dir(agyLogin), 0o700),
-		os.WriteFile(agyLogin, []byte(`{"token":{"access_token":"a","refresh_token":"r"}}`), 0o600)); err != nil {
+		os.WriteFile(agyLogin, []byte(`{"auth_method":"consumer","token":{"access_token":"a","refresh_token":"r"}}`), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	auth := codingagents.NewAgentAuthStatus(procs, fx.claudeMount, fx.tmp)

@@ -434,6 +434,8 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
     conversation's last `Stop` comes just before that, and no other follows. Then it counts as idle 2 seconds
     later, if no turn has begun. If no subagent works, as its own hooks tell, it is a command, which counts for
     the grace time of a shell only.
+- A login that Antigravity does not read counts as none, so nothing is started on it (`agyLogin`, qits-5626): a token
+  that is not nested, no `auth_method`, or in a stand-in of qits-egress another one than `consumer`.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
