@@ -880,7 +880,7 @@ paths:
       tags: [agent worktrees]
       operationId: setAgentSessionName
       x-qits-any-caller: The container's one API token. It carries no roles.
-      summary: Set what an ad-hoc agent's session is called (qits-5063).
+      summary: Set what the session of an ad-hoc or a standing agent is called (qits-5063, qits-5619).
       description: |
         A running Claude Code session gets the name as a typed `/rename`, as soon as it is idle at an
         empty prompt without an open dialog and no turn waits. Only the newest name waits. Nothing is
@@ -911,7 +911,7 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "404": {$ref: "#/components/responses/NoSuchAgent"}
         "409":
-          description: The agent is not an ad-hoc agent.
+          description: The agent is neither an ad-hoc nor a standing agent.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -2586,7 +2586,7 @@ components:
         sessionName:
           type: string
           description: |
-            What an ad-hoc agent's session is called, as on `POST …/session-name`. A launch uses it; a
+            What the session of an ad-hoc or a standing agent is called, as on `POST …/session-name`. A launch uses it; a
             running session gets it as that route says. Left out, the agent keeps the name it has.
         projects:
           type: array

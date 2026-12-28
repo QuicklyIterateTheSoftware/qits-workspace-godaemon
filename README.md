@@ -359,6 +359,11 @@ it as `/rename <name>`, under the rules for a notice to a person: only at an idl
 after a notice that waits. An Antigravity launch carries no name, so there the first one is typed too, and also a
 work agent's (qits-5312): after the first hook, which comes with the first prompt. A chat has no such command.
 
+A standing agent gets a name by the same two ways (qits-5619); qits-workspaces sends one for a worker, as `1/12 worker-5`.
+Its launch service types it, as a work agent's name: at the end of a turn or while it is idle, never into a draft or
+a dialog. After a resume it is typed once more, as the session may have kept its old name. With an opening prompt
+that is at the end of its turn: a `/rename` typed while the prompt is taken in can be lost.
+
 ## A new conversation in place
 
 An agent that is never done, as the delivery desk's, gets a new, empty session without a new agent (qits-5513).

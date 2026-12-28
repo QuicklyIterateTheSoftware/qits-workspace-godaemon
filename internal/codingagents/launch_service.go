@@ -80,6 +80,9 @@ type interactiveName struct {
 	carried    string
 	pending    string
 	state      string
+	// opening: the launch gave a first prompt whose turn has not begun. The harness says that it is idle just
+	// before that, and a /rename typed then can be lost (qits-5619).
+	opening bool
 }
 
 // PinnedSession holds a launch's pre-generated command id and optional initial session ref.
@@ -119,6 +122,7 @@ type AgentLaunchService struct {
 
 	mu                    sync.Mutex
 	entities              map[string]sessionEntity
+	hostName              string // the host's own name for the container's sessions, "" for that of the entity
 	renameableChats       map[string]chatName
 	namedAtSpawn          map[string]string
 	renameableInteractive map[string]*interactiveName
@@ -190,6 +194,21 @@ func (s *AgentLaunchService) StoreEntity(key, qualifiedID string, facts EntityFa
 		id = qualifiedID
 	}
 	s.entities[ek] = sessionEntity{id: id, facts: facts}
+	s.mu.Unlock()
+	return s.renaming(ek)
+}
+
+// StoreName sets the host's own name for the sessions, which counts before the entity's (qits-5619). As with
+// StoreEntity its caller renames.
+func (s *AgentLaunchService) StoreName(name string) (rename func() int) {
+	s.mu.Lock()
+	s.hostName = name
+	s.mu.Unlock()
+	return s.renaming(containerEntityKey)
+}
+
+func (s *AgentLaunchService) renaming(ek string) func() int {
+	s.mu.Lock()
 	chats := make(map[string]chatName, len(s.renameableChats))
 	maps.Copy(chats, s.renameableChats)
 	interactives := make(map[string]*interactiveName, len(s.renameableInteractive))
@@ -271,6 +290,9 @@ func (s *AgentLaunchService) OnActivity(commandID, state string) {
 		return
 	}
 	sess.mu.Lock()
+	if word == "BUSY" {
+		sess.opening = false
+	}
 	sess.state = word
 	sess.mu.Unlock()
 	s.deliverRename(commandID, sess)
@@ -291,7 +313,7 @@ func (s *AgentLaunchService) retarget(commandID string, sess *interactiveName) b
 func (s *AgentLaunchService) deliverRename(commandID string, sess *interactiveName) bool {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if sess.pending == "" || sess.state != "IDLE" {
+	if sess.pending == "" || sess.state != "IDLE" || sess.opening {
 		return true
 	}
 	switch s.commands.SendKeystrokesUnlessDraft(commandID, RenameCommand+sess.pending) {
@@ -494,8 +516,12 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 			entityKey:  entityKey,
 			surfaceKey: surface.String(),
 			carried:    rendered.Record.RemoteControlName,
+			opening:    prompt != "",
 		}
 		s.mu.Lock()
+		if s.hostName != "" && req.ResumeSessionID != "" {
+			tracked.carried = "" // a resumed session may keep the name it had, so the new one is typed too
+		}
 		s.renameableInteractive[pinned.CommandID] = tracked
 		s.mu.Unlock()
 	}
@@ -989,8 +1015,11 @@ func (s *AgentLaunchService) remoteName(pinned PinnedSession, entityKey, surface
 
 func (s *AgentLaunchService) sessionName(entityKey, surfaceKey string) string {
 	s.mu.Lock()
-	known := s.entities[entityKey]
+	known, host := s.entities[entityKey], s.hostName
 	s.mu.Unlock()
+	if entityKey == containerEntityKey && host != "" {
+		return host
+	}
 	id := known.id
 	if entityKey == containerEntityKey && id == "" {
 		if s.defaults != nil {

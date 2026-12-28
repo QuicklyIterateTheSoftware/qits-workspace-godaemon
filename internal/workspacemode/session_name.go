@@ -14,6 +14,9 @@ import (
 // newest name replaces one that still waits. A name is no message: it is never held, said or taken,
 // it starts no harness, and neither Claude Code nor Antigravity sends a hook for a `/rename`, so nothing
 // waits for one. An Antigravity launch carries no name, so there it is typed after a start too (qits-5312).
+//
+// A standing agent, as a worker, gets a name in the same way (qits-5619). Nobody shares its terminal, so its
+// launch service types it, as it does the name of a work agent.
 
 // SetSessionName sets what the agent's session is called, and answers the name as it is used.
 func (r *AgentRuntime) SetSessionName(agentID, name string) (string, error) {
@@ -23,14 +26,18 @@ func (r *AgentRuntime) SetSessionName(agentID, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !agent.adhoc {
+	if !agent.adhoc && !agent.standing {
 		return "", newAgentWorktreeError(http.StatusConflict,
-			"Only an ad-hoc agent's session gets a name; another one is named for its work item")
+			"Only the session of an ad-hoc or a standing agent gets a name; another one is named for its work item")
 	}
 	if name = codingagents.SessionName(name); name == "" {
 		return "", newAgentWorktreeError(http.StatusBadRequest, "name must not be blank")
 	}
 	agent.sessionName = name
+	if !agent.adhoc {
+		go agent.launch.StoreName(name)() // the rename needs r.mu
+		return name, nil
+	}
 	r.renameSoonLocked(agent)
 	return name, nil
 }

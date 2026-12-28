@@ -234,7 +234,7 @@ func TestWhatHasNoNameToSet(t *testing.T) {
 		{http.MethodPost, "ended", `{}`, 400, "name is required"},
 		{http.MethodPost, "ended", `{`, 400, ""},
 		{http.MethodGet, "ended", ``, 405, ""},
-		{http.MethodPost, "work", `{"name":"a"}`, 409, "Only an ad-hoc agent"},
+		{http.MethodPost, "work", `{"name":"a"}`, 409, "Only the session of an ad-hoc"},
 		{http.MethodPost, "nobody", `{"name":"a"}`, 404, ""},
 	} {
 		w := httptest.NewRecorder()
