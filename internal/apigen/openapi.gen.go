@@ -2575,7 +2575,7 @@ func SetAgentSessionName404(body Error) SetAgentSessionNameAnswer {
 	return SetAgentSessionNameAnswer{apicall.JSON(404, body)}
 }
 
-// SetAgentSessionName409 answers 409. The agent is not an ad-hoc agent.
+// SetAgentSessionName409 answers 409. The agent is neither an ad-hoc nor a standing agent.
 func SetAgentSessionName409(body Error) SetAgentSessionNameAnswer {
 	return SetAgentSessionNameAnswer{apicall.JSON(409, body)}
 }
@@ -3331,7 +3331,7 @@ type AgentWorktreesEndpoints interface {
 	// Mark an agent's entity BLOCKED or not, keeping its title and status.
 	SetAgentBlocked(ctx context.Context, call SetAgentBlockedCall) (SetAgentBlockedAnswer, error)
 	// SetAgentSessionName answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/session-name.
-	// Set what an ad-hoc agent's session is called (qits-5063).
+	// Set what the session of an ad-hoc or a standing agent is called (qits-5063, qits-5619).
 	SetAgentSessionName(ctx context.Context, call SetAgentSessionNameCall) (SetAgentSessionNameAnswer, error)
 	// SetAgentProjects answers PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/projects.
 	// Give an agent worktrees in other projects too (qits-5430).
