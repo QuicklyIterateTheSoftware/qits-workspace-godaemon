@@ -398,7 +398,9 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   - Such a session has no `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, and questions of MCP servers
     are cancelled.
   - It has no `PermissionRequest` hook, which would tell of a dialog that never opens. If a dialog comes all
-    the same, the `Notification` hook tells of it, 6 seconds late.
+    the same, the `Notification` hook tells of it, 6 seconds late. Nothing says whose it is, also not a call that
+    was announced and still runs. So messages stay held until an Esc or Ctrl-C, a `Stop` that lists no subagent,
+    a new session or the end of the harness (qits-5604).
 - Each interactive Claude session has the hooks of `withDialogHooks` (`internal/codingagents/claude.go`).
   Claude Code opens a subagent's permission dialog only once the `PermissionRequest` hook was answered, and
   the daemon does not answer while it writes. So nothing is typed into a dialog that has just opened.
