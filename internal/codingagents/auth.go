@@ -111,15 +111,26 @@ func (s *AgentAuthStatus) probeAgy(nobody string) (bool, string) {
 	if strings.TrimSpace(s.claudeMount) == "" {
 		return false, nobody
 	}
-	raw, err := os.ReadFile(filepath.Join(configDirFor(s.claudeMount, apigen.AgentTypeAgy), "antigravity-oauth-token"))
+	dir := configDirFor(s.claudeMount, apigen.AgentTypeAgy)
+	raw, err := os.ReadFile(filepath.Join(dir, "antigravity-oauth-token"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nobody
 	}
 	if err != nil {
 		return false, "The Antigravity login on the shared credential volume cannot be read."
 	}
+	if _, err := os.Lstat(filepath.Join(dir, agyUnifiedSession)); err == nil {
+		// Whether agy takes the unified login that it reads instead is not known here.
+		if held, err := os.Stat(filepath.Join(dir, "antigravity-oauth-token-unified")); err != nil || held.Size() == 0 {
+			return false, "The Antigravity login on the shared credential volume is not looked at, as " + agyUnifiedSession + " lies beside it."
+		}
+	}
 	return agyLogin(raw, time.Now())
 }
+
+// agyUnifiedSession is the empty file that agy leaves beside its token for the newer, unified sign-in. While it is
+// there agy does not read antigravity-oauth-token, and starts signed out without a unified one (agy 1.6.4, qits-5626).
+const agyUnifiedSession = "antigravity-oauth-token-unified-session"
 
 // agyToken is the part of an OAuth token that tells whether it still works.
 type agyToken struct {

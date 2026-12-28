@@ -67,3 +67,19 @@ func TestAnAntigravityLoginCountsOnlyWhileItWorks(t *testing.T) {
 		})
 	}
 }
+
+// agy 1.6.4 starts signed out with a good stand-in while its marker of a unified session is there (qits-5626).
+func TestAnAntigravityLoginBesideTheMarkerOfAUnifiedSessionCountsAsNone(t *testing.T) {
+	mount := t.TempDir()
+	signInAgy(t, mount)
+	auth := NewAgentAuthStatus(&fakeRunner{}, mount, t.TempDir())
+	if signedIn, detail, err := auth.Check(apigen.AgentTypeAgy); err != nil || !signedIn {
+		t.Fatalf("without the marker: %q %v", detail, err)
+	}
+	if err := os.WriteFile(filepath.Join(mount, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified-session"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if signedIn, detail, err := auth.Check(apigen.AgentTypeAgy); err != nil || signedIn || !strings.Contains(detail, "is not looked at") {
+		t.Fatalf("%v %q %v", signedIn, detail, err)
+	}
+}
