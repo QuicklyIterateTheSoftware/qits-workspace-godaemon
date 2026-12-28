@@ -428,7 +428,8 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
   dialogs only, never for the turn of the main conversation.
   - On the surfaces of `deniesPrompts` a hook refuses `ask_question` and `ask_permission` (qits-5626), and the
-    agent reads why. An MCP server's question can still open a dialog there.
+    agent reads why, and that it asks the desk or files an issue instead. An MCP server's question can still open a
+    dialog there.
   - A `Stop` with `fullyIdle: false` leaves background work, as one of Claude Code that lists some (qits-5626): the
     agent counts as at work until a later `Stop`, or until its last subagent has ended: often the main
     conversation's last `Stop` comes just before that, and no other follows. Then it counts as idle 2 seconds

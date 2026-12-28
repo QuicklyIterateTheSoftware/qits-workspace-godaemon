@@ -351,8 +351,7 @@ const agyDialogTools = agyAskTools + "|" + agyMcpTools
 const agyMcpTools = ".*mcp.*"
 
 // AgyAskRefusal is what an agent without a person reads in place of an answer.
-const AgyAskRefusal = "Nobody reads this terminal, so nobody can answer. Decide it yourself, or write the question where you " +
-	"were told to, end your turn, and go on when you are told more."
+const AgyAskRefusal = "Nobody reads this. Decide yourself, or ask @desk on your work item; only a person can decide: file an issue."
 
 var agyDenyAskCommand = `printf '%s\n' ` + shellQuote(newOrderedObject().set("decision", "deny").set("reason", AgyAskRefusal).encode())
 
