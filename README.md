@@ -393,8 +393,8 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   `permissions.denyInsteadOfPrompting` denies the call at once, also a subagent's and also a removal that it
   finds dangerous in spite of `--dangerously-skip-permissions`. The agent reads why and goes on. The setting
   never allows a call. `deniesPrompts` (`internal/workspacemode/agent_runtime.go`) has the surfaces:
-  `ticket.dispatch`, `project.agent`, `project.delivery` and `epic.chat`, but never an ad-hoc agent. The front
-  desk, the UI builder and ad-hoc agents still ask, because a person works in them.
+  `ticket.dispatch`, `project.agent` and `epic.chat`, but never an ad-hoc agent. The desk (`project.work`),
+  the UI builder and ad-hoc agents still ask, because a person talks to them there.
   - Such a session has no `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, and questions of MCP servers
     are cancelled.
   - It has no `PermissionRequest` hook, which would tell of a dialog that never opens. If a dialog comes all

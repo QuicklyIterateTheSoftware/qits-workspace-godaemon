@@ -1250,11 +1250,11 @@ func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, se
 }
 
 // deniesPrompts tells whether nobody watches the terminals of surface, so that a question of the harness
-// would stay open there (qits-5596). A person works in the front desk and in the UI builder.
+// would stay open there (qits-5596). The desk (project.work) and the UI builder keep the question, because a
+// person talks to them there.
 func deniesPrompts(surface apigen.AgentSurface) bool {
 	switch surface {
-	case apigen.AgentSurfaceTicketDispatch, apigen.AgentSurfaceProjectAgent,
-		apigen.AgentSurfaceProjectDelivery, apigen.AgentSurfaceEpicChat:
+	case apigen.AgentSurfaceTicketDispatch, apigen.AgentSurfaceProjectAgent, apigen.AgentSurfaceEpicChat:
 		return true
 	}
 	return false
