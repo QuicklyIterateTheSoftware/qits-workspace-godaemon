@@ -265,3 +265,31 @@ func TestAdhocAgyAgentEnablesRemoteControlInInteractiveAndChatModes(t *testing.T
 		t.Fatalf("chat ad-hoc AGY script missing boolean --remote-control:\n%s", fake.lastScript)
 	}
 }
+
+// A work agent's Antigravity is refused where it would ask for its terms, by that name, and its host can say that they
+// are accepted (qits-5626).
+func TestAnAntigravityStartIsRefusedByNameWhereItAsksForItsTerms(t *testing.T) {
+	rt, _, fx := adhocRuntime(t)
+	api := NewWorkspaceAPI(nil)
+	api.WireWorktrees(NewAgentWorktrees(fx.base, fx.agentsRoot, "wrapper"), nil)
+	api.WireAgents(rt, nil, nil, nil, nil, nil, "", nil)
+	start := func(more string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/agent-worktrees", strings.NewReader(
+			`{"agentId":"work","workId":"qits-1","wrapperBranch":"ticket/qits-1","harness":"AGY","mode":"INTERACTIVE"`+more+`}`)))
+		return rec
+	}
+	if rec := start(""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"message":"Antigravity asks for its terms`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := start(`,"agyTermsAccepted":"yes"`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := start(`,"agyTermsAccepted":true`); rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	raw, err := os.ReadFile(filepath.Join(rt.claudeMount, ".gemini", "antigravity-cli", "cache", "onboarding.json"))
+	if err != nil || !strings.Contains(string(raw), `"onboardingComplete": true`) {
+		t.Fatalf("%s %v", raw, err)
+	}
+}

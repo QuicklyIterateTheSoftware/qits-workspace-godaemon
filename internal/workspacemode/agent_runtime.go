@@ -77,6 +77,8 @@ type AgentStartRequest struct {
 	// Project is the slug of the project in whose checkout a standing agent starts (room_directory.go), ""
 	// for the workspace's own.
 	Project string
+	// AgyTermsAccepted: the owner has accepted Antigravity's terms (codingagents/agy_first_start.go).
+	AgyTermsAccepted bool
 }
 
 // AgentStarted is the result of POST /agent-worktrees.
@@ -205,26 +207,28 @@ type runtimeAgent struct {
 	surface       apigen.AgentSurface
 	mode          apigen.AgentLaunchMode
 	standing      bool
-	commandID     string
-	launching     string // the command of a launch that has not returned yet
-	launches      int    // how many of them there are
-	directory     string
-	project       string // whose checkout directory is, "" for the workspace's own or a worktree
-	launch        *codingagents.AgentLaunchService
-	configDir     string
-	restoreAsked  string
-	restoreSince  time.Time // when the host was first asked, and what it restored since
-	restoredFiles int
-	restoredBytes int64
-	adhoc         bool
-	person        personTurns
-	hooks         map[string]*harnessHooks // by command
-	message       *agentMessage
-	lastTaken     string // the id of the last message that a session took, also on disk
-	lastTakenAt   string
-	unconfirmed   bool   // it was logged that nothing confirms this harness's messages
-	lastGoal      string // the platform's last one that was typed, to tell it from a person's
-	personGoal    string // the command in which the person set a goal
+	// agyTermsAccepted is AgentStartRequest's.
+	agyTermsAccepted bool
+	commandID        string
+	launching        string // the command of a launch that has not returned yet
+	launches         int    // how many of them there are
+	directory        string
+	project          string // whose checkout directory is, "" for the workspace's own or a worktree
+	launch           *codingagents.AgentLaunchService
+	configDir        string
+	restoreAsked     string
+	restoreSince     time.Time // when the host was first asked, and what it restored since
+	restoredFiles    int
+	restoredBytes    int64
+	adhoc            bool
+	person           personTurns
+	hooks            map[string]*harnessHooks // by command
+	message          *agentMessage
+	lastTaken        string // the id of the last message that a session took, also on disk
+	lastTakenAt      string
+	unconfirmed      bool   // it was logged that nothing confirms this harness's messages
+	lastGoal         string // the platform's last one that was typed, to tell it from a person's
+	personGoal       string // the command in which the person set a goal
 	// sessionName is what the session has to be called, "" when the host said nothing.
 	// carriedName is what it is called as far as this daemon knows, also on disk (session_name.go).
 	sessionName string
@@ -448,8 +452,11 @@ func (r *AgentRuntime) Start(req AgentStartRequest) (AgentStarted, error) {
 // startReason is why a start failed.
 func startReason(err error) daemonlog.Reason {
 	var signedOut *codingagents.AgentNotSignedInError
+	var terms *codingagents.AgyTermsError
 	var refused *AgentWorktreeError
 	switch {
+	case errors.As(err, &terms):
+		return daemonlog.NotConfigured
 	case errors.As(err, &signedOut):
 		return daemonlog.NotSignedIn
 	case !errors.As(err, &refused):
@@ -506,6 +513,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	}
 	agent.standing = req.Standing
 	agent.adhoc = req.Adhoc
+	agent.agyTermsAccepted = req.AgyTermsAccepted
 	if name := codingagents.SessionName(req.SessionName); (req.Adhoc || req.Standing) && name != "" {
 		agent.sessionName = name
 	}
@@ -1304,6 +1312,8 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		PersonLed:     agent.adhoc,
 		DenyPrompts:   !agent.adhoc && deniesPrompts(agent.surface),
 		PersonName:    personName(agent),
+		// Only the start says so; what it wrote then stays for the launches after a restart of the daemon.
+		AgyTermsAccepted: agent.agyTermsAccepted,
 	}
 	agent.person.atPrompt = ""
 	agent.person.opening = !isJavaBlank(opening)

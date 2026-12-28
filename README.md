@@ -439,6 +439,11 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   beside `antigravity-oauth-token-unified-session`, an empty file of the newer sign-in: while it is there, `agy` does not
   look at `antigravity-oauth-token`. When the file looks right, `agy models` is asked too, before each start, for at most
   5 seconds: signed out it says so at once, and then nothing is started. No answer in time leaves it at the file.
+- Antigravity's first start on a credential volume asks for the colours and then for its terms (`agy_first_start.go`,
+  qits-5626). It asks until `cache/onboarding.json` has `onboardingComplete` or `consumerOnboardingComplete` as true.
+  - With `agyTermsAccepted` on the start (the owner has accepted the terms) the daemon writes both, and leaves the other keys.
+  - Without it nothing is written, and a start that nobody watches is a `409` that names the terms. A person's starts, and shows them.
+  - The answer about the data use is not in that file: `agy` sends it to the Google account.
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
