@@ -57,6 +57,8 @@ type HookWebhook struct {
 	backgroundByCommand map[string]struct{}
 	agyCalls            map[agyConversation]map[string]struct{} // running calls that may open a dialog
 	agySubagents        map[agyConversation]struct{}            // those that work, as their hooks tell
+	agySubagentEnded    map[string]time.Time                    // when a command's last one did
+	agySettle           time.Duration
 	closed              bool
 	seq                 uint64
 
@@ -178,6 +180,8 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		backgroundByCommand:  make(map[string]struct{}),
 		agyCalls:             make(map[agyConversation]map[string]struct{}),
 		agySubagents:         make(map[agyConversation]struct{}),
+		agySubagentEnded:     make(map[string]time.Time),
+		agySettle:            agySettleTime,
 	}
 }
 

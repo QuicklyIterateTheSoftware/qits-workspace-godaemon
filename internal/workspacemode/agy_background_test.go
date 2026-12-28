@@ -1,6 +1,9 @@
 package workspacemode
 
 import (
+	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -45,5 +48,63 @@ func TestAntigravitysBackgroundWorkCounts(t *testing.T) {
 	}
 	if h.InFlight(cmd) {
 		t.Fatal("a command counts for ever")
+	}
+}
+
+// The main conversation's last Stop often says that a subagent works, which ends just after it, or whose Stop
+// arrives first. No other Stop of the main conversation follows (qits-5626).
+func TestAntigravityIsIdleOnceItsLastSubagentHasEnded(t *testing.T) {
+	const working, idle, busy = "at work", "idle", "in a turn"
+	for name, c := range map[string]struct {
+		hooks string // M and S: a Stop of main and of a subagent, with + fully idle; m and s: a turn begins
+		want  string
+	}{
+		"its Stop comes last":            {"m a M m M A+", idle},
+		"its Stop comes first":           {"m a M m A+ M", idle},
+		"the main Stop is the last":      {"m a M m A+ M+", idle},
+		"one of two works":               {"m a b M m M A+", working},
+		"both have ended":                {"m a b M m M A+ B+", idle},
+		"another begins after the Stop":  {"m a M A+ b", working},
+		"it waits for its own command":   {"m a M A", working},
+		"a turn begins before its Stop":  {"m a M m A+", busy},
+		"a turn begins after its Stop":   {"m a M A+ m", busy},
+		"that turn leaves another":       {"m a M A+ m b M", working},
+		"the work grace time had passed": {"m a M . A+", idle},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var last AgentActivity
+			h := NewHookWebhook(HookWebhookOptions{Send: func(m Message) { mu.Lock(); last = m.(AgentActivity); mu.Unlock() },
+				BackgroundShellGrace: time.Hour, BackgroundWorkGrace: time.Hour})
+			h.agySettle = 100 * time.Millisecond
+			t.Cleanup(h.Close)
+			for _, hook := range strings.Fields(c.hooks) {
+				if hook == "." {
+					h.mu.Lock()
+					entry := h.graceTimers["cmd"]
+					h.mu.Unlock()
+					h.graceExpired("cmd", entry, false)
+					continue
+				}
+				conversation, event := strings.ToLower(hook[:1]), "PreInvocation"
+				if hook[:1] != conversation {
+					event = "Stop"
+				}
+				h.Handle(event, mustRawMap(t, fmt.Sprintf(`{"hookEventName":%q,"conversationId":%q,"rootConversationId":"m","fullyIdle":%v}`,
+					event, conversation, strings.HasSuffix(hook, "+"))), "cmd")
+			}
+			time.Sleep(400 * time.Millisecond)
+			mu.Lock()
+			defer mu.Unlock()
+			got := idle
+			if V(last.State) == StateBusy {
+				got = busy
+			} else if *last.BackgroundWork {
+				got = working
+			}
+			if got != c.want || h.InFlight("cmd") != (c.want != idle) || (last.AwaitingInput != nil && *last.AwaitingInput) != (c.want == idle) {
+				t.Fatalf("%s, in flight %v, %+v", got, h.InFlight("cmd"), last)
+			}
+		})
 	}
 }

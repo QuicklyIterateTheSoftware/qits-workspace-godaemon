@@ -3,6 +3,7 @@ package workspacemode
 import (
 	"encoding/json"
 	"maps"
+	"time"
 )
 
 // Antigravity's hooks tell of a tool call only, not of a dialog (qits-5303). This reads them as the
@@ -26,19 +27,51 @@ func agyBackground(body map[string]json.RawMessage) bool {
 	return string(body["fullyIdle"]) == "false"
 }
 
+// agySettleTime is how long after its last subagent's end a main conversation may still begin a turn, or its
+// Stop arrive: the hooks of two conversations come in either order.
+const agySettleTime = 2 * time.Second
+
 // agyStopVerdictLocked is the verdict on a Stop with agyBackground. It does not say what goes on, but the
-// subagents' own hooks do. Without one it is a command, which counts for a while only: it may be a server
-// that never ends.
+// subagents' own hooks do. The main conversation's last Stop often comes just before its last subagent's, or
+// with it, and no other follows. Without a subagent it is a command, which counts for a while only: it may be
+// a server that never ends.
 func (h *HookWebhook) agyStopVerdictLocked(commandID string) stopVerdict {
+	if h.agySubagentsWorkLocked(commandID) {
+		return stopVerdict{awaitingNow: boolPtr(false), grace: h.backgroundWorkGrace}
+	}
+	grace := h.backgroundShellGrace
+	if ended, ok := h.agySubagentEnded[commandID]; ok && h.now().Sub(ended) < h.agySettle {
+		grace = h.agySettle
+	}
+	return stopVerdict{awaitingNow: boolPtr(false), grace: grace, clearsInFlightOnExpir: true}
+}
+
+// agySubagentsMovedLocked times the background work anew, if the main conversation's turn has ended: the
+// first subagent has begun, or the last one has ended.
+func (h *HookWebhook) agySubagentsMovedLocked(commandID string) {
+	if _, ok := h.backgroundByCommand[commandID]; !ok {
+		return
+	}
+	h.cancelGraceLocked(commandID)
+	verdict := h.agyStopVerdictLocked(commandID)
+	if last, ok := h.lastByCommand[commandID]; ok {
+		last.AwaitingInput = verdict.awaitingNow // also after the grace time ran out: its next end is told
+		h.lastByCommand[commandID] = last
+	}
+	h.armGraceLocked(commandID, verdict.grace, verdict.clearsInFlightOnExpir)
+}
+
+func (h *HookWebhook) agySubagentsWorkLocked(commandID string) bool {
 	for c := range h.agySubagents {
 		if c.command == commandID {
-			return stopVerdict{awaitingNow: boolPtr(false), grace: h.backgroundWorkGrace}
+			return true
 		}
 	}
-	return stopVerdict{awaitingNow: boolPtr(false), grace: h.backgroundShellGrace, clearsInFlightOnExpir: true}
+	return false
 }
 
 func (h *HookWebhook) noAgySubagentsLocked(commandID string) {
+	delete(h.agySubagentEnded, commandID)
 	maps.DeleteFunc(h.agySubagents, func(c agyConversation, _ struct{}) bool { return c.command == commandID })
 }
 
@@ -89,8 +122,16 @@ func (h *HookWebhook) observeAgy(event string, body map[string]json.RawMessage, 
 	case agent == "":
 	case event == "Stop" && !agyBackground(body):
 		delete(h.agySubagents, in)
+		if !h.agySubagentsWorkLocked(commandID) {
+			h.agySubagentEnded[commandID] = h.now()
+			h.agySubagentsMovedLocked(commandID)
+		}
 	default:
+		first := !h.agySubagentsWorkLocked(commandID)
 		h.agySubagents[in] = struct{}{}
+		if first {
+			h.agySubagentsMovedLocked(commandID)
+		}
 	}
 	h.mu.Unlock()
 
