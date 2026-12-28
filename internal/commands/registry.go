@@ -477,6 +477,42 @@ func (r *CommandRegistry) WaitTyping(commandID string, timeout time.Duration) (e
 	return s.endTyping, claimed
 }
 
+// HoldTyping claims a running terminal's input line and holds the person's keystrokes out until
+// releasePerson is called. With wait <= 0 it does not wait while another turn has the line and
+// returns GuardedInputHeldForDraft; with wait > 0 it waits up to wait and returns
+// GuardedInputLineBusy if the time is over. Only with GuardedInputWritten are the locks held,
+// and endTyping has to be called (it releases personLock first if releasePerson was not called,
+// then ends the typing claim). Lock order: typing -> personLock -> p.line -> r.mu -> stdinLock.
+func (r *CommandRegistry) HoldTyping(commandID string, wait time.Duration) (releasePerson, endTyping func(), claimed GuardedInput) {
+	s := r.Session(commandID)
+	if s == nil {
+		return nil, nil, GuardedInputNotRunning
+	}
+	if wait <= 0 {
+		if !s.tryTyping() {
+			return nil, nil, GuardedInputHeldForDraft
+		}
+	} else if claimed = s.waitTyping(wait); claimed != GuardedInputWritten {
+		return nil, nil, claimed
+	}
+	s.personLock.Lock()
+	select {
+	case <-s.ended:
+		s.personLock.Unlock()
+		s.endTyping()
+		return nil, nil, GuardedInputNotRunning
+	default:
+	}
+	var releaseOnce sync.Once
+	releasePerson = func() { releaseOnce.Do(s.personLock.Unlock) }
+	var endOnce sync.Once
+	endTyping = func() {
+		releasePerson()
+		endOnce.Do(s.endTyping)
+	}
+	return releasePerson, endTyping, GuardedInputWritten
+}
+
 // HoldInputLine is BeginTyping, and the person's keystrokes wait until end is called. In a chat it is the
 // person's messages that wait.
 func (r *CommandRegistry) HoldInputLine(commandID string) (end func(), ok bool) {

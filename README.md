@@ -494,7 +494,8 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
     never the screen's text, which has the person's address.
 
 A work agent gets a message also while it works: Claude Code queues it. A message with an id that a dialog holds
-is typed at a later call, a `/rename` soon after the dialog, and a turn without an id is refused with a `503`.
+is typed at a later call, a `/rename` soon after the dialog, and a turn without an id is refused with a `503`
+beside an open dialog or while a person's draft is in the line.
 While the harness starts, a turn without an id is held (`held: true`); after 60 seconds without a hook
 (`QITS_WORKSPACE_DAEMON_AGENT_READY_TIMEOUT`) further ones are refused with a `503`.
 

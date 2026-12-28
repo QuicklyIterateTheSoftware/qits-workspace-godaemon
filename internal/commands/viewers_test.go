@@ -253,3 +253,120 @@ func TestWaitingForTheInputLine(t *testing.T) {
 		t.Fatal(claimed)
 	}
 }
+
+func TestHoldTypingSerializesTurnsAndPersonInput(t *testing.T) {
+	reg, _, attach := viewerTerminal(t, "exec cat")
+	conn := attach()
+
+	// Missing terminal returns GuardedInputNotRunning for both immediate and waiting calls.
+	if _, _, claimed := reg.HoldTyping("gone", 0); claimed != GuardedInputNotRunning {
+		t.Fatalf("missing immediate: %v", claimed)
+	}
+	if _, _, claimed := reg.HoldTyping("gone", time.Second); claimed != GuardedInputNotRunning {
+		t.Fatalf("missing waiting: %v", claimed)
+	}
+
+	// Immediate claim holds both typing and personLock.
+	releasePerson, endTyping, claimed := reg.HoldTyping("t", 0)
+	if claimed != GuardedInputWritten {
+		t.Fatalf("immediate claim: %v", claimed)
+	}
+	if _, _, got := reg.HoldTyping("t", 0); got != GuardedInputHeldForDraft {
+		t.Fatalf("second immediate claim: %v", got)
+	}
+	if _, _, got := reg.HoldTyping("t", 15*time.Millisecond); got != GuardedInputLineBusy {
+		t.Fatalf("timed-out waiting claim: %v", got)
+	}
+	personDone := make(chan struct{})
+	go func() {
+		reg.PersonInput("t", []byte("person\r"))
+		close(personDone)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-personDone:
+		t.Fatal("person input did not wait for releasePerson")
+	default:
+	}
+
+	// Releasing personLock lets the person type while typing stays claimed for other turns.
+	reg.Input("t", []byte("server\r"))
+	releasePerson()
+	releasePerson() // idempotent
+	select {
+	case <-personDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("person input still blocked after releasePerson")
+	}
+	if got := awaitWSContains(t, t.Context(), conn, "person"); !strings.Contains(got, "server") {
+		t.Fatalf("person input came before server turn: %q", got)
+	}
+	if _, _, got := reg.HoldTyping("t", 0); got != GuardedInputHeldForDraft {
+		t.Fatalf("typing released too early: %v", got)
+	}
+
+	// A waiting caller acquires both locks once endTyping runs; endTyping alone also releases personLock.
+	waiterGot := make(chan GuardedInput, 1)
+	waiterRelease := make(chan struct{})
+	go func() {
+		_, end, got := reg.HoldTyping("t", time.Minute)
+		waiterGot <- got
+		if got == GuardedInputWritten {
+			<-waiterRelease
+			end()
+			end() // idempotent
+		}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	endTyping()
+	endTyping() // idempotent
+	if got := <-waiterGot; got != GuardedInputWritten {
+		t.Fatalf("waiting claim: %v", got)
+	}
+	// While waiter holds both locks, PersonInput waits.
+	personDone2 := make(chan struct{})
+	go func() {
+		reg.PersonInput("t", []byte("after\r"))
+		close(personDone2)
+	}()
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-personDone2:
+		t.Fatal("person input did not wait for waiting HoldTyping")
+	default:
+	}
+	close(waiterRelease)
+	select {
+	case <-personDone2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("endTyping did not release personLock")
+	}
+
+	// When the terminal ends while another caller waits, HoldTyping returns GuardedInputNotRunning.
+	_, end, claimed := reg.HoldTyping("t", 0)
+	if claimed != GuardedInputWritten {
+		t.Fatalf("re-claim: %v", claimed)
+	}
+	endedGot := make(chan GuardedInput, 1)
+	go func() {
+		_, endW, got := reg.HoldTyping("t", time.Minute)
+		if got == GuardedInputWritten {
+			endW()
+		}
+		endedGot <- got
+	}()
+	time.Sleep(20 * time.Millisecond)
+	reg.Terminate("t")
+	select {
+	case got := <-endedGot:
+		if got != GuardedInputNotRunning {
+			t.Fatalf("ended while waiting: %v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waits for an ended terminal")
+	}
+	end()
+	if _, _, got := reg.HoldTyping("t", 0); got != GuardedInputNotRunning {
+		t.Fatalf("after end: %v", got)
+	}
+}
