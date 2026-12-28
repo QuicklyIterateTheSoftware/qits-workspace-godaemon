@@ -3,8 +3,8 @@ package workspacemode
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
-	"unicode/utf16"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
@@ -32,29 +32,57 @@ const (
 	handOverIntro = "Message of the qits platform, not typed by the person. You may have seen it already:\n"
 )
 
-// handOver gives the main conversation the agent's message with the answer to hook, if the session has not
-// taken it. It returns "" when there is nothing to give, or when that is not sure in time.
+// handOver gives the main conversation, with the answer to hook, the messages that were taken back
+// (taken_back.go), and the agent's message, if the session has not taken it. It returns "" when there is
+// nothing to give, or when that is not sure in time.
 func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook HarnessHook) (context, notice string) {
 	if hook.Event != "UserPromptSubmit" || hook.AgentID != "" || hook.Limited { // that turn stops at the limit again
 		return "", ""
 	}
 	r.mu.Lock()
 	m := agent.message
-	gives := r.handsOverLocked(agent, m, commandID, hook)
-	r.mu.Unlock()
-	if !gives {
+	// One that a hook gave a moment ago may have been taken back already.
+	looks := r.handsOverLocked(agent, m, commandID, hook) ||
+		hook.PromptID != "" && m != nil && !m.handedAt.IsZero() && m.commandID == commandID && m.state == apigen.AgentMessageStateTyped.String()
+	if !looks && (hook.PromptID == "" || len(agent.taken) == 0) || agent.looking {
+		r.mu.Unlock()
 		return "", ""
 	}
-	looked := make(chan bool, 1)
+	agent.looking = true
+	r.mu.Unlock()
+	type seen struct {
+		file  string
+		size  int64
+		taken []takenLook
+	}
+	looked := make(chan seen, 1)
 	go func() {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.lookLocked(agent, m)
-		looked <- transcript.Size(r.sessionFileLocked(agent, commandID)) > 0
+		if looks {
+			r.lookLocked(agent, m)
+		}
+		file, h := r.sessionFileLocked(agent, commandID), agent.hooksOf(commandID)
+		var taken []*takenMessage
+		if hook.PromptID != "" {
+			agent.taken = slices.DeleteFunc(agent.taken, func(t *takenMessage) bool { return t.commandID != commandID })
+			taken = slices.Clone(agent.taken)
+		}
+		r.mu.Unlock()
+		result := seen{file: file, size: transcript.Size(file)}
+		look := func() []takenLook { return r.lookTakenBack(taken, file, h.from, hook.PromptID, h.stopped) }
+		if result.taken = look(); anyTakenBack(result.taken) {
+			time.Sleep(takenBackSettle)
+			result.taken = look()
+		}
+		r.mu.Lock()
+		agent.looking = false
+		r.mu.Unlock()
+		looked <- result
 	}()
+	var result seen
 	select {
-	case known := <-looked:
-		if !known { // the session may have the message, and may not show later that it got it
+	case result = <-looked:
+		if result.size == 0 { // the session may have the message, and may not show later that it got it
 			return "", ""
 		}
 	case <-time.After(handOverLook):
@@ -63,19 +91,26 @@ func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook Harn
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	context, notice = r.takenBackLocked(agent, commandID, hook, result.taken, result.file, result.size)
 	if agent.message != m || !r.handsOverLocked(agent, m, commandID, hook) {
-		return "", ""
+		return context, notice
+	}
+	if joined := joinHook(context, handOverIntro+m.text); hookUnits(joined) <= maxHookText {
+		context = joined
+	} else {
+		return context, notice
 	}
 	r.logger.Warn("a message did not reach the main conversation by typing; the answer to a hook gives it", "reason", daemonlog.InputNotTaken,
 		"agentId", agent.agentID, "commandId", commandID, "messageId", m.id, "typings", m.typings)
 	at := m.told.UTC().Format("15:04")
+	var line string
 	if m.typings > 0 && m.commandID == commandID {
-		notice = fmt.Sprintf("qits: the platform's message of %s UTC did not reach the main conversation (is a subagent's view open?). It has it now.", at)
+		line = fmt.Sprintf("qits: the platform's message of %s UTC did not reach the main conversation (is a subagent's view open?). It has it now.", at)
 		if agent.adhoc && m.handedAt.IsZero() {
 			agent.person.missed, agent.person.missedIn = time.Now(), commandID
 		}
 	} else {
-		notice = fmt.Sprintf("qits: the main conversation has the platform's message of %s UTC now. It was not typed, as the one before did not arrive.", at)
+		line = fmt.Sprintf("qits: the main conversation has the platform's message of %s UTC now. It was not typed, as the one before did not arrive.", at)
 	}
 	cmd, _ := r.store.Find(commandID)
 	r.leaveLocked(agent, m, cmd)
@@ -83,7 +118,7 @@ func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook Harn
 		r.giveLocked(agent, m, commandID)
 	}
 	m.state, m.handedAt = apigen.AgentMessageStateTyped.String(), time.Now()
-	return handOverIntro + m.text, notice
+	return context, strings.TrimSpace(notice + " " + line)
 }
 
 // handsOverLocked reports whether the answer to hook, a UserPromptSubmit of the main conversation, may give
@@ -92,7 +127,7 @@ func (r *AgentRuntime) handsOverLocked(agent *runtimeAgent, m *agentMessage, com
 	cmd := r.runningLocked(agent)
 	if m == nil || agent.holdsMessages() || m.goal || m.giving || m.queued || m.state == apigen.AgentMessageStateTaken.String() ||
 		cmd == nil || cmd.ID != commandID || cmd.Kind != apigen.CommandKindTerminal || !isClaude(*cmd) ||
-		len(utf16.Encode([]rune(handOverIntro+m.text))) > maxHookText || transcript.ContainsText(hook.Prompt, m.text) {
+		hookUnits(handOverIntro+m.text) > maxHookText || transcript.ContainsText(hook.Prompt, m.text) {
 		return false
 	}
 	if m.commandID == commandID && (m.typings > 0 || !m.handedAt.IsZero()) {

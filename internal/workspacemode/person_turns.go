@@ -443,6 +443,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 				p.held = p.held[1:]
 				if m := agent.messageOfTurn(turn); m != nil {
 					r.takenLocked(agent, m, hook.At)
+					agent.keepTaken(m, commandID, hook.PromptID)
 				}
 			}
 		}

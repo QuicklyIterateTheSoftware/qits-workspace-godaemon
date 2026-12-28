@@ -62,6 +62,8 @@ type harnessHooks struct {
 	lastSeq   uint64
 	idleSince time.Time // zero while it works or asks
 	file      string    // its session file
+	from      int64     // how long that was when the session began in it
+	stopped   string    // the prompt whose turn ended last
 }
 
 // observeHook keeps agent.hooks. It reports whether the hook is news and not a replay.
@@ -81,6 +83,9 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		h.lastSeq = activity.Seq
 	}
 	if path := V(activity.TranscriptPath); filepath.IsAbs(path) && strings.HasSuffix(path, ".jsonl") {
+		if h.file != path {
+			h.from = transcript.Size(path)
+		}
 		h.file = path
 	}
 	idle := func() {
@@ -95,9 +100,15 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 		if V(activity.Source) != "compact" { // that one also happens in the middle of a turn
 			idle()
 		}
+		if V(activity.Source) == "resume" { // that conversation has its prompts again, or is another one
+			a.taken = nil
+		}
 	case event == "UserPromptSubmit", event == "PreInvocation", activity.Notification == quotaResumed:
 		h.idleSince = time.Time{}
 	case event == "Stop", event == "StopFailure", activity.Notification == "idle_prompt":
+		if event != "Notification" {
+			h.stopped = activity.PromptID
+		}
 		idle()
 	case activity.AwaitingInput != nil && *activity.AwaitingInput: // a Notification of a dialog
 		h.idleSince = time.Time{}
@@ -293,6 +304,7 @@ func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
 			at = time.Now()
 		}
 		r.takenLocked(agent, m, at)
+		agent.keepTaken(m, m.commandID, "")
 		return
 	}
 	if seen != read {
@@ -412,6 +424,7 @@ func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activi
 		(entered && agent.harness == apigen.AgentTypeAgy && activity.Prompt == "") ||
 		transcript.ContainsText(activity.Prompt, m.text) {
 		r.takenLocked(agent, m, time.UnixMilli(activity.At))
+		agent.keepTaken(m, commandID, activity.PromptID)
 	}
 }
 
