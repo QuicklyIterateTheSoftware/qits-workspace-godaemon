@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
@@ -151,7 +152,7 @@ func (r *AgentRuntime) takenBackLocked(agent *runtimeAgent, commandID string, ho
 		if hookUnits(text) > maxHookText {
 			if t.wholeUUID == "" {
 				r.logger.Warn("a message was taken back and is too long for the answer to a hook, and no session file has it",
-					"agentId", agent.agentID, "commandId", commandID, "messageId", t.id)
+					"reason", daemonlog.MessageTooBig, "agentId", agent.agentID, "commandId", commandID, "messageId", t.id)
 				continue
 			}
 			text = fmt.Sprintf(takenBackPlace, t.wholeIn, t.wholeUUID)

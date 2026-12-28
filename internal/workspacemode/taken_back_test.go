@@ -536,6 +536,16 @@ func TestTakenBackMessagesThatDoNotFit(t *testing.T) {
 			s.gets("p4")
 		})
 	}
+	t.Run("a longer one that no session file has", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		long := strings.Repeat("x", room+1)
+		s.say("m1", long, isTyped, "")
+		s.submits("p1", long)
+		s.gets("p2")
+		if log := s.log.String(); !strings.Contains(log, "reason=message_too_big agentId=one commandId="+s.id+" messageId=m1") || strings.Contains(log, long[:8]) {
+			t.Fatal(log)
+		}
+	})
 }
 
 func TestTheHookOfALargeSessionFileIsAnswered(t *testing.T) {
