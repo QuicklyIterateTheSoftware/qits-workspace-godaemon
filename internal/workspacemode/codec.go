@@ -55,6 +55,7 @@ const (
 	TypePullBranch       = "pullBranch"
 	TypeOpenStream       = "openStream"
 	TypeTranscriptResync = "transcriptResync"
+	TypeAgentUsageLimit  = "agentUsageLimit" // not of the Java protocol (qits-5705)
 )
 
 // Agent states carried by AgentActivity (DaemonProtocol.AgentState).
@@ -259,6 +260,13 @@ type TranscriptResync struct {
 	Size            int64
 }
 
+// AgentUsageLimit tells the daemon that the harness of a command waits for the reset of a usage limit, although its
+// frame said StoppedOnError alone. Since is that frame's At. A daemon from before drops it.
+type AgentUsageLimit struct {
+	CommandID  *string
+	UsageLimit UsageLimit
+}
+
 func (Hello) Type() string             { return TypeHello }
 func (Heartbeat) Type() string         { return TypeHeartbeat }
 func (DaemonLog) Type() string         { return TypeClientLog }
@@ -282,6 +290,7 @@ func (DescribeConfig) Type() string    { return TypeDescribeConfig }
 func (PullBranch) Type() string        { return TypePullBranch }
 func (OpenStream) Type() string        { return TypeOpenStream }
 func (TranscriptResync) Type() string  { return TypeTranscriptResync }
+func (AgentUsageLimit) Type() string   { return TypeAgentUsageLimit }
 
 // S returns a pointer to s for nullable protocol string fields.
 func S(s string) *string { return &s }
@@ -389,17 +398,8 @@ func Encode(m Message) ([]byte, error) {
 		if m.DialogSince != nil {
 			w.num("dialogSince", *m.DialogSince)
 		}
-		if l := m.UsageLimit; l != nil {
-			in := &jsonWriter{b: []byte{'{'}}
-			in.num("since", l.Since)
-			if l.ResetsAt != nil {
-				in.num("resetsAt", *l.ResetsAt)
-			}
-			if l.Window != nil {
-				in.str("window", l.Window)
-			}
-			w.key("usageLimit")
-			w.b = append(append(w.b, in.b...), '}')
+		if m.UsageLimit != nil {
+			w.usageLimit(*m.UsageLimit)
 		}
 		if m.StoppedOnError {
 			w.boolean("stoppedOnError", true)
@@ -502,6 +502,9 @@ func Encode(m Message) ([]byte, error) {
 		w.str("sessionId", m.SessionID)
 		w.str("file", m.File)
 		w.num("size", m.Size)
+	case AgentUsageLimit:
+		w.str("commandId", m.CommandID)
+		w.usageLimit(m.UsageLimit)
 	default:
 		return nil, fmt.Errorf("workspacemode: cannot encode %T", m)
 	}
@@ -696,6 +699,12 @@ func Decode(data []byte) (Message, error) {
 			return nil, errors.New("workspacemode: transcript resync size is negative")
 		}
 		return m, nil
+	case TypeAgentUsageLimit:
+		limit := f.usageLimit("usageLimit")
+		if limit == nil {
+			return nil, errors.New("workspacemode: the frame has no usage limit")
+		}
+		return AgentUsageLimit{CommandID: f.str("commandId"), UsageLimit: *limit}, nil
 	}
 	return nil, fmt.Errorf("workspacemode: unknown message type %q", *typ)
 }
@@ -794,6 +803,19 @@ func (f jsonFields) longObj(key string) *int64 {
 	}
 	v := longOf(n)
 	return &v
+}
+
+func (w *jsonWriter) usageLimit(l UsageLimit) {
+	in := &jsonWriter{b: []byte{'{'}}
+	in.num("since", l.Since)
+	if l.ResetsAt != nil {
+		in.num("resetsAt", *l.ResetsAt)
+	}
+	if l.Window != nil {
+		in.str("window", l.Window)
+	}
+	w.key("usageLimit")
+	w.b = append(append(w.b, in.b...), '}')
 }
 
 // usageLimit is nil for anything but an object that says since when.

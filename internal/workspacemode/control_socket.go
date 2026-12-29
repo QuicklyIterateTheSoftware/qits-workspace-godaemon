@@ -27,6 +27,7 @@ type ControlSocketHandlers struct {
 	// OnResync, OnShipConnect and OnQueueEmpty are called by the goroutines that read and write the socket, in
 	// the order things happen there. So they must not wait.
 	OnResync      func(resync TranscriptResync)
+	OnUsageLimit  func(limit AgentUsageLimit)
 	OnReportHooks func()
 	OnShipConnect func()
 	OnQueueEmpty  func()
@@ -314,6 +315,10 @@ func (cs *ControlSocket) onMessage(raw []byte) {
 		if cs.handlers.OnResync != nil {
 			// Not in a goroutine: the shipper needs the answers in their order. It takes them without waiting.
 			cs.handlers.OnResync(m)
+		}
+	case AgentUsageLimit:
+		if cs.handlers.OnUsageLimit != nil {
+			go cs.handlers.OnUsageLimit(m)
 		}
 	default:
 		cs.logger.Debug("workspace-daemon received unhandled control frame", "type", msg.Type())

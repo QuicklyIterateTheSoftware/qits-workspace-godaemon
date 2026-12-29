@@ -662,6 +662,11 @@ is an open dialog: Claude Code may show a menu, one row of which spends credits.
 - **Antigravity**: a `Stop` with the `terminationReason` `ERROR` whose `error` names a quota. It has no reset time here.
   Any other error is `"stoppedOnError":true` on the frame: qits-workspaces compares it with the limits it knows. The text
   of each error is once in the container's own log, without addresses, paths and long words: no real one is known yet.
+- **After such another error** nothing is typed for 90 seconds (`errorRest`), as in qits-workspaces: a message, a goal and a
+  `/rename` that wait here stay, and are typed after that. The next turn ends the rest, and a person types as ever. If the error
+  was a limit, qits-workspaces says so with `{"type":"agentUsageLimit","commandId":…,"usageLimit":{…}}`, `since` being the
+  `at` of the error's frame. From then on it is as if the harness had named the limit. A word that comes after the
+  next turn began changes nothing, and without one (an older qits-workspaces) the rest is all.
 - **It ends** with a `Stop` that ended well, a prompt hook at or after the reset, the `Notification`
   `quota_auto_resume_fired`, and the end of the harness. A prompt before the reset is a notice of background work.
 - `quota_auto_resume_fired`, `_stale` and `_disabled` are no dialog and no wait for input. The first one makes a BUSY frame when

@@ -54,6 +54,9 @@ type personTurns struct {
 	// limited: the harness waits for the reset of a usage limit, and may show a menu of it (usage_limit.go). For
 	// typing that is an open dialog.
 	limited bool
+	// rest is until when nothing is typed after a turn that ended with an error which may be such a limit. A person
+	// is not told of it: it is no dialog.
+	rest time.Time
 
 	idle       bool      // the turn of the main conversation has ended
 	interrupts uint64    // commands.Interrupts, as far as it was looked at
@@ -379,7 +382,7 @@ func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) strin
 		return apigen.AgentTurnResultReasonStarting.String()
 	case p.hooked != commandID:
 		return ""
-	case p.limited, p.dialogOpen(), time.Since(p.closed) < codingagents.SubmitPause: // an ESC and a character at once are another key
+	case p.mayShowLimit(), p.dialogOpen(), time.Since(p.closed) < codingagents.SubmitPause: // an ESC and a character at once are another key
 		return apigen.AgentTurnResultReasonDialog.String()
 	case len(p.asking) > 0:
 		return apigen.AgentTurnResultReasonWorking.String()
@@ -399,6 +402,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		p.turnFile, p.turnOffset = "", 0
 	}
 	p.limited = hook.Limited
+	r.restLocked(agent, commandID, hook, first)
 	r.interruptedLocked(agent, commandID) // it came before this hook
 	cmd, _ := r.store.Find(commandID)
 	claude := isClaude(cmd)
@@ -599,6 +603,9 @@ func (r *AgentRuntime) lineAfterLocked(p *personTurns, commandID string, prompt 
 // asks reports whether a dialog is open or may open unannounced.
 func (p *personTurns) asks() bool { return p.dialog || len(p.asking) > 0 }
 
+// mayShowLimit: the harness shows the menu of a usage limit, or may do so.
+func (p *personTurns) mayShowLimit() bool { return p.limited || time.Now().Before(p.rest) }
+
 func (p *personTurns) dialogOpen() bool {
 	for _, open := range p.asking {
 		if open {
@@ -627,7 +634,7 @@ func (r *AgentRuntime) inputLineLocked(p *personTurns, commandID string) inputLi
 func (r *AgentRuntime) atPromptLocked(agent *runtimeAgent, commandID string) bool {
 	cmd, p := r.runningLocked(agent), &agent.person
 	return !r.closed && r.agents[agent.agentID] == agent && cmd != nil && cmd.ID == commandID &&
-		p.atPrompt == commandID && p.keys == r.registry.OtherKeys(commandID) && !p.asks() && !p.limited
+		p.atPrompt == commandID && p.keys == r.registry.OtherKeys(commandID) && !p.asks() && !p.mayShowLimit()
 }
 
 // personHoldsLocked is why a turn is not typed into the running commandID.
@@ -636,7 +643,7 @@ func (r *AgentRuntime) personHoldsLocked(agent *runtimeAgent, commandID string) 
 	switch {
 	case p.hooked != commandID:
 		return apigen.AgentTurnResultReasonStarting.String()
-	case p.limited, p.dialogOpen():
+	case p.mayShowLimit(), p.dialogOpen():
 		return apigen.AgentTurnResultReasonDialog.String()
 	case r.inputLineLocked(p, commandID).draft:
 		return apigen.AgentTurnResultReasonDraft.String()

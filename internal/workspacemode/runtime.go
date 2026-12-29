@@ -313,6 +313,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 				r.shipper.TakeAnswersSoon()
 			}
 		},
+		OnUsageLimit: r.takeUsageLimit,
 		OnReportHooks: func() {
 			if r.hooks != nil {
 				r.hooks.ReportCurrent()
@@ -657,25 +658,25 @@ func (r *Runtime) wireAgents(
 	agents := NewAgentRuntime(AgentRuntimeConfig{
 		OtherProjectsDir: otherProjects,
 
-		Worktrees:    worktrees,
-		Projects:     r.projects,
-		ReadOnly:     r.cfg.ReleaseCheckout,
-		Store:        store,
-		Registry:     cmdReg,
-		Commands:     shared,
-		ClaudeMount:  r.cfg.ClaudeMount,
-		FormerBase:   r.formerBase(),
-		Memory:       r.memory,
+		Worktrees:       worktrees,
+		Projects:        r.projects,
+		ReadOnly:        r.cfg.ReleaseCheckout,
+		Store:           store,
+		Registry:        cmdReg,
+		Commands:        shared,
+		ClaudeMount:     r.cfg.ClaudeMount,
+		FormerBase:      r.formerBase(),
+		Memory:          r.memory,
 		ReadyTimeout:    r.cfg.AgentReadyTimeout,
 		InFlight:        r.harnessInFlight,
 		BusySeq:         r.harnessBusySeq,
 		OnInterruptIdle: r.harnessInterruptIdle,
 		OnAgyReady:      r.synthesizeAgySessionStart,
-		OnDialog:     r.reportDialog,
-		Configs:      agentConfigs,
-		Plugins:      pluginServiceCache{svc: plugins},
-		Logger:       r.logger,
-		Spans:        r.opts.Spans,
+		OnDialog:        r.reportDialog,
+		Configs:         agentConfigs,
+		Plugins:         pluginServiceCache{svc: plugins},
+		Logger:          r.logger,
+		Spans:           r.opts.Spans,
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(
 				seat.Commands,
@@ -812,6 +813,16 @@ func (r *Runtime) observeHook(commandID string, hook HarnessHook) HookAnswer {
 		return HookAnswer{}
 	}
 	return ag.ObserveHook(commandID, hook)
+}
+
+// takeUsageLimit is qits-workspaces' word that the harness waits for the reset of a usage limit.
+func (r *Runtime) takeUsageLimit(m AgentUsageLimit) {
+	r.mu.RLock()
+	ag := r.agents
+	r.mu.RUnlock()
+	if ag != nil && r.hooks != nil && r.hooks.takeLimit(V(m.CommandID), m.UsageLimit) {
+		ag.LimitTold(V(m.CommandID), r.hooks.limitedNow)
+	}
 }
 
 func (r *Runtime) sendTagged(msg Message) {

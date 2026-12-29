@@ -33,6 +33,10 @@ const (
 	maxErrorTexts = 20
 )
 
+// errorRest is how long nothing is typed after a turn of Antigravity that ended with an error which may be a limit:
+// as long as in qits-workspaces, which learns in that time whether it was one.
+var errorRest = 90 * time.Second
+
 // limitWait is how long StopFailure waits for the line that tells of its limit.
 var limitWait = time.Second
 
@@ -117,6 +121,54 @@ func (h *HookWebhook) observeLimit(event string, body map[string]json.RawMessage
 		h.limits.forget(commandID)
 	}
 	return resumed, failed
+}
+
+// restLocked begins the rest after a turn that ended with an error, and ends it with the next turn. At its end what
+// waits is typed: the held turns are tried again anyway, the launch service's name is not.
+func (r *AgentRuntime) restLocked(agent *runtimeAgent, commandID string, hook HarnessHook, first bool) {
+	p := &agent.person
+	switch {
+	case hook.Failed:
+		p.rest = time.Now().Add(errorRest)
+		time.AfterFunc(errorRest, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.dialogsEndedLocked(agent, commandID)
+		})
+	case first, hook.AgentID == "" && (hook.Event == "PreInvocation" || hook.Event == "UserPromptSubmit" || hook.Event == "Stop"):
+		p.rest = time.Time{}
+	}
+}
+
+// takeLimit takes in that qits-workspaces found the last stop of the command, an error, to be a usage limit. From then on
+// it is as if the harness had named it. It reports false when a turn has begun since.
+func (h *HookWebhook) takeLimit(commandID string, limit UsageLimit) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, known := h.lastByCommand[commandID]
+	_, waits := h.limits.waits[commandID]
+	if began := h.limits.began[commandID]; !known || waits || (!began.IsZero() && began.UnixMilli() > limit.Since) {
+		return false
+	}
+	h.limits.waits[commandID] = limit
+	return true
+}
+
+// LimitTold has nothing typed into the command while limited, which a hook may have ended meanwhile.
+func (r *AgentRuntime) LimitTold(commandID string, limited func(commandID string) bool) {
+	r.mu.Lock()
+	agent := r.agents[r.commandAgents[commandID]]
+	r.mu.Unlock()
+	if agent == nil {
+		return
+	}
+	agent.person.line.Lock() // no hook is taken in between
+	defer agent.person.line.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if agent.person.hooked == commandID {
+		agent.person.limited = limited(commandID)
+	}
 }
 
 // quotaNotice reports whether a Notification is one of Claude Code's own wait for the reset. It is no dialog, and

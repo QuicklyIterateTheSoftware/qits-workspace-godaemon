@@ -103,6 +103,8 @@ type HarnessHook struct {
 
 	// Limited: the harness waits for the reset of a usage limit. Resumed: with this hook it goes on after one.
 	Limited, Resumed bool
+	// Failed: the turn ended with an error that names no quota, and may be a usage limit all the same.
+	Failed bool
 }
 
 // HookAnswer is what the answer to a UserPromptSubmit tells Claude Code. The zero value is an empty answer.
@@ -338,7 +340,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	resumed, onError := h.observeLimit(hookEvent, body, commandID, claude)
 	if h.onHook != nil && !synthetic {
 		hook := h.harnessHook(hookEvent, body, claude)
-		hook.Limited, hook.Resumed = h.limitedNow(commandID), resumed
+		hook.Limited, hook.Resumed, hook.Failed = h.limitedNow(commandID), resumed, onError
 		answer = h.onHook(commandID, hook)
 	}
 	state := mapHookState(hookEvent)

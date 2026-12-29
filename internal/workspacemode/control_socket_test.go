@@ -27,6 +27,7 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 	tunnelRespCh := make(chan string, 1)
 	pullCh := make(chan string, 1)
 	resyncCh := make(chan TranscriptResync, 1)
+	limitCh := make(chan AgentUsageLimit, 1)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/stream/abc" {
@@ -79,8 +80,10 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 			DescribeConfig{CorrelationID: S("c1")},
 			PullBranch{CorrelationID: S("p1"), Branch: S("main")},
 			TranscriptResync{SessionID: S("sess-1"), File: S(TranscriptMain), Size: 42},
+			AgentUsageLimit{CommandID: S("cmd-1"), UsageLimit: UsageLimit{Since: 7}},
 			OpenStream{Nonce: S("n1"), Path: S("/stream/abc"), Target: TargetAPI},
 		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ofALaterService"}`)) // it is dropped
 		for _, f := range frames {
 			raw, _ := Encode(f)
 			_ = conn.Write(ctx, websocket.MessageText, raw)
@@ -119,6 +122,7 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 		},
 		OnPullBranch: func(branch string) { pullCh <- branch },
 		OnResync:     func(r TranscriptResync) { resyncCh <- r },
+		OnUsageLimit: func(l AgentUsageLimit) { limitCh <- l },
 	}, nil)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -142,6 +146,15 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for transcriptResync")
+	}
+
+	select {
+	case l := <-limitCh:
+		if V(l.CommandID) != "cmd-1" || l.UsageLimit.Since != 7 {
+			t.Fatalf("unexpected limit: %+v", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for agentUsageLimit")
 	}
 
 	select {
