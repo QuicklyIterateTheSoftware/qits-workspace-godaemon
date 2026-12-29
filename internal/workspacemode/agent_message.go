@@ -200,6 +200,7 @@ func (r *AgentRuntime) sayLocked(agentID, id, text string, goal bool) (AgentTurn
 	if m.giving {
 		return r.toldLocked(agent, m, givingReason(m)), nil
 	}
+	r.lookCameBackLocked(agent, agent.commandID)
 	if r.lookLocked(agent, m); r.agents[agentID] != agent || agent.message != m || m.giving {
 		return r.toldLocked(agent, m, apigen.AgentTurnResultReasonLineBusy.String()), nil // another call was faster
 	}

@@ -560,6 +560,15 @@ func (r *CommandRegistry) Interrupts(commandID string) uint64 {
 	return s.draft.Interrupts()
 }
 
+// InterruptedAt is DraftTracker.InterruptedAt of a running terminal.
+func (r *CommandRegistry) InterruptedAt(commandID string) time.Time {
+	s := r.Session(commandID)
+	if s == nil {
+		return time.Time{}
+	}
+	return s.draft.InterruptedAt()
+}
+
 // TerminalTitle returns the last OSC 0/2 title seen from a running terminal and its sequence.
 func (r *CommandRegistry) TerminalTitle(commandID string) (string, uint64) {
 	s := r.Session(commandID)
@@ -623,6 +632,13 @@ func (r *CommandRegistry) MarkDraft(commandID string, hasDraft bool) bool {
 	}
 	s.MarkDraft(hasDraft)
 	return true
+}
+
+// ClearDraft is DraftTracker.ClearDraft of a running terminal.
+func (r *CommandRegistry) ClearDraft(commandID string, keys uint64) {
+	if s := r.Session(commandID); s != nil {
+		s.draft.ClearDraft(keys)
+	}
 }
 
 // InputUnlessDraft writes server bytes to a running terminal only if there is

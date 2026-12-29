@@ -595,6 +595,23 @@ The message stays `TAKEN` for qits-workspaces, and later ones do not wait for it
   courses and in random ones by seed. The release gate does not run it (build tag `realclaude`); its head says how to
   start it. Run it when a new Claude Code is pinned, or when this rule changes.
 
+**The daemon's own Esc** (qits-5775, `internal/workspacemode/came_back.go`). `POST …/interrupt` before the first answer
+puts the prompt back into the input line too. For a work agent's Claude Code the daemon keeps what may be there:
+
+- **A text of the platform**: the whole prompt is a message that the daemon typed, its `/compact`, or the opening prompt of the
+  session. The next text erases it first. The message goes with the next prompt, as above. `/compact` does not.
+- **Anything else** is a person's draft, also a message to which they added a word, or one that Claude Code sent together
+  with a prompt of theirs. It is neither erased nor sent, and messages are `HELD` with `DRAFT` until the person's next Enter.
+- The daemon takes this mark away again if nobody has pressed a key and the prompt stayed in the conversation: the session file
+  has an answer or `[Request interrupted by user` behind it, or its turn ended with a `Stop`.
+- Nothing changes at an idle prompt, at an open dialog of a call, for a `/goal`, which stays, and when a draft was in the line.
+- A prompt that waited in Claude Code's queue begins without a hook, also after the `Stop` of the turn before. All that wait
+  there are sent as one prompt, and come back as one text.
+- **The Esc goes alone**: not into a text that is being typed (it waits 3 seconds at most), at least 1.5 seconds after the last
+  Esc or Ctrl-C, and with 300 ms before the next text or key. A second Esc after half a second clears the input line or opens
+  the Rewind menu, and a text glued to an Esc is lost.
+- An Esc of the person, ad-hoc agents, Kimi and Antigravity: as before.
+
 **The person can hold every message** (qits-5759, `internal/workspacemode/notification_block.go`): `blockNotifications`
 on the socket of an ad-hoc agent's terminal.
 

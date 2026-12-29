@@ -231,6 +231,10 @@ func TestInterruptIdleViaOSCTitleBeforeFirstAnswer(t *testing.T) {
 	e := newInterruptEnv(t, AgentStartRequest{})
 	e.emitOSC("\x1b]0;◐ Thinking\x07")
 	e.waitTitle("◐ Thinking")
+	// A message of the platform: a person's prompt would be their draft now (qits-5775).
+	if res, err := e.rt.Say("one", "m-first", "first"); err != nil || res.State != apigen.AgentMessageStateTyped.String() {
+		t.Fatalf("Say: %+v %v", res, err)
+	}
 	e.prompt("first")
 	if !e.hooks.InFlight(e.id) {
 		t.Fatal("expected BUSY / InFlight after prompt")
@@ -279,7 +283,8 @@ func TestInterruptIdleViaTranscriptAndYieldIdleRefusesBackgroundWork(t *testing.
 	e.rt.restSettle = 10 * time.Millisecond
 	e.prompt("run tool")
 	e.appendJSONL(
-		`{"type":"assistant","message":{"content":[{"type":"text","text":"running bash"}]}}`,
+		`{"type":"user","uuid":"u1","parentUuid":null,"message":{"content":"run tool"}}`,
+		`{"type":"assistant","uuid":"u2","parentUuid":"u1","message":{"content":[{"type":"text","text":"running bash"}]}}`,
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"interrupted"}]}}`,
 	)
 
