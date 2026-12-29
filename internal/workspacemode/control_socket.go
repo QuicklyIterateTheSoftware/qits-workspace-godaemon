@@ -52,6 +52,8 @@ type ControlSocket struct {
 	// checkoutResult is the last Provisioned or ProvisionFailed frame passed to
 	// Send, nil before there is one.
 	checkoutResult []byte
+	// connectedAt is when the last connection began.
+	connectedAt time.Time
 }
 
 // NewControlSocket constructs a ControlSocket wired to dial.Client and tunnel.Manager.
@@ -171,6 +173,14 @@ func (cs *ControlSocket) Connected() bool {
 	return cs.client.Connected()
 }
 
+// Link reports whether the control socket is connected, and since when.
+func (cs *ControlSocket) Link() (up bool, since time.Time) {
+	up = cs.client.Connected() // before the time, which is noted first
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return up, cs.connectedAt
+}
+
 // QueueLen is the number of frames that wait to be written.
 func (cs *ControlSocket) QueueLen() int {
 	return cs.client.QueueLen()
@@ -222,6 +232,7 @@ func (cs *ControlSocket) onConnect(_ context.Context, send dial.SendFunc) {
 	// frame is still lost when the receiver was not waiting for it or the
 	// connection died, and the sticky queue only retries a failed write.
 	cs.mu.Lock()
+	cs.connectedAt = time.Now()
 	result := cs.checkoutResult
 	cs.mu.Unlock()
 	if result != nil {

@@ -54,8 +54,8 @@ type personTurns struct {
 	// limited: the harness waits for the reset of a usage limit, and may show a menu of it (usage_limit.go). For
 	// typing that is an open dialog.
 	limited bool
-	// rest is until when nothing is typed after a turn that ended with an error which may be such a limit. A person
-	// is not told of it: it is no dialog.
+	// rest is when a turn ended with an error that may be such a limit, while nothing is typed after it. A person is
+	// not told of it: it is no dialog.
 	rest time.Time
 
 	idle       bool      // the turn of the main conversation has ended
@@ -604,7 +604,7 @@ func (r *AgentRuntime) lineAfterLocked(p *personTurns, commandID string, prompt 
 func (p *personTurns) asks() bool { return p.dialog || len(p.asking) > 0 }
 
 // mayShowLimit: the harness shows the menu of a usage limit, or may do so.
-func (p *personTurns) mayShowLimit() bool { return p.limited || time.Now().Before(p.rest) }
+func (p *personTurns) mayShowLimit() bool { return p.limited || !p.rest.IsZero() }
 
 func (p *personTurns) dialogOpen() bool {
 	for _, open := range p.asking {

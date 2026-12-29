@@ -37,6 +37,13 @@ const (
 // as long as in qits-workspaces, which learns in that time whether it was one.
 var errorRest = 90 * time.Second
 
+// restBound is when the rest ends in any case, also while qits-workspaces is away. Until then a waiting name or message
+// does no harm, and an hour is after how long qits-workspaces tries a limit with an unknown reset.
+var restBound = time.Hour
+
+// restLook is how often the rest looks at the connection.
+const restLook = time.Second
+
 // limitWait is how long StopFailure waits for the line that tells of its limit.
 var limitWait = time.Second
 
@@ -129,15 +136,39 @@ func (r *AgentRuntime) restLocked(agent *runtimeAgent, commandID string, hook Ha
 	p := &agent.person
 	switch {
 	case hook.Failed:
-		p.rest = time.Now().Add(errorRest)
-		time.AfterFunc(errorRest, func() {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.dialogsEndedLocked(agent, commandID)
-		})
+		p.rest = time.Now()
+		r.awaitRestLocked(agent, commandID, p.rest)
 	case first, hook.AgentID == "" && (hook.Event == "PreInvocation" || hook.Event == "UserPromptSubmit" || hook.Event == "Stop"):
 		p.rest = time.Time{}
 	}
+}
+
+// awaitRestLocked ends the rest that began at began. While the control socket is away nobody can say that the error was a
+// limit, so the rest begins anew with the next connection, until restBound.
+func (r *AgentRuntime) awaitRestLocked(agent *runtimeAgent, commandID string, began time.Time) {
+	end, last := began.Add(errorRest), began.Add(restBound)
+	if r.serviceLink != nil {
+		if up, since := r.serviceLink(); !up {
+			end = last
+		} else if anew := since.Add(errorRest); anew.After(end) {
+			end = anew
+		}
+	}
+	if end.After(last) {
+		end = last
+	}
+	if wait := time.Until(end); wait > 0 {
+		time.AfterFunc(min(wait, restLook), func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if !r.closed && agent.person.rest.Equal(began) { // else another turn began
+				r.awaitRestLocked(agent, commandID, began)
+			}
+		})
+		return
+	}
+	agent.person.rest = time.Time{}
+	r.dialogsEndedLocked(agent, commandID)
 }
 
 // takeLimit takes in that qits-workspaces found the last stop of the command, an error, to be a usage limit. From then on

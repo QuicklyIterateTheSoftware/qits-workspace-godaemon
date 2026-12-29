@@ -657,6 +657,7 @@ func (r *Runtime) wireAgents(
 	}
 	agents := NewAgentRuntime(AgentRuntimeConfig{
 		OtherProjectsDir: otherProjects,
+		ServiceLink:      r.serviceLink,
 
 		Worktrees:       worktrees,
 		Projects:        r.projects,
@@ -813,6 +814,16 @@ func (r *Runtime) observeHook(commandID string, hook HarnessHook) HookAnswer {
 		return HookAnswer{}
 	}
 	return ag.ObserveHook(commandID, hook)
+}
+
+func (r *Runtime) serviceLink() (up bool, since time.Time) {
+	r.mu.RLock()
+	cs := r.controlSocket
+	r.mu.RUnlock()
+	if cs == nil {
+		return false, time.Time{}
+	}
+	return cs.Link()
 }
 
 // takeUsageLimit is qits-workspaces' word that the harness waits for the reset of a usage limit.

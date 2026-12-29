@@ -295,6 +295,7 @@ type AgentRuntime struct {
 	logger          *slog.Logger
 	spans           *telemetry.Spans
 	heldTurnRetry   time.Duration
+	serviceLink     func() (up bool, since time.Time)
 	onAgyReady      func(commandID, sessionID string)
 	onDialog        func(commandID string)
 	agyReadySettle  time.Duration
@@ -349,6 +350,8 @@ type AgentRuntimeConfig struct {
 	Plugins      PluginCache
 	Logger       *slog.Logger
 	Spans        *telemetry.Spans
+	// ServiceLink is whether the control socket is connected, and since when. Nil: it always is.
+	ServiceLink func() (up bool, since time.Time)
 	// HeldTurnRetry is how often a turn held for a person is tried again.
 	HeldTurnRetry time.Duration
 	// OnAgyReady is called once an interactive Antigravity terminal launched without an opening
@@ -413,6 +416,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		logger:          logger,
 		spans:           cfg.Spans,
 		heldTurnRetry:   heldTurnRetry,
+		serviceLink:     cfg.ServiceLink,
 		onAgyReady:      cfg.OnAgyReady,
 		onDialog:        cfg.OnDialog,
 		agyReadySettle:  agyReadySettle,

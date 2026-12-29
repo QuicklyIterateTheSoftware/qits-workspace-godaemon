@@ -159,6 +159,9 @@ func TestControlSocketHandshakeHandlersAndTunnel(t *testing.T) {
 
 	select {
 	case resp := <-tunnelRespCh:
+		if up, since := cs.Link(); !up || time.Since(since) > time.Minute {
+			t.Errorf("the link is up: %v since %v", up, since)
+		}
 		if !strings.Contains(resp, "hello-from-local-api:/ping") {
 			t.Fatalf("unexpected tunnel response: %q", resp)
 		}

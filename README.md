@@ -667,6 +667,8 @@ is an open dialog: Claude Code may show a menu, one row of which spends credits.
   was a limit, qits-workspaces says so with `{"type":"agentUsageLimit","commandId":…,"usageLimit":{…}}`, `since` being the
   `at` of the error's frame. From then on it is as if the harness had named the limit. A word that comes after the
   next turn began changes nothing, and without one (an older qits-workspaces) the rest is all.
+- **While the control socket is away** the rest does not end, as nobody can say that it was a limit. It begins anew with the
+  next connection, and ends an hour after the error in any case (`restBound`).
 - **It ends** with a `Stop` that ended well, a prompt hook at or after the reset, the `Notification`
   `quota_auto_resume_fired`, and the end of the harness. A prompt before the reset is a notice of background work.
 - `quota_auto_resume_fired`, `_stale` and `_disabled` are no dialog and no wait for input. The first one makes a BUSY frame when

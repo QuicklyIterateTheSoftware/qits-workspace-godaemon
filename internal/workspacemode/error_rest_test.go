@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -152,4 +153,55 @@ func TestALimitThatTheServiceTellsIsWaitedFor(t *testing.T) {
 	if worker.hooks.limitedNow(worker.id) || person.hooks.limitedNow(person.id) {
 		t.Fatal("a late word begins a wait")
 	}
+}
+
+// Without its connection the daemon cannot hear that the error was a limit. So the rest goes on, and begins anew with
+// the next connection; but not for ever.
+func TestTheRestGoesOnWithoutTheService(t *testing.T) {
+	link := func(rt *AgentRuntime) (set func(up bool, since time.Time)) {
+		var mu sync.Mutex
+		up, since := true, time.Now()
+		rt.serviceLink = func() (bool, time.Time) { mu.Lock(); defer mu.Unlock(); return up, since }
+		return func(u bool, at time.Time) { mu.Lock(); defer mu.Unlock(); up, since = u, at }
+	}
+	old, both := "/rename 0/1 worker-1", []string{"/rename 0/1 worker-1", "/rename 1/1 worker-1"}
+	t.Run("and the service tells it afterwards", func(t *testing.T) {
+		shortRest(t, 600*time.Millisecond)
+		s := workingWorker(t)
+		set := link(s.rt)
+		s.hook("Stop", agyFails)
+		since := time.Now().UnixMilli()
+		set(false, time.Time{})
+		time.Sleep(1200 * time.Millisecond)
+		s.entered(old)
+		set(true, time.Now())
+		time.Sleep(200 * time.Millisecond)
+		(&Runtime{agents: s.rt, hooks: s.hooks}).takeUsageLimit(AgentUsageLimit{CommandID: S(s.id), UsageLimit: UsageLimit{Since: since}})
+		time.Sleep(1200 * time.Millisecond)
+		s.entered(old)
+	})
+	t.Run("and it was no limit", func(t *testing.T) {
+		shortRest(t, 600*time.Millisecond)
+		s := workingWorker(t)
+		set := link(s.rt)
+		s.hook("Stop", agyFails)
+		set(false, time.Time{})
+		time.Sleep(900 * time.Millisecond)
+		set(true, time.Now())
+		time.Sleep(300 * time.Millisecond)
+		s.entered(old)
+		s.entered(both...)
+	})
+	t.Run("and the service stays away", func(t *testing.T) {
+		shortRest(t, 200*time.Millisecond)
+		was := restBound
+		restBound = 1500 * time.Millisecond
+		t.Cleanup(func() { restBound = was })
+		s := workingWorker(t)
+		link(s.rt)(false, time.Time{})
+		s.hook("Stop", agyFails)
+		time.Sleep(900 * time.Millisecond)
+		s.entered(old)
+		s.entered(both...)
+	})
 }
