@@ -57,7 +57,7 @@ type realSession struct {
 
 	prompts, messages int
 	said              map[string]bool // the messages, and whether they were TAKEN
-	putAway           map[string]bool // answered before a /clear or /compact
+	putAway           map[string]bool // the model had it before a /clear or /compact
 }
 
 func newRealSession(t *testing.T) *realSession {
@@ -228,10 +228,15 @@ func (s *realSession) serveModel(w http.ResponseWriter, req *http.Request) {
 	got := &modelRequest{text: ofCommand.ReplaceAllString(all, "")}
 	s.mu.Lock()
 	mode, n := s.mode, len(s.requests)
-	if len(body.Tools) > 0 && !strings.Contains(last, "CRITICAL: Respond with TEXT ONLY") {
+	if strings.Contains(last, "CRITICAL: Respond with TEXT ONLY") { // the summary of a /compact, which would tell of what it was given
+		mode = "fast"
+		for id := range s.said {
+			s.putAway[id] = s.putAway[id] || strings.Contains(got.text, id)
+		}
+	} else if len(body.Tools) > 0 {
 		s.requests = append(s.requests, got)
 	} else {
-		mode = "fast" // a title, or the summary of a /compact
+		mode = "fast" // a title
 	}
 	s.mu.Unlock()
 	if (mode == "bg" || mode == "tool") && strings.Contains(last, "toolu_") {
@@ -347,6 +352,12 @@ func (s *realSession) shell() {
 	s.command("echo hi", 2500)
 }
 
+func (s *realSession) says(id string, taken bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.said[id] = taken
+}
+
 // platform tells the message until it is TAKEN, or for at most the time.
 func (s *realSession) platform(id string, most time.Duration) bool {
 	last := ""
@@ -361,7 +372,7 @@ func (s *realSession) platform(id string, most time.Duration) bool {
 			s.notes("%s: %s", id, now)
 		}
 		if told.State == isTaken {
-			s.said[id] = true
+			s.says(id, true)
 			return true
 		}
 	}
@@ -529,7 +540,7 @@ func TestRealClaudeAtRandom(t *testing.T) {
 					if pending == "" {
 						s.messages++
 						pending = fmt.Sprintf("PLATFORM-%d.", s.messages)
-						s.said[pending] = false
+						s.says(pending, false)
 					}
 					if s.platform(pending, time.Duration(300+random.Intn(1500))*time.Millisecond) {
 						pending = ""

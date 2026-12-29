@@ -564,6 +564,35 @@ func TestPromptsThatBeginATurnTogether(t *testing.T) {
 	})
 }
 
+func TestAMessageAnsweredBetweenTwoClearsIsNotGivenAgain(t *testing.T) {
+	s := newAnsweredSession(t)
+	s.say("m1", "notice", isTyped, "")
+	s.begins("clear", "cleared") // before its hook
+	s.enters("p1", "notice")
+	s.answered("p1")
+	s.begins("clear", "cleared again")
+	s.gets("p2")
+	s.answered("p2")
+	s.gets("p3")
+}
+
+// A hook may have begun to look before another one gave the message.
+func TestALookFromBeforeAMessageWasGivenGivesNothing(t *testing.T) {
+	s := newAnsweredSession(t)
+	s.typed("m1", "p1", "notice")
+	s.rt.mu.Lock()
+	defer s.rt.mu.Unlock()
+	agent := s.rt.agents["one"]
+	looks := takenLooks(agent.taken)
+	looks[0].verdict = takenBack
+	for i, want := range []string{tookIntro + "notice", ""} {
+		hook := HarnessHook{Event: "UserPromptSubmit", Prompt: nextText, PromptID: fmt.Sprint("p", i+2)}
+		if context, _ := s.rt.takenBackLocked(agent, s.id, hook, looks, s.file, transcript.Size(s.file)); context != want {
+			t.Fatalf("%d: %q", i, context)
+		}
+	}
+}
+
 // Two hooks at the same time: the second one looks while the first one gets its answer.
 func TestHooksAtTheSameTimeGiveAMessageOnce(t *testing.T) {
 	s := newAnsweredSession(t)
@@ -635,6 +664,20 @@ func TestAQueuedPromptGetsNothingOfTheRunningTurn(t *testing.T) {
 		s.say("m1", "notice", isTyped, "")
 		s.enters("p1", "long work")
 		s.submits("p1", "notice")
+		s.queues("enqueue", "notice")
+		s.queues("popAll", "notice")
+		s.answer()
+		s.gets("p2")
+	})
+	t.Run("deleted from the queue, and only the file before it has the turn", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		s.say("m1", "notice", isTyped, "")
+		s.enters("p1", "long work")
+		typedAt := transcript.Size(s.file)
+		s.submits("p1", "notice")
+		s.rt.mu.Lock()
+		s.rt.agents["one"].taken[0].offset = typedAt
+		s.rt.mu.Unlock()
 		s.queues("enqueue", "notice")
 		s.queues("popAll", "notice")
 		s.answer()
