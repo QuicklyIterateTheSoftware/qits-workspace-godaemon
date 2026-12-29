@@ -304,6 +304,7 @@ type AgentRuntime struct {
 	promptLines           func(path string, offset int64) []string
 	lookBack              func(path string, offset int64, text, mark string, unopened bool) transcript.Fate
 	restSettle            time.Duration
+	goalStall             time.Duration
 	interruptPollInterval time.Duration
 	interruptSettle       time.Duration
 	interruptWatchTimeout time.Duration
@@ -365,6 +366,8 @@ type AgentRuntimeConfig struct {
 	AgyReadySettle time.Duration
 	// RestSettle overrides DefaultRestSettle when positive.
 	RestSettle time.Duration
+	// GoalStall overrides DefaultGoalStall when positive.
+	GoalStall time.Duration
 }
 
 // NewAgentRuntime constructs an AgentRuntime.
@@ -392,6 +395,10 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	restSettle := cfg.RestSettle
 	if restSettle <= 0 {
 		restSettle = DefaultRestSettle
+	}
+	goalStall := cfg.GoalStall
+	if goalStall <= 0 {
+		goalStall = DefaultGoalStall
 	}
 	r := &AgentRuntime{
 		worktrees:      cfg.Worktrees,
@@ -425,6 +432,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		promptLines:           transcript.PromptLines,
 		lookBack:              transcript.LookBack,
 		restSettle:            restSettle,
+		goalStall:             goalStall,
 		interruptPollInterval: defaultInterruptPollInterval,
 		interruptSettle:       defaultInterruptSettle,
 		interruptWatchTimeout: defaultInterruptWatchTimeout,

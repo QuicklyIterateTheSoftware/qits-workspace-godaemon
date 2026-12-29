@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -460,4 +461,166 @@ func TestTheYieldIdleDoor(t *testing.T) {
 	post("/agent-worktrees", `{`+start+`,"newSession":"yes"}`, 400, "newSession must be a boolean")
 	post("/agent-worktrees", `{`+start+`,"newSession":true,"sessionId":"x"}`, 400, "exclude each other")
 	post("/agent-worktrees", `{`+start+`,"newSession":true}`, 200, `"launched":true,"resumed":false`)
+}
+
+// --- unmet /goal (qits-5867) ---
+
+func TestAnUnmetGoalHoldsYieldIdleUntilMetOrCleared(t *testing.T) {
+	for name, endEntry := range map[string]string{
+		"met":     goalIsMet,
+		"cleared": goalIsCleared,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := resting(t)
+			s.records(goalIsSet, "finish the task")
+			s.records(goalIsChecked, "finish the task")
+			s.waitsFor("WORKING")
+
+			// Higher-priority reasons still take precedence over an active unmet goal.
+			s.types("draft")
+			s.waitsFor("DRAFT")
+			for range "draft" {
+				s.types("\x7f")
+			}
+			s.waitsFor("WORKING")
+
+			// Once the goal is met or cleared and restSettle has elapsed, YieldIdle stops the harness.
+			s.records(endEntry, "finish the task")
+			s.yields()
+		})
+	}
+}
+
+func TestAPendingGoalClearHoldsYieldIdle(t *testing.T) {
+	s := resting(t)
+	s.rt.mu.Lock()
+	s.rt.agents["one"].goalEnds = goalEnd{in: s.id, text: "finish the task"}
+	s.rt.mu.Unlock()
+	s.waitsFor("WORKING")
+
+	s.rt.mu.Lock()
+	s.rt.agents["one"].goalEnds = goalEnd{}
+	s.rt.mu.Unlock()
+	s.yields()
+}
+
+func TestAResumedSessionWithUnmetGoalBeforeFirstTurnYields(t *testing.T) {
+	rt, hooks, pty := ptyRuntime(t, func(*AgentRuntime, AgentActivity) {})
+	started, err := rt.Start(AgentStartRequest{AgentID: "one", Standing: true, Mode: apigen.AgentLaunchModeInteractive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &told{t: t, rt: rt, hooks: hooks, pty: pty, id: started.CommandID}
+	rt.restSettle = time.Millisecond
+	// The transcript from a prior run still has an unmet goal, but this launch has had no Stop yet.
+	s.records(goalIsSet, "carry on")
+	s.hook("SessionStart", `"source":"resume"`)
+	time.Sleep(5 * time.Millisecond)
+	s.yields()
+}
+
+func TestAStalledUnmetGoalYieldsAndTranscriptWriteResetsWindow(t *testing.T) {
+	s := resting(t)
+	s.rt.goalStall = time.Minute
+	s.records(goalIsSet, "finish the task")
+	s.waitsFor("WORKING")
+
+	// Backdate idleAt, wrote, and the transcript mtime past goalStall.
+	old := time.Now().Add(-2 * time.Minute)
+	s.rt.mu.Lock()
+	agent := s.rt.agents["one"]
+	file := s.rt.sessionFileLocked(agent, s.id)
+	agent.person.idleAt = old
+	agent.person.wrote = old
+	s.rt.mu.Unlock()
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	// A fresh transcript write resets the stall window even when idleAt and wrote are old.
+	now := time.Now()
+	if err := os.Chtimes(file, now, now); err != nil {
+		t.Fatal(err)
+	}
+	s.waitsFor("WORKING")
+
+	// Once the transcript mtime is also past goalStall, YieldIdle stops the harness.
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	s.yields()
+}
+
+func TestForcedYieldStopsHarnessWithUnmetGoal(t *testing.T) {
+	s := resting(t)
+	s.records(goalIsSet, "finish the task")
+	s.waitsFor("WORKING")
+
+	yielded, err := s.rt.Yield("one")
+	if err != nil || !yielded || s.running() {
+		t.Fatalf("forced yield: yielded=%v err=%v running=%v", yielded, err, s.running())
+	}
+}
+
+func TestAntigravityUnmetGoalHoldsYieldIdle(t *testing.T) {
+	const (
+		agyGoalSet = `{"type":"USER_INPUT","content":"<USER_REQUEST>\n/goal finish the task\n</USER_REQUEST>"}` + "\n"
+		agyDone    = `{"type":"PLANNER_RESPONSE","content":"All done.\n<!-- GOAL_COMPLETE -->"}` + "\n"
+		agyCancel  = `{"type":"PLANNER_RESPONSE","content":"Cancelled.\n<!-- GOAL_CANCELLED -->"}` + "\n"
+	)
+
+	setupAgy := func(t *testing.T) (*told, string) {
+		t.Helper()
+		s := newAgyTold(t)
+		s.rt.restSettle = time.Millisecond
+		file := filepath.Join(t.TempDir(), "transcript.jsonl")
+		if err := os.WriteFile(file, []byte(agyGoalSet), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rawPath, err := json.Marshal(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.agy("Stop", `"fullyIdle":true,"transcriptPath":`+string(rawPath))
+		time.Sleep(5 * time.Millisecond)
+		return s, file
+	}
+
+	for name, marker := range map[string]string{
+		"complete":  agyDone,
+		"cancelled": agyCancel,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, file := setupAgy(t)
+			s.waitsFor("WORKING")
+
+			f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteString(marker)
+			f.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.yields()
+		})
+	}
+
+	t.Run("stalled", func(t *testing.T) {
+		s, file := setupAgy(t)
+		s.rt.goalStall = time.Minute
+		s.waitsFor("WORKING")
+
+		old := time.Now().Add(-2 * time.Minute)
+		s.rt.mu.Lock()
+		agent := s.rt.agents["one"]
+		agent.person.idleAt = old
+		agent.person.wrote = old
+		s.rt.mu.Unlock()
+		if err := os.Chtimes(file, old, old); err != nil {
+			t.Fatal(err)
+		}
+		s.yields()
+	})
 }
