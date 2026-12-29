@@ -332,6 +332,22 @@ func TestAPersonsPromptThatCameBackIsADraft(t *testing.T) {
 			s.prompt("p1b", "mine")
 			s.interrupts()
 		}},
+		"queued, and the Stop before it comes behind the Esc": {"mine", func(s *backSession) {
+			s.persons("p1", "long work")
+			s.types("mine\r")
+			s.submits("p1", "mine")
+			s.interrupts()
+			s.stops("p1")
+		}},
+		"after a /compact that was not typed": {"mine", func(s *backSession) {
+			s.persons("p1", "mine")
+			s.types("x")
+			if res, err := s.rt.Turn("one", "/compact"); err == nil {
+				s.t.Fatalf("%+v", res)
+			}
+			s.types("\x7f")
+			s.interrupts()
+		}},
 		"queued behind a queued one": {"mine", func(s *backSession) {
 			s.persons("p1", "long work")
 			s.types("first\r")
@@ -474,6 +490,17 @@ func TestAPromptThatStaysLeavesNoDraft(t *testing.T) {
 		s.types("more")
 		s.interrupted("p1")
 		s.stops("p1")
+		s.say("m2", "two", isHeld, aDraft)
+	})
+	t.Run("the person typed between two interrupts", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.persons("p1", "mine")
+		s.interrupts()
+		time.Sleep(400 * time.Millisecond) // the look into the session file
+		s.types("more")
+		s.interrupted("p1")
+		s.interrupts()
+		time.Sleep(400 * time.Millisecond)
 		s.say("m2", "two", isHeld, aDraft)
 	})
 	t.Run("a message of the platform", func(t *testing.T) {
