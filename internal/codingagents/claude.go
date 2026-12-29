@@ -273,10 +273,6 @@ func (a *ClaudeCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain 
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a
 }
-func (a *ClaudeCodeAgent) AgentConfig(dir string, enabledPlugins map[string]bool) CodingAgent {
-	a.setAgentConfig(dir, enabledPlugins)
-	return a
-}
 func (a *ClaudeCodeAgent) DisabledPlugins(plugins []string) CodingAgent {
 	a.setDisabledPlugins(plugins)
 	return a
@@ -438,22 +434,12 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 		}
 		a.withWorkLinks(settings)
 	}
-	if a.agentConfigDir != "" {
-		if settings == nil {
-			settings = newOrderedObject()
-		}
-		settings.set("autoMemoryDirectory", filepath.Join(a.agentConfigDir, "memory"))
-	}
-	if a.agentConfigDir != "" || len(a.disabledPlugins) > 0 {
+	if len(a.disabledPlugins) > 0 {
 		if settings == nil {
 			settings = newOrderedObject()
 		}
 		plugins := newOrderedObject()
-		// Preserve agent's enabledPlugins, sorted for deterministic rendering.
-		for _, id := range slices.Sorted(maps.Keys(a.agentEnabledPlugins)) {
-			plugins.set(id, a.agentEnabledPlugins[id])
-		}
-		// Force every disabledPlugin to false, overriding the agent/shared layers.
+		// Force every disabledPlugin to false, overriding the shared layer. Sorted for deterministic rendering.
 		for _, id := range slices.Sorted(slices.Values(a.disabledPlugins)) {
 			plugins.set(id, false)
 		}
@@ -480,10 +466,6 @@ func (a *ClaudeCodeAgent) appendFlags(cmd *strings.Builder, interactive bool) er
 
 	cmd.WriteString(" --settings ")
 	cmd.WriteString(shellQuote(settings.encode()))
-	if a.agentConfigDir != "" {
-		cmd.WriteString(" --plugin-dir ")
-		cmd.WriteString(shellQuote(a.agentConfigDir))
-	}
 	if a.skipPermissions {
 		cmd.WriteString(" --dangerously-skip-permissions")
 	}
@@ -506,27 +488,13 @@ func headersByReference(config McpConfig, headerEnv map[string]string) *orderedO
 	return obj.set("headers", referenced)
 }
 
-// SkillsSentence returns the system-prompt sentence pointing an agent at its skills directory.
-func SkillsSentence(agentConfigDir string) string {
-	return "Skills you write for every later agent go in " +
-		filepath.Join(agentConfigDir, "skills") +
-		"/<name>/SKILL.md; they are reviewed before they are shared."
-}
-
-// systemPromptText is the text a harness adds to its system prompt: the surface's steering text and
-// the skills sentence. "" when there is none.
+// systemPromptText is the surface's steering text, which a harness adds to its system prompt. ""
+// when there is none.
 func (b *baseCodingAgent) systemPromptText() string {
-	text := b.systemPromptAppendix
-	if strings.TrimSpace(text) == "" {
-		text = ""
+	if strings.TrimSpace(b.systemPromptAppendix) == "" {
+		return ""
 	}
-	if b.agentConfigDir != "" {
-		if text != "" {
-			text += "\n\n"
-		}
-		text += SkillsSentence(b.agentConfigDir)
-	}
-	return text
+	return b.systemPromptAppendix
 }
 
 func (a *ClaudeCodeAgent) activityHookSettings() (*orderedObject, error) {

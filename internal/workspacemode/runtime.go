@@ -38,7 +38,6 @@ type RuntimeOptions struct {
 	WorkspaceDir string
 	BaseDir      string
 	AgentsDir    string
-	AgentCfgDir  string
 	CgroupDir    string
 	Processes    codingagents.ProcessRunner
 	// CheckoutBinary is the qits CLI the release checkout is followed with; qits when blank.
@@ -60,9 +59,8 @@ type Runtime struct {
 	workspaceDir string
 	baseDir      string
 	// filled: the checkouts were made before the start, and baseDir is this project's (filled.go).
-	filled      bool
-	agentsDir   string
-	agentCfgDir string
+	filled    bool
+	agentsDir string
 
 	configState      *ConfigHolder
 	api              *WorkspaceAPI
@@ -81,7 +79,6 @@ type Runtime struct {
 	originSync       *OriginSync
 	checkout         *follower.CheckoutFollower
 	otherProjects    *OtherProjects
-	agentConfigs     *AgentConfigCheckout
 	commandsStore    *commands.CommandStore
 	commandsRegistry *commands.CommandRegistry
 	agents           *AgentRuntime
@@ -153,11 +150,6 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 			agentsDir = filepath.Join(baseDir, ".git", "qits-agents")
 		}
 	}
-	agentCfgDir := opt.AgentCfgDir
-	if agentCfgDir == "" {
-		agentCfgDir = filepath.Join(wsDir, "agent-config")
-	}
-
 	if cfg.BuildVersion == "" {
 		cfg.BuildVersion = buildinfo.Version
 	}
@@ -172,7 +164,6 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 		workspaceDir: wsDir,
 		baseDir:      baseDir,
 		agentsDir:    agentsDir,
-		agentCfgDir:  agentCfgDir,
 		configState:  config,
 		filled:       filled != "",
 		api:          NewWorkspaceAPI(logger),
@@ -250,7 +241,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 			return cs != nil && sendTranscript(cs, chunk)
 		},
 		nil,
-		[]string{r.cfg.ClaudeMount, r.agentCfgDir},
+		[]string{r.cfg.ClaudeMount},
 	)
 	r.shipper.SetLogger(r.logger)
 	r.shipper.SetRedactor(redact.FromEnviron(os.Environ()))
@@ -366,7 +357,6 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.mu.RLock()
 	cmdReg := r.commandsRegistry
 	agents := r.agents
-	configs := r.agentConfigs
 	tail := r.transcriptTail
 	originSync := r.originSync
 	checkout := r.checkout
@@ -389,9 +379,6 @@ func (r *Runtime) Close(ctx context.Context) error {
 	}
 	if agents != nil {
 		agents.Close()
-	}
-	if configs != nil {
-		configs.Close()
 	}
 	if tail != nil {
 		tail.Close()
@@ -647,10 +634,6 @@ func (r *Runtime) wireAgents(
 	mcpServers := agentMCPServersAdapter{inner: NewWorkspaceMCPServers(r.cfg.PlatformMCPURL, "")}
 	shared := codingagents.NewCommandsAgentCommands(cmdSvc, cmdReg, store)
 	plugins := codingagents.NewAgentPluginService(processes, r.cfg.ClaudeMount, r.workspaceDir, defaults)
-	agentConfigs := NewAgentConfigCheckout(r.agentCfgDir, r.cfg.GitBaseURL, r.sendControl)
-	agentConfigs.SetLogger(r.logger)
-	agentConfigs.SetProject(r.cfg.ProjectID, r.ownSlug())
-
 	otherProjects := ""
 	if r.otherProjects != nil {
 		otherProjects = r.otherProjectsDir()
@@ -674,8 +657,6 @@ func (r *Runtime) wireAgents(
 		OnInterruptIdle: r.harnessInterruptIdle,
 		OnAgyReady:      r.synthesizeAgySessionStart,
 		OnDialog:        r.reportDialog,
-		Configs:         agentConfigs,
-		Plugins:         pluginServiceCache{svc: plugins},
 		Logger:          r.logger,
 		Spans:           r.opts.Spans,
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
@@ -699,7 +680,6 @@ func (r *Runtime) wireAgents(
 	r.mu.Lock()
 	r.transcriptTail = tail
 	r.harnessAuth = harnessAuth
-	r.agentConfigs = agentConfigs
 	r.agents = agents
 	r.mu.Unlock()
 

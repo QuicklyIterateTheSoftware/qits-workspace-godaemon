@@ -142,7 +142,6 @@ func TestClaudeCodeAgentSingleSettingsMcpIndirectionAndEgressProxy(t *testing.T)
 		SessionReporting("http://127.0.0.1:9999/hooks/claude-code?commandId=cmd-1").
 		ActivityTracking(true).
 		WorkLinks(true, []string{"qits"}, "example.eu").
-		AgentConfig("/agent-cfg", map[string]bool{"jdtls-lsp@claude-plugins-official": true}).
 		DisabledPlugins([]string{"noisy@claude-plugins-official"}).
 		McpServer("qits", HTTPMcpWithHeaders("http://mcp/qits", map[string]string{
 			"Authorization": "Bearer mcp-secret-123",
@@ -174,12 +173,9 @@ func TestClaudeCodeAgentSingleSettingsMcpIndirectionAndEgressProxy(t *testing.T)
 		`"StopFailure"`,
 		`"MessageDisplay"`,
 		`"qits agents claude hook work-links"`,
-		`"autoMemoryDirectory":"/agent-cfg/memory"`,
-		`"jdtls-lsp@claude-plugins-official":true`,
-		`"noisy@claude-plugins-official":false`,
+		`"enabledPlugins":{"noisy@claude-plugins-official":false}`,
 		`"skipWebFetchPreflight":true`,
 		`"attribution":{"commit":"","pr":"","sessionUrl":false}`,
-		`--plugin-dir '/agent-cfg'`,
 		`--debug-file "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/'projects/-workspace/00000000-0000-4000-8000-000000000001.remote.log'`,
 		`--dangerously-skip-permissions`,
 	} {
@@ -290,7 +286,6 @@ func TestRemoteControlLogReadAndCompact(t *testing.T) {
 
 func TestAgentPluginService(t *testing.T) {
 	mount := t.TempDir()
-	agentDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(mount, ".claude"), 0o755)
 	_ = os.WriteFile(filepath.Join(mount, ".claude", "settings.json"), []byte(`{
 		"enabledPlugins": {
@@ -306,19 +301,6 @@ func TestAgentPluginService(t *testing.T) {
 	}
 	if len(list) != 2 || list[0].PluginID != "jdtls-lsp@claude-plugins-official" || !list[0].Enabled || list[1].Enabled {
 		t.Fatalf("unexpected installed plugins: %+v", list)
-	}
-
-	merged := LaunchEnabledPlugins(apigen.AgentTypeClaude, mount, agentDir)
-	if v, ok := merged["jdtls-lsp@claude-plugins-official"]; !ok || v {
-		t.Fatalf("expected shared plugin forced false when absent from agent settings, got %#v", merged)
-	}
-
-	updated, err := svc.EnableFor(agentDir, "gopls-lsp")
-	if err != nil {
-		t.Fatalf("EnableFor failed: %v", err)
-	}
-	if len(updated) != 1 || updated[0].PluginID != "gopls-lsp@claude-plugins-official" || !updated[0].Enabled {
-		t.Fatalf("unexpected EnableFor result: %+v", updated)
 	}
 }
 

@@ -2,7 +2,6 @@ package codingagents
 
 import (
 	"maps"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -83,25 +82,16 @@ func (a *AgyCodeAgent) permissionRule(tool string) (string, bool) {
 
 var agyToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-// appendAgentConfig puts the agent's own skills and the plugins of this launch into the per-launch
-// home. agy has no flag and no settings key for either: it reads skills.json and config.json there.
-func (a *AgyCodeAgent) appendAgentConfig(script *strings.Builder) {
-	if a.agentConfigDir != "" {
-		// The volume's own list, linked by appendPerLaunchHome, is inherited under another name.
-		skills := newOrderedObject().
-			set("inherits", []*orderedObject{newOrderedObject().set("path", "~/.gemini/config/shared-skills.json")}).
-			set("entries", []*orderedObject{newOrderedObject().set("path", filepath.Join(a.agentConfigDir, "skills"))})
-		script.WriteString("\n[ -e \"$HOME/.gemini/config/skills.json\" ] && mv \"$HOME/.gemini/config/skills.json\" \"$HOME/.gemini/config/shared-skills.json\" || printf '{}\\n' > \"$HOME/.gemini/config/shared-skills.json\"")
-		script.WriteString("\nprintf '%s\\n' " + shellQuote(skills.encode()) + " > \"$HOME/.gemini/config/skills.json\"")
-		a.note("Antigravity CLI has no setting for a memory folder, so the agent's shared memory was not loaded.")
+// appendDisabledPlugins switches the plugins off that the surface disables, in the per-launch home. agy
+// has no flag for it: it reads config.json there.
+func (a *AgyCodeAgent) appendDisabledPlugins(script *strings.Builder) {
+	names := map[string]bool{}
+	for _, id := range a.disabledPlugins {
+		names[agyPluginName(id)] = true
 	}
 	plugins := newOrderedObject()
-	enabled := maps.Clone(a.agentEnabledPlugins)
-	for _, id := range a.disabledPlugins {
-		enabled[agyPluginName(id)] = false
-	}
-	for _, name := range slices.Sorted(maps.Keys(enabled)) {
-		plugins.set(name, newOrderedObject().set("enabled", enabled[name]))
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		plugins.set(name, newOrderedObject().set("enabled", false))
 	}
 	if plugins.len() == 0 {
 		return

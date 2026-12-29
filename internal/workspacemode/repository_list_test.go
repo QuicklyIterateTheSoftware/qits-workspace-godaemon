@@ -231,8 +231,8 @@ func TestAnAgentWithWorkBehindABrokenSubmoduleIsNotRemoved(t *testing.T) {
 	refused := func(want string) {
 		t.Helper()
 		// A daemon that starts now knows no list from before.
-		rt, _, _, _, wt := covARNewHarness(t, covARRepoFixture{tmp: f.tmp, base: f.base, agentsRoot: f.wt.AgentsRoot(),
-			claudeMount: filepath.Join(f.tmp, "claude")}, nil, nil, false)
+		rt, _, _, wt := covARNewHarness(t, covARRepoFixture{tmp: f.tmp, base: f.base, agentsRoot: f.wt.AgentsRoot(),
+			claudeMount: filepath.Join(f.tmp, "claude")}, nil)
 		wt.SetLogger(slog.New(slog.NewTextHandler(f.logs, nil)))
 		check, err := rt.Remove("a1", false, nil)
 		if err != nil || (check != nil) != (want != "") {

@@ -30,7 +30,6 @@ func TestClaudeCodeAgentAdditionalBranches(t *testing.T) {
 		McpServer("stdio", StdioMcp("my-mcp")).
 		McpServer("plain", HTTPMcp("http://example/mcp2")). // overwrite existing key
 		WorkLinks(true, []string{"qits", " ", "qits", "other"}, "example.eu").
-		AgentConfig("/cfg", nil).
 		DisabledPlugins(nil)
 
 	startSpec, err := a.Start()
@@ -44,7 +43,6 @@ func TestClaudeCodeAgentAdditionalBranches(t *testing.T) {
 		"--effort 'medium'",
 		"--autocompact '200k'",
 		"be concise",
-		"Skills you write",
 		"http://example/mcp2",
 		"my-mcp",
 		"footerLinksRegexes",
@@ -177,7 +175,6 @@ func TestKimiCodeAgentAdditionalBranches(t *testing.T) {
 		Resume("session_abc123").
 		Environment("FOO", "bar").
 		WorkLinks(false, nil, "").
-		AgentConfig("/cfg", nil).
 		DisabledPlugins(nil).
 		SessionReporting("http://127.0.0.1:9000/hook").
 		ActivityTracking(false).
@@ -309,7 +306,6 @@ func TestAgentAuthStatusAdditionalBranches(t *testing.T) {
 
 func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 	mount := t.TempDir()
-	agentDir := t.TempDir()
 
 	// Non-Claude defaults rejected everywhere.
 	kimiSvc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeKimi})
@@ -318,9 +314,6 @@ func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 	}
 	if _, err := kimiSvc.Install("gopls-lsp"); err == nil {
 		t.Fatal("expected error for kimi Install")
-	}
-	if _, err := kimiSvc.ListFor(agentDir); err == nil {
-		t.Fatal("expected error for kimi ListFor")
 	}
 
 	svc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeClaude})
@@ -334,59 +327,15 @@ func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 	svcFail := NewAgentPluginService(&fakeRunner{fn: func([]string, string, map[string]string) ProcessResult {
 		return ProcessResult{ExitCode: 1, Stderr: "nope"}
 	}}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeClaude})
-	if _, err := svcFail.EnableFor(agentDir, "gopls-lsp"); err == nil {
-		t.Fatal("expected enable install error")
+	if _, err := svcFail.Install("gopls-lsp"); err == nil {
+		t.Fatal("expected a failed install to be an error")
 	}
 
-	// EnableFor refuses to overwrite invalid JSON object.
-	badDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(badDir, "settings.json"), []byte("not-json"), 0o644)
-	if _, err := svc.EnableFor(badDir, "gopls-lsp"); err == nil {
-		t.Fatal("expected refuse overwrite error")
-	}
-
-	// InstalledIDs edge cases.
-	if ids := svc.InstalledIDs(); ids != nil {
-		t.Fatalf("expected nil InstalledIDs when missing, got %v", ids)
-	}
-	pdir := filepath.Join(mount, ".claude", "plugins")
-	_ = os.MkdirAll(pdir, 0o755)
-	_ = os.WriteFile(filepath.Join(pdir, "installed_plugins.json"), []byte(`bad`), 0o644)
-	if ids := svc.InstalledIDs(); ids != nil {
-		t.Fatalf("expected nil InstalledIDs for bad json, got %v", ids)
-	}
-	_ = os.WriteFile(filepath.Join(pdir, "installed_plugins.json"), []byte(`{"other":1}`), 0o644)
-	if ids := svc.InstalledIDs(); ids != nil {
-		t.Fatalf("expected nil InstalledIDs when plugins missing, got %v", ids)
-	}
-	_ = os.WriteFile(filepath.Join(pdir, "installed_plugins.json"), []byte(`{"plugins":[]}`), 0o644)
-	if ids := svc.InstalledIDs(); ids != nil {
-		t.Fatalf("expected nil InstalledIDs for non-object plugins, got %v", ids)
-	}
-	_ = os.WriteFile(filepath.Join(pdir, "installed_plugins.json"), []byte(`{"plugins":{"p1":{},"p2":{}}}`), 0o644)
-	if ids := svc.InstalledIDs(); !slices.Equal(ids, []string{"p1", "p2"}) {
-		t.Fatalf("unexpected InstalledIDs: %v", ids)
-	}
-
-	// ParseEnabledPlugins & enabledPluginsMap edge cases.
+	// ParseEnabledPlugins edge cases.
 	for _, raw := range []string{"", "{bad", `{"other":1}`, `{"enabledPlugins":[]}`} {
 		if got := ParseEnabledPlugins(raw); len(got) != 0 {
 			t.Fatalf("expected empty for %q, got %v", raw, got)
 		}
-	}
-	if m := enabledPluginsMap("{bad"); len(m) != 0 {
-		t.Fatalf("expected empty map for bad json, got %v", m)
-	}
-	// EnableFor preserves existing keys.
-	keepDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(keepDir, "settings.json"), []byte(`{"theme":"dark"}`), 0o644)
-	res, err := svc.EnableFor(keepDir, "gopls-lsp")
-	if err != nil || len(res) != 1 {
-		t.Fatalf("unexpected EnableFor result: %v err=%v", res, err)
-	}
-	after, _ := os.ReadFile(filepath.Join(keepDir, "settings.json"))
-	if !strings.Contains(string(after), `"theme": "dark"`) {
-		t.Fatalf("EnableFor dropped existing key: %s", string(after))
 	}
 }
 

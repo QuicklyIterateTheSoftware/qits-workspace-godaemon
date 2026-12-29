@@ -56,9 +56,8 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 		t.Fatal("expected bad command error")
 	}
 
-	req := (AgentLaunchRequest{}).WithAgentConfigDir("/dir")
-	if req.AgentConfigDir != "/dir" || req.ModeOrDefault() != apigen.AgentLaunchModeChat {
-		t.Fatalf("unexpected request: %+v", req)
+	if got := (AgentLaunchRequest{}).ModeOrDefault(); got != apigen.AgentLaunchModeChat {
+		t.Fatalf("unexpected mode: %v", got)
 	}
 	if got := (AgentLaunchRequest{Mode: apigen.AgentLaunchModeInteractive}).ModeOrDefault(); got != apigen.AgentLaunchModeInteractive {
 		t.Fatalf("unexpected mode: %v", got)

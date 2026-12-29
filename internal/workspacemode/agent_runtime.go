@@ -31,7 +31,6 @@ import (
 // Constants matching Java's AgentRuntime.
 const (
 	AgentMetadataFile      = "agent.json"
-	AgentMarketplaceSuffix = "@claude-plugins-official"
 	AgentIDEnvVar          = "QITS_AGENT_ID"
 	WorkIDEnvVar           = "QITS_WORK_ID"
 	WorktreeCheckoutEnvVar = "QITS_WORKTREE_CHECKOUT"
@@ -61,7 +60,6 @@ type AgentStartRequest struct {
 	Surface     apigen.AgentSurface
 	Mode        apigen.AgentLaunchMode
 	Entity      *codingagents.EntityFacts
-	AgentConfig *AgentConfig
 	Restorable  bool
 	Standing    bool
 	// Adhoc is an agent a person leads (qits-4756): a worktree of its own as a work agent has, but
@@ -149,16 +147,6 @@ const (
 	InterruptOutcomeNotStarted
 )
 
-// PluginCache is the narrow interface AgentRuntime uses from AgentPluginService.
-type PluginCache interface {
-	// Marketplace is where harness installs from, "" when it has no plugins. The zero harness is
-	// the workspace's default.
-	Marketplace(harness apigen.AgentType) string
-	// InstalledIDs are harness's installed plugins, as <id>@<marketplace>.
-	InstalledIDs(harness apigen.AgentType) (map[string]struct{}, error)
-	Install(harness apigen.AgentType, pluginID string) error
-}
-
 // LaunchServiceFactory builds a per-agent AgentLaunchService.
 type LaunchServiceFactory func(seat AgentSeat) *codingagents.AgentLaunchService
 
@@ -218,7 +206,6 @@ type runtimeAgent struct {
 	directory        string
 	project          string // whose checkout directory is, "" for the workspace's own or a worktree
 	launch           *codingagents.AgentLaunchService
-	configDir        string
 	restoreAsked     string
 	restoreSince     time.Time // when the host was first asked, and what it restored since
 	restoredFiles    int
@@ -269,26 +256,24 @@ type agentMetadata struct {
 }
 
 // AgentRuntime manages all hosted agents, their worktrees, harnesses, metadata,
-// session restoration, terminal turn gating, and config checkouts.
+// session restoration, and terminal turn gating.
 //
 // 1:1 port of Java's AgentRuntime.
 type AgentRuntime struct {
-	worktrees      *AgentWorktrees
-	projects       *ProjectWorktrees
-	readOnly       bool
-	store          *commands.CommandStore
-	registry       *commands.CommandRegistry
-	commands       codingagents.AgentCommands
-	factory        LaunchServiceFactory
-	claudeMount    string
-	sessionFiles   *SessionFiles
-	memory         *MemoryFiles
-	formerBase     string
-	otherProjects  string // the directory of the other projects' checkouts, or blank
-	images         *AgentImages
-	terminalTurns  *TerminalTurnGate
-	configs        *AgentConfigCheckout
-	plugins        PluginCache
+	worktrees       *AgentWorktrees
+	projects        *ProjectWorktrees
+	readOnly        bool
+	store           *commands.CommandStore
+	registry        *commands.CommandRegistry
+	commands        codingagents.AgentCommands
+	factory         LaunchServiceFactory
+	claudeMount     string
+	sessionFiles    *SessionFiles
+	memory          *MemoryFiles
+	formerBase      string
+	otherProjects   string // the directory of the other projects' checkouts, or blank
+	images          *AgentImages
+	terminalTurns   *TerminalTurnGate
 	inFlight        func(commandID string) bool
 	busySeq         func(commandID string) (uint64, bool)
 	onInterruptIdle func(commandID string, expectedHookSeq uint64) bool
@@ -346,10 +331,8 @@ type AgentRuntimeConfig struct {
 	// OnInterruptIdle transitions commandID from BUSY to IDLE with HookEvent "Interrupt" iff its
 	// hook sequence still equals expectedHookSeq.
 	OnInterruptIdle func(commandID string, expectedHookSeq uint64) bool
-	Configs         *AgentConfigCheckout
-	Plugins      PluginCache
-	Logger       *slog.Logger
-	Spans        *telemetry.Spans
+	Logger          *slog.Logger
+	Spans           *telemetry.Spans
 	// ServiceLink is whether the control socket is connected, and since when. Nil: it always is.
 	ServiceLink func() (up bool, since time.Time)
 	// HeldTurnRetry is how often a turn held for a person is tried again.
@@ -394,22 +377,20 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		restSettle = DefaultRestSettle
 	}
 	r := &AgentRuntime{
-		worktrees:      cfg.Worktrees,
-		projects:       projectsOr(cfg.Projects, cfg.Worktrees),
-		readOnly:       cfg.ReadOnly,
-		store:          cfg.Store,
-		registry:       cfg.Registry,
-		commands:       cfg.Commands,
-		factory:        cfg.Factory,
-		claudeMount:    cfg.ClaudeMount,
-		sessionFiles:   NewSessionFiles(cfg.ClaudeMount),
-		memory:         cfg.Memory,
-		formerBase:     cfg.FormerBase,
-		otherProjects:  cfg.OtherProjectsDir,
-		images:         NewAgentImages(cfg.ImagesDir),
-		terminalTurns:  NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
-		configs:         cfg.Configs,
-		plugins:         cfg.Plugins,
+		worktrees:       cfg.Worktrees,
+		projects:        projectsOr(cfg.Projects, cfg.Worktrees),
+		readOnly:        cfg.ReadOnly,
+		store:           cfg.Store,
+		registry:        cfg.Registry,
+		commands:        cfg.Commands,
+		factory:         cfg.Factory,
+		claudeMount:     cfg.ClaudeMount,
+		sessionFiles:    NewSessionFiles(cfg.ClaudeMount),
+		memory:          cfg.Memory,
+		formerBase:      cfg.FormerBase,
+		otherProjects:   cfg.OtherProjectsDir,
+		images:          NewAgentImages(cfg.ImagesDir),
+		terminalTurns:   NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
 		inFlight:        inFlight,
 		busySeq:         cfg.BusySeq,
 		onInterruptIdle: cfg.OnInterruptIdle,
@@ -631,10 +612,6 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	if req.Adhoc && entityChanged && !isJavaBlank(req.EntityID) {
 		// An ad-hoc agent may get its work item later, after its launch service was built.
 		go agent.launch.StoreEntity("", req.EntityID, agent.launch.Entity())()
-	}
-	if !req.Standing && req.AgentConfig != nil && r.configs != nil &&
-		(agent.harness.IsZero() || codingagents.SupportsAgentConfig(agent.harness)) {
-		agent.configDir = r.ensureConfigDir(agent, req)
 	}
 	r.writeMetadata(agent)
 	r.takeOverFormerFolder(agent) // before the session's file is looked at
@@ -940,17 +917,9 @@ func (r *AgentRuntime) leftovers(agentID string, standing, busy bool, whole *boo
 			others = slices.DeleteFunc(r.worktrees.AgentIDs(), func(id string) bool { return id == agentID || !r.worktrees.Exists(id) })
 		}
 		check = r.projects.CleanupCheckOfLast(agentID, standing, others...)
-		for _, id := range others {
-			if r.configs != nil && r.configs.Dirty(id) {
-				check.Dirty = append(check.Dirty, ofAgent(AgentConfigRepository, id))
-			}
-		}
 		check.Whole = all
 	} else if !standing {
 		check = r.projects.CleanupCheck(agentID)
-	}
-	if !standing && r.configs != nil && r.configs.Dirty(agentID) {
-		check.Dirty = append(check.Dirty, AgentConfigRepository)
 	}
 	return check.WithBusy(check.Busy || busy)
 }
@@ -976,9 +945,6 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 		return nil, err
 	}
 	standing := r.isStandingLocked(agentID)
-	if !standing && r.configs != nil {
-		r.configs.Sync(agentID)
-	}
 	if !force {
 		check := r.leftovers(agentID, standing, r.isBusyLocked(agentID), whole)
 		if !check.Clean() || check.Busy {
@@ -998,9 +964,6 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 	} else {
 		if err := r.projects.Remove(agentID); err != nil {
 			return nil, err
-		}
-		if r.configs != nil {
-			r.configs.Remove(agentID)
 		}
 	}
 	if err := r.images.Remove(agentID); err != nil {
@@ -1133,21 +1096,6 @@ func (r *AgentRuntime) standingExists(agentID string) bool {
 	return ok && stored.Standing
 }
 
-// ConfigTree returns the agent's qits-agent-config checkout directory, if any.
-func (r *AgentRuntime) ConfigTree(agentID string) (string, bool) {
-	if r.configs == nil || !r.worktrees.Exists(agentID) {
-		return "", false
-	}
-	return r.configs.Tree(agentID)
-}
-
-// SyncConfigLater schedules a background commit+push of the agent's config checkout.
-func (r *AgentRuntime) SyncConfigLater(agentID string) {
-	if r.configs != nil {
-		r.configs.SyncLater(agentID)
-	}
-}
-
 // StoppedByDaemon reports whether this runtime initiated a yield/remove stop for commandID.
 func (r *AgentRuntime) StoppedByDaemon(commandID string) bool {
 	if commandID == "" {
@@ -1256,8 +1204,7 @@ func (r *AgentRuntime) Tag(msg Message) Message {
 	return activity
 }
 
-// OnActivity forwards a stored activity state to the agent's launch service and
-// schedules config sync on IDLE.
+// OnActivity forwards a stored activity state to the agent's launch service.
 func (r *AgentRuntime) OnActivity(commandID, state string) {
 	r.mu.Lock()
 	agentID := r.commandAgents[commandID]
@@ -1270,9 +1217,6 @@ func (r *AgentRuntime) OnActivity(commandID, state string) {
 	r.mu.Unlock()
 	if launch != nil {
 		launch.OnActivity(commandID, state)
-	}
-	if agentID != "" && state == StateIdle {
-		r.SyncConfigLater(agentID)
 	}
 }
 
@@ -1364,7 +1308,6 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		InitialContext:  opening,
 		ResumeSessionID: resumeID,
 		AgentType:       agent.harness,
-		AgentConfigDir:  agent.configDir,
 		// A person's agent starts on an empty prompt, whatever its surface is configured to say first.
 		SkipInitialPrompt: agent.adhoc,
 		// Its hooks tell when a platform turn may be typed.
@@ -1554,71 +1497,6 @@ func harnessEnvironment(agent *runtimeAgent, wrapperName string, readOnly bool) 
 		}
 	}
 	return env
-}
-
-func (r *AgentRuntime) ensureConfigDir(agent *runtimeAgent, req AgentStartRequest) string {
-	workRef := req.EntityID
-	if QualifiedWorkID(req.WorkID) {
-		workRef = req.WorkID
-	}
-	tree, ok := r.configs.Ensure(agent.agentID, agent.wrapperBranch, *req.AgentConfig, agent.env, workRef)
-	if !ok {
-		return ""
-	}
-	if r.plugins != nil {
-		r.installEnabledPlugins(agent.agentID, agent.harness, tree)
-	}
-	return tree
-}
-
-func (r *AgentRuntime) installEnabledPlugins(agentID string, harness apigen.AgentType, tree string) {
-	marketplace := r.plugins.Marketplace(harness)
-	if marketplace == "" {
-		return
-	}
-	wanted := enabledPluginsInTree(tree, "@"+marketplace)
-	if len(wanted) == 0 {
-		return
-	}
-	installed, err := r.plugins.InstalledIDs(harness)
-	if err != nil {
-		r.logger.Warn("could not read installed plugins", "reason", daemonlog.PluginFailed, "agentId", agentID, "err", err)
-		return
-	}
-	for _, key := range wanted {
-		if _, has := installed[key]; has {
-			continue
-		}
-		if err := r.plugins.Install(harness, strings.TrimSuffix(key, "@"+marketplace)); err != nil {
-			r.logger.Warn("could not install plugin", "reason", daemonlog.PluginFailed, "agentId", agentID, "plugin", key, "err", err)
-		}
-	}
-}
-
-func enabledPluginsInTree(tree, suffix string) []string {
-	settingsPath := filepath.Join(tree, "settings.json")
-	info, err := os.Lstat(settingsPath)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
-	}
-	raw, err := os.ReadFile(settingsPath)
-	if err != nil {
-		return nil
-	}
-	var parsed struct {
-		EnabledPlugins map[string]bool `json:"enabledPlugins"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil
-	}
-	var out []string
-	for k, v := range parsed.EnabledPlugins {
-		if v && strings.HasSuffix(k, suffix) && len(k) > len(suffix) {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 func (r *AgentRuntime) markStoppingLocked(commandID string, owner *KillWatchOwner) {
@@ -2292,37 +2170,6 @@ func (a agentMCPServersAdapter) LocalServers() []codingagents.LocalMcp {
 
 func (a agentMCPServersAdapter) PlatformHeaders() map[string]string {
 	return a.inner.PlatformHeaders()
-}
-
-// --- PluginCache adapter ---
-
-type pluginServiceCache struct {
-	svc *codingagents.AgentPluginService
-}
-
-func (c pluginServiceCache) Marketplace(harness apigen.AgentType) string {
-	return c.svc.Marketplace(harness)
-}
-
-func (c pluginServiceCache) InstalledIDs(harness apigen.AgentType) (map[string]struct{}, error) {
-	list, err := c.svc.ListInstalledOf(harness)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]struct{}, len(list))
-	for _, p := range list {
-		id := p.PluginID
-		if !strings.Contains(id, "@") {
-			id += "@" + c.svc.Marketplace(harness)
-		}
-		out[id] = struct{}{}
-	}
-	return out, nil
-}
-
-func (c pluginServiceCache) Install(harness apigen.AgentType, pluginID string) error {
-	_, err := c.svc.InstallOf(harness, pluginID)
-	return err
 }
 
 // --- AgentConfigurationFile materialization ---

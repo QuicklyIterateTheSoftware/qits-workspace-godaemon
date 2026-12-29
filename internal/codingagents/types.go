@@ -64,9 +64,8 @@ func PinsSessionID(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude
 }
 
-// SupportsAgentConfig reports whether the harness takes an agent's own configuration (its skills
-// and plugins) and plugins at all.
-func SupportsAgentConfig(t apigen.AgentType) bool {
+// SupportsPlugins reports whether the harness has plugins, which a surface may switch off.
+func SupportsPlugins(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
@@ -825,7 +824,6 @@ type AgentLaunchRequest struct {
 	Fork              bool
 	DeliverTaskPrompt bool
 	AgentType         apigen.AgentType
-	AgentConfigDir    string
 	Environment       map[string]string
 	SessionKey        string
 	EntityID          string
@@ -869,12 +867,6 @@ func (r AgentLaunchRequest) RequiredSurface() (apigen.AgentSurface, error) {
 		return apigen.AgentSurface{}, commands.NewInvalidCommandRequestError("A launch must name its agent surface")
 	}
 	return r.Surface, nil
-}
-
-// WithAgentConfigDir returns a copy with AgentConfigDir set.
-func (r AgentLaunchRequest) WithAgentConfigDir(dir string) AgentLaunchRequest {
-	r.AgentConfigDir = dir
-	return r
 }
 
 // --- Entity facts, status squares, remote control, prompt template ---

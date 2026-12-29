@@ -210,7 +210,7 @@ func TestTheSpansOfAPush(t *testing.T) {
 func TestTheSpansOfAnAgent(t *testing.T) {
 	fx := covARSetupRepo(t)
 	fake := &covARFakeAgentCommands{chatSendOK: true, keystrokesOK: true}
-	rt, store, _, _, _ := covARNewHarness(t, fx, fake, nil, false)
+	rt, store, _, _ := covARNewHarness(t, fx, fake)
 	const session = "0b9d3c1e-7a52-4c1b-9f0e-2d8f6a1b3c4d"
 	request := AgentStartRequest{AgentID: "a1", WorkID: "PROJ-1", WrapperBranch: "ticket/t-1", Instruction: plantedSecret,
 		Env: map[string]string{AgentCredentialEnv: plantedToken}, Entity: &codingagents.EntityFacts{Title: plantedSecret}}

@@ -112,10 +112,6 @@ func (a *KimiCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain st
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a
 }
-func (a *KimiCodeAgent) AgentConfig(dir string, enabledPlugins map[string]bool) CodingAgent {
-	a.setAgentConfig(dir, enabledPlugins)
-	return a
-}
 func (a *KimiCodeAgent) DisabledPlugins(plugins []string) CodingAgent {
 	a.setDisabledPlugins(plugins)
 	return a

@@ -1,7 +1,7 @@
 // Package workspacemode implements the standalone core building blocks of the
 // workspace-mode daemon (protocol codec, environment config, checkout config
 // parser/holder, guarded git execution, commit guard, repository provisioner,
-// cgroup v2 memory inspection, per-agent config checkout, and MCP server specs).
+// cgroup v2 memory inspection, and MCP server specs).
 package workspacemode
 
 import (

@@ -614,7 +614,7 @@ func TestLaunchServiceAgyLoginChatInteractiveAndPinning(t *testing.T) {
 	}
 
 	// RenderedChat carries HOME=mount, effort, model, qits + local MCP servers.
-	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, apigen.AgentSurfaceWorkspaceChat, pinned, apigen.AgentTypeAgy, "", nil, "")
+	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, apigen.AgentSurfaceWorkspaceChat, pinned, apigen.AgentTypeAgy, nil, "")
 	if err != nil {
 		t.Fatalf("RenderedChat: %v", err)
 	}
@@ -805,7 +805,7 @@ func TestLaunchServiceAgyRemoteControlAcrossModes(t *testing.T) {
 	})
 
 	t.Run("autonomous with surface remoteControl on", func(t *testing.T) {
-		if _, err := svc.LaunchAutonomous("agy-auto", ""); err != nil {
+		if _, err := svc.LaunchAutonomous("agy-auto"); err != nil {
 			t.Fatal(err)
 		}
 		last := fakeCmds.launchedChats[len(fakeCmds.launchedChats)-1]
@@ -847,16 +847,15 @@ func TestAgySessionStartInjectsTheSteeringText(t *testing.T) {
 	const payload = `{"conversationId":"c","hookEventName":"SessionStart"}`
 
 	for name, c := range map[string]struct {
-		text, url, dir, want string
+		text, url, want string
 	}{
 		"text alone":         {text: text, want: text},
 		"text and reporting": {text: text, url: server.URL, want: text},
 		"reporting alone":    {url: server.URL},
-		"text and skills":    {text: "one", dir: "/cfg", want: "one\n\n" + SkillsSentence("/cfg")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := NewAgyCodeAgent()
-			a.AppendSystemPrompt(c.text).SessionReporting(c.url).ActivityTracking(true).AgentConfig(c.dir, nil)
+			a.AppendSystemPrompt(c.text).SessionReporting(c.url).ActivityTracking(true)
 			spec, err := a.Start()
 			if err != nil {
 				t.Fatal(err)
@@ -962,7 +961,7 @@ func TestLaunchServicePreApprovesTheQitsAndLocalToolsForAgy(t *testing.T) {
 		local:   []LocalMcp{{Key: "browser", Command: "qits-browser-mcp", AllowedTools: []string{"mcp__browser__*"}}},
 	}
 	svc := NewAgentLaunchService(newFakeAgentCommands(), NewAgentAuthStatus(&fakeRunner{}, mount, mount), nil, nil, defaults, mcp, nil, mount, 13337, "")
-	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, apigen.AgentSurfaceWorkspaceChat, PinnedSession{}, apigen.AgentTypeAgy, "", nil, "")
+	rendered, err := svc.RenderedChat(AgentMcpScopeRepository, apigen.AgentSurfaceWorkspaceChat, PinnedSession{}, apigen.AgentTypeAgy, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

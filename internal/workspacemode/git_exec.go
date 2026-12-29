@@ -147,11 +147,6 @@ func Git(dir string, args ...string) GitOut {
 	return GitRun(dir, nil, DefaultGitExecTimeout, args...)
 }
 
-// GitCommitting runs a local git command carrying only GitIdentity keys from identity.
-func GitCommitting(dir string, identity map[string]string, args ...string) GitOut {
-	return GitRun(dir, OnlyEnv(identity, GitIdentity), DefaultGitExecTimeout, args...)
-}
-
 // GitNetwork runs a git command talking to the git host with only GitCredentials keys from credential.
 func GitNetwork(dir string, credential map[string]string, args ...string) GitOut {
 	return GitNetworkTimeout(dir, credential, DefaultGitExecTimeout, args...)

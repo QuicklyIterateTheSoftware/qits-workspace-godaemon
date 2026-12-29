@@ -26,7 +26,7 @@ type movedAgents struct {
 func newMovedAgents(t *testing.T) *movedAgents {
 	t.Helper()
 	x := &movedAgents{t: t, fx: covARSetupRepo(t), commands: &covARFakeAgentCommands{chatSendOK: true, keystrokesOK: true}}
-	x.rt, _, _, _, _ = covARNewHarness(t, x.fx, x.commands, nil, false)
+	x.rt, _, _, _ = covARNewHarness(t, x.fx, x.commands)
 	x.memory = NewMemoryFiles(x.fx.claudeMount, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	x.rt.memory, x.rt.formerBase = x.memory, "/workspace/base"
 	return x

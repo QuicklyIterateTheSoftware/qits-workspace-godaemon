@@ -240,11 +240,6 @@ func (a *WorkspaceAPI) AgentSessions(context.Context, apigen.AgentSessionsCall) 
 	return apigen.AgentSessions200(codingagents.ListAgentSessionsResponse{Sessions: tree}), nil
 }
 
-// noConfigTree is the 404 of an agent whose config is not checked out here.
-func noConfigTree(agentID string) error {
-	return newAgentWorktreeError(http.StatusNotFound, "Agent "+agentID+" has no agent config checkout here")
-}
-
 func pluginList(list []codingagents.InstalledPluginDTO) codingagents.ListPluginsResponse {
 	if list == nil {
 		list = []codingagents.InstalledPluginDTO{}
@@ -252,41 +247,19 @@ func pluginList(list []codingagents.InstalledPluginDTO) codingagents.ListPlugins
 	return codingagents.ListPluginsResponse{Installed: list}
 }
 
-func (a *WorkspaceAPI) ListPlugins(_ context.Context, call apigen.ListPluginsCall) (apigen.ListPluginsAnswer, error) {
+func (a *WorkspaceAPI) ListPlugins(context.Context, apigen.ListPluginsCall) (apigen.ListPluginsAnswer, error) {
 	a.mu.RLock()
-	agents, plugins := a.agents, a.agentPlugins
+	plugins := a.agentPlugins
 	a.mu.RUnlock()
-	list, err := func() ([]codingagents.InstalledPluginDTO, error) {
-		if call.AgentID() == "" {
-			return plugins.ListInstalled()
-		}
-		tree, ok := configTreeFor(agents, call.AgentID())
-		if !ok {
-			return nil, noConfigTree(call.AgentID())
-		}
-		return plugins.ListFor(tree)
-	}()
-	return refusals[apigen.ListPluginsAnswer]{400: apigen.ListPlugins400, 404: apigen.ListPlugins404}.of(apigen.ListPlugins200(pluginList(list)), err)
+	list, err := plugins.ListInstalled()
+	return refusals[apigen.ListPluginsAnswer]{400: apigen.ListPlugins400}.of(apigen.ListPlugins200(pluginList(list)), err)
 }
 
 func (a *WorkspaceAPI) InstallPlugin(_ context.Context, call apigen.InstallPluginCall) (apigen.InstallPluginAnswer, error) {
 	a.mu.RLock()
-	agents, plugins := a.agents, a.agentPlugins
+	plugins := a.agentPlugins
 	a.mu.RUnlock()
-	list, err := func() ([]codingagents.InstalledPluginDTO, error) {
-		if call.AgentID() == "" {
-			return plugins.Install(call.PluginID())
-		}
-		tree, ok := configTreeFor(agents, call.AgentID())
-		if !ok {
-			return nil, noConfigTree(call.AgentID())
-		}
-		list, err := plugins.EnableFor(tree, call.PluginID())
-		if err == nil {
-			agents.SyncConfigLater(call.AgentID())
-		}
-		return list, err
-	}()
+	list, err := plugins.Install(call.PluginID())
 	return refusals[apigen.InstallPluginAnswer]{400: apigen.InstallPlugin400, 404: apigen.InstallPlugin404}.of(
 		apigen.InstallPlugin200(pluginList(list)), err)
 }

@@ -34,7 +34,7 @@ func newInterruptEnv(t *testing.T, req AgentStartRequest) *interruptEnv {
 	t.Helper()
 	env := &interruptEnv{t: t}
 	fx := covARSetupRepo(t)
-	rt, store, reg, _, _ := covARNewHarness(t, fx, nil, nil, false)
+	rt, store, reg, _ := covARNewHarness(t, fx, nil)
 	service := commands.NewCommandService(store, reg, commands.NewCommandLifecycleService(store, nil),
 		commands.NewCommandLogService(store, nil), NewDaemonWorkspaceContext("ws-1", nil, nil), nil)
 	oscFile := filepath.Join(fx.tmp, "osc.fifo")

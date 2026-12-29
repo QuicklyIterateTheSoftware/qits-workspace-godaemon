@@ -311,7 +311,7 @@ func TestWorkspaceAPIRoutesAndGoldenShapes(t *testing.T) {
 // message (qits-4385). The two are apart: an agent that is only not started may have worktrees with
 // unsaved work, so its code never says the agent is gone.
 func TestAMissingAgentIsNamedByItsCode(t *testing.T) {
-	api, _, _, _, _, _, _ := covAPISetup(t, true)
+	api, _, _, _, _, _ := covAPISetup(t)
 	notStarted := "Agent gone is not started in this workspace; POST agent-worktrees starts it"
 	for _, tc := range []struct{ method, path, body, code, message string }{
 		{http.MethodGet, "/bad..id!", "", "NO_SUCH_AGENT", "No such agent"},

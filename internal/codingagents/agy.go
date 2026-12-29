@@ -117,10 +117,6 @@ func (a *AgyCodeAgent) WorkLinks(enabled bool, projectSlugs []string, domain str
 	a.setWorkLinks(enabled, projectSlugs, domain)
 	return a
 }
-func (a *AgyCodeAgent) AgentConfig(dir string, enabledPlugins map[string]bool) CodingAgent {
-	a.setAgentConfig(dir, enabledPlugins)
-	return a
-}
 func (a *AgyCodeAgent) DisabledPlugins(plugins []string) CodingAgent {
 	a.setDisabledPlugins(plugins)
 	return a
@@ -267,7 +263,7 @@ func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder, interactive 
 	if err := a.appendAgyMcpConfig(script); err != nil {
 		return err
 	}
-	a.appendAgentConfig(script)
+	a.appendDisabledPlugins(script)
 	return a.appendAgyHooksConfig(script, interactive)
 }
 

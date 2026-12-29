@@ -49,7 +49,7 @@ func answersHost(t *testing.T) (*Runtime, *transcriptHost, <-chan TranscriptChun
 	dir := t.TempDir()
 	rt, err := NewRuntime(Config{URL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/", WorkspaceID: "1", RepoID: "r", ClaudeMount: h.root},
 		RuntimeOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), WorkspaceDir: dir, BaseDir: dir,
-			AgentsDir: filepath.Join(dir, "agents"), AgentCfgDir: filepath.Join(dir, "cfg"), CgroupDir: dir, SkipProvision: true})
+			AgentsDir: filepath.Join(dir, "agents"), CgroupDir: dir, SkipProvision: true})
 	if err != nil {
 		t.Fatal(err)
 	}

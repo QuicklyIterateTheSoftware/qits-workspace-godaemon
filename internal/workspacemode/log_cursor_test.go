@@ -14,7 +14,7 @@ import (
 
 // What the Chat tab does (qits-5544): it reads the transcript, then asks for what is new only.
 func TestCommandLogAnswersOnlyWhatIsNew(t *testing.T) {
-	api, _, store, _, _, _, _ := covAPISetup(t, false)
+	api, _, store, _, _, _ := covAPISetup(t)
 	store.Put(commands.NewRunningCommand("c", apigen.CommandKindTerminal, "main", "a", "", "C", "", true, "CLAUDE", "epic.chat", "", time.Now().UTC()))
 	add := func(sequence int64, content string) {
 		store.Log("c").Append(commands.CommandLogLine{Sequence: sequence, Channel: apigen.LogChannelTranscript, Content: content, Timestamp: time.Now().UTC()})
@@ -78,7 +78,7 @@ func TestCommandLogAnswersOnlyWhatIsNew(t *testing.T) {
 // A parameter this daemon does not know is ignored. So a daemon from before the cursor answers a
 // caller that sends one in full, without cursor and reset.
 func TestCommandLogIgnoresAnUnknownParameter(t *testing.T) {
-	api, _, store, _, _, _, _ := covAPISetup(t, false)
+	api, _, store, _, _, _ := covAPISetup(t)
 	store.Put(commands.NewRunningCommand("c", apigen.CommandKindTerminal, "main", "a", "", "C", "", true, "CLAUDE", "epic.chat", "", time.Now().UTC()))
 	store.Log("c").Append(commands.CommandLogLine{Sequence: 1 << 40, Channel: apigen.LogChannelTranscript, Content: "a", Timestamp: time.Now().UTC()})
 	r := covAPIDo(api, http.MethodGet, "/commands/c/log?channel=TRANSCRIPT&later=x.TRANSCRIPT..1", nil)

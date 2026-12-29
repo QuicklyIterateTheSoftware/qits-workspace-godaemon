@@ -663,7 +663,6 @@ func TestCommandsAgentCommandsAdapter(t *testing.T) {
 func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	ws := t.TempDir()
 	mount := t.TempDir()
-	agentDir := t.TempDir()
 
 	store := commands.NewCommandStore()
 	logSvc := commands.NewCommandLogService(store, nil)
@@ -772,7 +771,6 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 		Scope:          AgentMcpScopeProject,
 		Surface:        apigen.AgentSurfaceEpicChat,
 		InitialContext: "extra context",
-		AgentConfigDir: agentDir,
 		Environment:    map[string]string{secrets.Token: "launch-tok", "EMPTY_DROP": ""},
 		SessionKey:     "ticket-1",
 		EntityID:       "qits-99",
@@ -903,7 +901,7 @@ func TestAgentLaunchServiceLifecycleAndModes(t *testing.T) {
 	}
 
 	// LaunchAutonomous.
-	autoCmd, err := svc.LaunchAutonomous("auto-run", agentDir)
+	autoCmd, err := svc.LaunchAutonomous("auto-run")
 	if err != nil {
 		t.Fatalf("LaunchAutonomous failed: %v", err)
 	}
@@ -956,7 +954,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	if got := fcmd.factories[chatCmd.ID](commands.ProcessPipes{}, ""); got == nil {
 		t.Fatal("expected kimi ACP protocol")
 	}
-	if _, err := svc.LaunchAutonomous("kimi-auto", ""); err != nil {
+	if _, err := svc.LaunchAutonomous("kimi-auto"); err != nil {
 		t.Fatalf("kimi LaunchAutonomous failed: %v", err)
 	}
 	if _, err := svc.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicAgent}); err != nil {
@@ -1041,11 +1039,11 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 		]
 	}`, "m.json")
 	svcMissing := NewAgentLaunchService(fcmd, nil, nil, nil, fakeDefaults{configs: NewAgentSurfaceConfigurations(missingDoc)}, fakeMcpServers{}, nil, "", 19002, "")
-	r, err := svcMissing.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, "", nil, "")
+	r, err := svcMissing.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, nil, "")
 	if err != nil || !strings.Contains(r.Record.ToJSON(), "QITS_PLATFORM_MCP_URL") {
 		t.Fatalf("expected missing qits note, got err=%v rec=%s", err, r.Record.ToJSON())
 	}
-	if _, err := svcMissing.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicAgent, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, "", nil, ""); err == nil {
+	if _, err := svcMissing.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicAgent, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, nil, ""); err == nil {
 		t.Fatal("expected unknown server error")
 	}
 
@@ -1072,7 +1070,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	if _, err := svcOut.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat}); !errors.As(err, &notSigned) {
 		t.Fatalf("expected AgentNotSignedInError, got %v", err)
 	}
-	if _, err := svcOut.LaunchAutonomous("a", ""); !errors.As(err, &notSigned) {
+	if _, err := svcOut.LaunchAutonomous("a"); !errors.As(err, &notSigned) {
 		t.Fatalf("expected AgentNotSignedInError, got %v", err)
 	}
 	if _, err := svcOut.LaunchInteractive(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicAgent}); !errors.As(err, &notSigned) {
@@ -1084,7 +1082,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	if _, err := svcNil.LaunchChat(AgentLaunchRequest{Scope: AgentMcpScopeProject, Surface: apigen.AgentSurfaceEpicChat}); err == nil {
 		t.Fatal("expected launch chat error")
 	}
-	if _, err := svcNil.LaunchAutonomous("a", ""); err == nil {
+	if _, err := svcNil.LaunchAutonomous("a"); err == nil {
 		t.Fatal("expected launch autonomous error")
 	}
 	fcmd.launchAgentErr = errors.New("pty failed")
@@ -1143,7 +1141,7 @@ func TestAgentLaunchServiceKimiForkResumeAndErrors(t *testing.T) {
 	if cfg := svcEmpty.BuildAcpSessionConfig(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{}, false, nil); len(cfg.McpServers) != 0 {
 		t.Fatalf("expected empty-header qits skipped in ACP, got %v", cfg.McpServers)
 	}
-	if r, err := svcEmpty.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, "", nil, ""); err != nil || strings.Contains(r.Spec.Script, "--mcp-config") {
+	if r, err := svcEmpty.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, nil, ""); err != nil || strings.Contains(r.Spec.Script, "--mcp-config") {
 		t.Fatalf("expected empty-header qits skipped in claude render, err=%v script=%s", err, r.Spec.Script)
 	}
 	// withLaunchBearer replaces existing Authorization header case-insensitively.

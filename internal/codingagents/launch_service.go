@@ -391,7 +391,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
 	pinned.DenyPrompts = req.DenyPrompts
 	entityKey := s.rememberEntity(req)
-	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
+	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.Environment, entityKey)
 	if err != nil {
 		return commands.Command{}, err
 	}
@@ -439,7 +439,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 }
 
 // LaunchAutonomous spawns an unattended read-only-fenced chat run fetching its task over MCP.
-func (s *AgentLaunchService) LaunchAutonomous(name, agentConfigDir string) (commands.Command, error) {
+func (s *AgentLaunchService) LaunchAutonomous(name string) (commands.Command, error) {
 	agentType := s.defaultAgentType()
 	if err := s.requireSignedIn(agentType); err != nil {
 		return commands.Command{}, err
@@ -448,7 +448,7 @@ func (s *AgentLaunchService) LaunchAutonomous(name, agentConfigDir string) (comm
 	if err != nil {
 		return commands.Command{}, err
 	}
-	rendered, err := s.RenderedAutonomousChat(AgentMcpScopeRepository, apigen.AgentSurfaceEpicAutonomous, pinned, agentType, agentConfigDir)
+	rendered, err := s.RenderedAutonomousChat(AgentMcpScopeRepository, apigen.AgentSurfaceEpicAutonomous, pinned, agentType)
 	if err != nil {
 		return commands.Command{}, err
 	}
@@ -521,10 +521,10 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	// All that is said first is one launch prompt: text typed while the harness starts can be cut.
 	prompt := strings.Join(s.openingTurns(cfg, req), "\n\n")
 	entityKey := s.rememberEntity(req)
-	rendered, err := s.RenderedInteractive(req.Scope, surface, prompt, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
+	rendered, err := s.RenderedInteractive(req.Scope, surface, prompt, pinned, agentType, req.Environment, entityKey)
 	tooLong := err == nil && len(rendered.Spec.Script) > maxLaunchScript
 	if tooLong { // the harness would not start at all, so the prompt is typed
-		rendered, err = s.RenderedInteractive(req.Scope, surface, "", pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
+		rendered, err = s.RenderedInteractive(req.Scope, surface, "", pinned, agentType, req.Environment, entityKey)
 	}
 	if err != nil {
 		return commands.Command{}, err
@@ -740,7 +740,7 @@ func (s *AgentLaunchService) BuildAcpSessionConfig(
 
 // RenderChat renders the chat LaunchSpec without spawning.
 func (s *AgentLaunchService) RenderChat(scope AgentMcpScope, surface apigen.AgentSurface, pinned PinnedSession, agentType apigen.AgentType) (LaunchSpec, error) {
-	r, err := s.RenderedChat(scope, surface, pinned, agentType, "", nil, containerEntityKey)
+	r, err := s.RenderedChat(scope, surface, pinned, agentType, nil, containerEntityKey)
 	return r.Spec, err
 }
 
@@ -750,16 +750,15 @@ func (s *AgentLaunchService) RenderedChat(
 	surface apigen.AgentSurface,
 	pinned PinnedSession,
 	agentType apigen.AgentType,
-	agentConfigDir string,
 	env map[string]string,
 	entityKey string,
 ) (RenderedLaunch, error) {
-	return s.render(scope, surface, pinned, agentType, false, false, "", agentConfigDir, env, entityKey)
+	return s.render(scope, surface, pinned, agentType, false, false, "", env, entityKey)
 }
 
 // RenderAutonomousChat renders the autonomous chat LaunchSpec without spawning.
 func (s *AgentLaunchService) RenderAutonomousChat(scope AgentMcpScope, surface apigen.AgentSurface, pinned PinnedSession, agentType apigen.AgentType) (LaunchSpec, error) {
-	r, err := s.RenderedAutonomousChat(scope, surface, pinned, agentType, "")
+	r, err := s.RenderedAutonomousChat(scope, surface, pinned, agentType)
 	return r.Spec, err
 }
 
@@ -769,14 +768,13 @@ func (s *AgentLaunchService) RenderedAutonomousChat(
 	surface apigen.AgentSurface,
 	pinned PinnedSession,
 	agentType apigen.AgentType,
-	agentConfigDir string,
 ) (RenderedLaunch, error) {
-	return s.render(scope, surface, pinned, agentType, false, true, "", agentConfigDir, nil, containerEntityKey)
+	return s.render(scope, surface, pinned, agentType, false, true, "", nil, containerEntityKey)
 }
 
 // RenderInteractive renders the interactive LaunchSpec without spawning.
 func (s *AgentLaunchService) RenderInteractive(scope AgentMcpScope, surface apigen.AgentSurface, initialContext string, pinned PinnedSession, agentType apigen.AgentType) (LaunchSpec, error) {
-	r, err := s.RenderedInteractive(scope, surface, initialContext, pinned, agentType, "", nil, containerEntityKey)
+	r, err := s.RenderedInteractive(scope, surface, initialContext, pinned, agentType, nil, containerEntityKey)
 	return r.Spec, err
 }
 
@@ -787,11 +785,10 @@ func (s *AgentLaunchService) RenderedInteractive(
 	initialContext string,
 	pinned PinnedSession,
 	agentType apigen.AgentType,
-	agentConfigDir string,
 	env map[string]string,
 	entityKey string,
 ) (RenderedLaunch, error) {
-	return s.render(scope, surface, pinned, agentType, true, false, initialContext, agentConfigDir, env, entityKey)
+	return s.render(scope, surface, pinned, agentType, true, false, initialContext, env, entityKey)
 }
 
 func (s *AgentLaunchService) render(
@@ -800,7 +797,7 @@ func (s *AgentLaunchService) render(
 	pinned PinnedSession,
 	agentType apigen.AgentType,
 	interactive, unattended bool,
-	initialContext, agentConfigDir string,
+	initialContext string,
 	environment map[string]string,
 	entityKey string,
 ) (RenderedLaunch, error) {
@@ -855,7 +852,7 @@ func (s *AgentLaunchService) render(
 	if interactive && strings.TrimSpace(initialContext) != "" {
 		agent.InitialContext(initialContext)
 	}
-	s.configureAgent(agent, agentType, pinned, cfg, interactive, agentConfigDir, entityKey)
+	s.configureAgent(agent, agentType, pinned, cfg, interactive, entityKey)
 
 	var spec LaunchSpec
 	if interactive {
@@ -878,16 +875,12 @@ func (s *AgentLaunchService) configureAgent(
 	pinned PinnedSession,
 	cfg AgentSurfaceConfiguration,
 	interactive bool,
-	agentConfigDir string,
 	entityKey string,
 ) {
 	if UsesHomeMount(agentType) && strings.TrimSpace(s.claudeMount) != "" {
 		agent.Environment("HOME", s.claudeMount)
 	}
-	if SupportsAgentConfig(agentType) && agentConfigDir != "" {
-		agent.AgentConfig(agentConfigDir, LaunchEnabledPlugins(agentType, s.claudeMount, agentConfigDir))
-	}
-	if SupportsAgentConfig(agentType) && len(cfg.DisabledPlugins) > 0 {
+	if SupportsPlugins(agentType) && len(cfg.DisabledPlugins) > 0 {
 		agent.DisabledPlugins(cfg.DisabledPlugins)
 	}
 	if pinned.Ref != nil {

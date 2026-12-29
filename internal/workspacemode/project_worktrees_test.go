@@ -51,7 +51,7 @@ func newManyProjects(t *testing.T) *manyProjects {
 // restart makes the daemon's parts anew: they know only what is on the disk.
 func (x *manyProjects) restart() {
 	x.t.Helper()
-	x.rt, _, _, _, _ = covARNewHarness(x.t, x.fx, nil, nil, false)
+	x.rt, _, _, _ = covARNewHarness(x.t, x.fx, nil)
 	own := NewAgentWorktrees(x.path("whole"), x.fx.agentsRoot, "whole-whole")
 	own.Filled()
 	x.rt.worktrees, x.rt.projects = own, NewProjectWorktrees(own, "whole", x.bases, "file://"+x.git, nil)
@@ -761,11 +761,5 @@ func TestThePushFramesCarryTheProject(t *testing.T) {
 		if V(slug) != "nodes" {
 			t.Errorf("%s was read as %q", raw, V(slug))
 		}
-	}
-	configs := NewAgentConfigCheckout(t.TempDir(), "", nil)
-	t.Cleanup(configs.Close)
-	configs.SetProject("p-1", "whole")
-	if own, other := configs.slugOf(AgentConfig{RepositoryPath: "p-1/qits-agent-config"}), configs.slugOf(AgentConfig{RepositoryPath: "p-2/x"}); V(own) != "whole" || other != nil {
-		t.Errorf("%v, %v", own, other)
 	}
 }

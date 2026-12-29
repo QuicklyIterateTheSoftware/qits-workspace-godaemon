@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
@@ -37,12 +35,6 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 				return map[string]string{AgentCredentialEnv: "x"}, true
 			}}), base
 	}
-	configs := func(t *testing.T, logger *slog.Logger, gitBase string) *AgentConfigCheckout {
-		c := NewAgentConfigCheckout(t.TempDir(), gitBase, nil)
-		c.SetLogger(logger)
-		return c
-	}
-
 	for name, c := range map[string]struct {
 		run  func(t *testing.T, logger *slog.Logger)
 		want []string
@@ -56,22 +48,6 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			wt.refreshOrigin(wt.Repositories()[0], wt.Base(), "", time.Time{})
 			sync.pushIfNew(repoTarget(wt, wt.Repositories()[0]), "agent-1", "ticket/t-1", "HEAD")
 		}, []string{"url.*.insteadof", "git_config_tampered", "not pushing", "not fetching branch", "not fetching repo"}},
-		"config keys, agent config": {func(t *testing.T, logger *slog.Logger) {
-			root := t.TempDir()
-			mustGit(t, root, "init", "--bare", "-b", "main", "p/r")
-			c := configs(t, logger, root)
-			config := AgentConfig{RepositoryPath: "p/r"}
-			c.Ensure("agent-1", "work", config, nil, "")
-			tree := c.treeDir("agent-1")
-			if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte("{}"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			mustGit(t, c.gitDir("agent-1"), "config", badKey, "https://other/")
-			c.Sync("agent-1")
-		}, []string{"url.*.insteadof", "refusing to push"}},
-		"git output, clone": {func(t *testing.T, logger *slog.Logger) {
-			configs(t, logger, badURL).Ensure("agent-1", "work", AgentConfig{RepositoryPath: "p/r"}, nil, "")
-		}, []string{"127.0.0.1", "git_failed"}},
 		"git output, fetch": {func(t *testing.T, logger *slog.Logger) {
 			wt, sync, base := origins(t, logger)
 			mustGit(t, base, "remote", "set-url", "origin", badURL)
@@ -105,15 +81,6 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 			wt.Refresh()
 			wt.Repositories()
 		}, []string{"not every repository could be read", "127.0.0.1"}},
-		"plugin output": {func(t *testing.T, logger *slog.Logger) {
-			tree := t.TempDir()
-			settings := `{"enabledPlugins":{"p` + AgentMarketplaceSuffix + `":true}}`
-			if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte(settings), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			r := &AgentRuntime{logger: logger, plugins: failingPlugins{errors.New("cloning " + badURL + strings.Repeat(" noise", 1<<12))}}
-			r.installEnabledPlugins("agent-1", apigen.AgentTypeClaude, tree)
-		}, []string{"could not install plugin", "127.0.0.1", "[...]"}},
 		"panic, activity listener": {func(t *testing.T, logger *slog.Logger) {
 			(&HookWebhook{logger: logger, onActivity: func(string, string) { panic(plantedSecret) }}).forward("cmd-1", "IDLE")
 		}, []string{"listener panicked"}},
@@ -156,11 +123,3 @@ func TestTheLogHoldsNoPlantedSecret(t *testing.T) {
 		})
 	}
 }
-
-type failingPlugins struct{ err error }
-
-func (p failingPlugins) Marketplace(apigen.AgentType) string { return codingagents.PluginMarketplace }
-func (p failingPlugins) InstalledIDs(apigen.AgentType) (map[string]struct{}, error) {
-	return nil, nil
-}
-func (p failingPlugins) Install(apigen.AgentType, string) error { return p.err }

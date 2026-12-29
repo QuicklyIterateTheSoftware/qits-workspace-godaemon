@@ -348,7 +348,7 @@ func (s *told) ended() {
 func TestAnInstructionIsAMessage(t *testing.T) {
 	fx := covARSetupRepo(t)
 	fake := &covARFakeAgentCommands{}
-	rt, store, _, _, _ := covARNewHarness(t, fx, fake, nil, false)
+	rt, store, _, _ := covARNewHarness(t, fx, fake)
 	fake.store = store
 	req := AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Mode: apigen.AgentLaunchModeInteractive,
 		Instruction: "do it", InstructionID: "m1"}

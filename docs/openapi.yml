@@ -342,11 +342,8 @@ paths:
         Those of the workspace's harness: Claude Code's from the volume's `settings.json`,
         Antigravity's from `agy plugin list`. A volume with nothing ever installed answers
         `installed: []`, not an error.
-
-        With `agentId`, read from that agent's `qits-agent-config` checkout instead (qits-1382).
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: "#/components/parameters/AgentConfigAgentId"
       responses:
         "200":
           description: The installed set.
@@ -360,11 +357,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "401": {$ref: "#/components/responses/Unauthorized"}
-        "404":
-          description: An `agentId` this workspace hosts no `qits-agent-config` checkout for.
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/Error"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-plugins/{pluginId}/install:
     post:
@@ -381,12 +373,8 @@ paths:
         needs no follow-up read to see the result of what it just did.
 
         Claude Code and Antigravity only; asking for one under another harness is a `400`.
-
-        With `agentId`, the plugin is installed into the shared cache and enabled in that agent's
-        `qits-agent-config` checkout only, which is then committed and pushed (qits-1382).
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
-        - $ref: "#/components/parameters/AgentConfigAgentId"
         - name: pluginId
           in: path
           required: true
@@ -412,8 +400,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404":
           description: |
-            Any verb other than `install` under `/agent-plugins/{id}/`. There is no uninstall. Or an
-            `agentId` this workspace hosts no `qits-agent-config` checkout for.
+            Any verb other than `install` under `/agent-plugins/{id}/`. There is no uninstall.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1438,14 +1425,6 @@ components:
         `QITS_WORKSPACE_DAEMON_API_TOKEN`. Compared in constant time and never logged or echoed.
         Required on both websocket handshakes as well.
   parameters:
-    AgentConfigAgentId:
-      name: agentId
-      in: query
-      required: false
-      schema: {type: string}
-      description: |
-        The agent whose `qits-agent-config` checkout the route works on (qits-1382). Absent means
-        the shared credential volume, as before.
     RelativePath:
       name: path
       in: query
@@ -2683,24 +2662,6 @@ components:
             written as answered to the credential volume. The data use is not part of it, as Antigravity keeps that in the
             Google account. Omit for false: nothing is written, and an agent whose terminal nobody watches is
             refused with a `409` while Antigravity would ask. Other harnesses ignore it.
-        agentConfig:
-          type: object
-          required: [repositoryId, repositoryPath]
-          description: |
-            The agent's `qits-agent-config` repository (qits-1382): checked out beside the worktree
-            on `wrapperBranch` and handed to a Claude harness as its config directory. Kept in
-            memory only, like `env`. Omit for none; a checkout that cannot be made launches without
-            one.
-          properties:
-            repositoryId:
-              type: string
-              description: The repository's row id.
-            repositoryPath:
-              type: string
-              pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
-              description: |
-                `<projectId>/<repoName>`, appended to the git base; `<repoName>` names the
-                repository on the `AgentBranchPushed` frame.
     AgentWorktreeStarted:
       type: object
       required: [agentId, path, commandId, launched, resumed, sessionId]

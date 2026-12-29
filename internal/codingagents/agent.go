@@ -3,7 +3,6 @@ package codingagents
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -53,7 +52,6 @@ type CodingAgent interface {
 	SessionReporting(url string) CodingAgent
 	ActivityTracking(on bool) CodingAgent
 	WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent
-	AgentConfig(dir string, enabledPlugins map[string]bool) CodingAgent
 	DisabledPlugins(plugins []string) CodingAgent
 
 	TranscriptPath(cwd, sessionID string) string
@@ -109,15 +107,12 @@ type baseCodingAgent struct {
 	workLinks            bool
 	workLinkProjects     []string
 	platformDomain       string
-	agentConfigDir       string
-	agentEnabledPlugins  map[string]bool
 	disabledPlugins      []string
 }
 
 func newBaseCodingAgent() baseCodingAgent {
 	return baseCodingAgent{
-		environment:         make(map[string]string),
-		agentEnabledPlugins: make(map[string]bool),
+		environment: make(map[string]string),
 	}
 }
 
@@ -152,15 +147,6 @@ func (b *baseCodingAgent) setWorkLinks(enabled bool, projectSlugs []string, doma
 	}
 	b.workLinkProjects = slugs
 	b.platformDomain = strings.TrimSpace(domain)
-}
-
-func (b *baseCodingAgent) setAgentConfig(dir string, enabledPlugins map[string]bool) {
-	b.agentConfigDir = dir
-	if enabledPlugins == nil {
-		b.agentEnabledPlugins = make(map[string]bool)
-	} else {
-		b.agentEnabledPlugins = maps.Clone(enabledPlugins)
-	}
 }
 
 func (b *baseCodingAgent) setDisabledPlugins(plugins []string) {

@@ -46,7 +46,7 @@ func (x *rooms) checkOut(slug string) string {
 func (x *rooms) newDaemon() {
 	x.t.Helper()
 	x.commands = &covARFakeAgentCommands{chatSendOK: true, keystrokesOK: true}
-	rt, _, _, _, _ := covARNewHarness(x.t, x.fx, x.commands, nil, false)
+	rt, _, _, _ := covARNewHarness(x.t, x.fx, x.commands)
 	x.settle(rt)
 }
 

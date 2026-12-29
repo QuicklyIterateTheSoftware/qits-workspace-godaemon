@@ -205,56 +205,12 @@ func (f *covARFakeAgentCommands) AgentTypeForSession(string) (string, bool) {
 	return f.agentType, f.agentTypeOK
 }
 
-type covARFakePlugins struct {
-	mu         sync.Mutex
-	installed  map[string]struct{}
-	listErr    error
-	installErr error
-	calls      []string
-}
-
-func (p *covARFakePlugins) Marketplace(harness apigen.AgentType) string {
-	if harness == apigen.AgentTypeAgy {
-		return codingagents.AgyPluginMarketplace
-	}
-	return codingagents.PluginMarketplace
-}
-
-func (p *covARFakePlugins) InstalledIDs(apigen.AgentType) (map[string]struct{}, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.listErr != nil {
-		return nil, p.listErr
-	}
-	out := make(map[string]struct{}, len(p.installed))
-	for k := range p.installed {
-		out[k] = struct{}{}
-	}
-	return out, nil
-}
-
-func (p *covARFakePlugins) Install(_ apigen.AgentType, pluginID string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.calls = append(p.calls, pluginID)
-	if p.installErr != nil {
-		return p.installErr
-	}
-	if p.installed == nil {
-		p.installed = map[string]struct{}{}
-	}
-	p.installed[pluginID+AgentMarketplaceSuffix] = struct{}{}
-	return nil
-}
-
 type covARRepoFixture struct {
 	tmp         string
 	origin      string
 	base        string
 	agentsRoot  string
 	claudeMount string
-	cfgRoot     string
-	cfgOrigin   string
 }
 
 func covARSetupRepo(t *testing.T) covARRepoFixture {
@@ -265,8 +221,6 @@ func covARSetupRepo(t *testing.T) covARRepoFixture {
 	base := filepath.Join(tmp, "base")
 	agentsRoot := filepath.Join(tmp, "agents")
 	claudeMount := filepath.Join(tmp, "claude")
-	cfgRoot := filepath.Join(tmp, "agent-config")
-	cfgOrigin := filepath.Join(tmp, "proj", "qits-agent-config.git")
 
 	mustGit(t, tmp, "init", "--bare", "-b", "main", origin)
 	mustGit(t, tmp, "clone", origin, seed)
@@ -279,32 +233,16 @@ func covARSetupRepo(t *testing.T) covARRepoFixture {
 	mustGit(t, tmp, "clone", origin, base)
 	mustGit(t, base, "remote", "set-head", "origin", "main")
 
-	if err := os.MkdirAll(filepath.Dir(cfgOrigin), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfgSeed := filepath.Join(tmp, "cfg-seed")
-	mustGit(t, tmp, "init", "--bare", "-b", "main", cfgOrigin)
-	mustGit(t, tmp, "clone", cfgOrigin, cfgSeed)
-	settings := `{"enabledPlugins":{"alpha@claude-plugins-official":true,"beta@claude-plugins-official":true,"off@claude-plugins-official":false,"other@other":true}}`
-	if err := os.WriteFile(filepath.Join(cfgSeed, "settings.json"), []byte(settings), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mustGit(t, cfgSeed, "add", "settings.json")
-	mustGit(t, cfgSeed, "commit", "-m", "init cfg")
-	mustGit(t, cfgSeed, "push", "origin", "main")
-
 	return covARRepoFixture{
 		tmp:         tmp,
 		origin:      origin,
 		base:        base,
 		agentsRoot:  agentsRoot,
 		claudeMount: claudeMount,
-		cfgRoot:     cfgRoot,
-		cfgOrigin:   cfgOrigin,
 	}
 }
 
-func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgentCommands, plugins PluginCache, withConfigs bool) (*AgentRuntime, *commands.CommandStore, *commands.CommandRegistry, *AgentConfigCheckout, *AgentWorktrees) {
+func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgentCommands) (*AgentRuntime, *commands.CommandStore, *commands.CommandRegistry, *AgentWorktrees) {
 	t.Helper()
 	wt := NewAgentWorktrees(fx.base, fx.agentsRoot, "wrapper")
 	store := commands.NewCommandStore()
@@ -333,12 +271,6 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("http://mcp.local/mcp", "tok-1")}
 	wsCtx := NewDaemonWorkspaceContext("ws-1", func() string { return "ticket/t-1" }, func() string { return "deadbeef" })
 
-	var cfgCheckout *AgentConfigCheckout
-	if withConfigs {
-		cfgCheckout = NewAgentConfigCheckout(fx.cfgRoot, "file://"+fx.tmp, nil)
-		t.Cleanup(cfgCheckout.Close)
-	}
-
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	var inFlight atomic.Bool
 	rt := NewAgentRuntime(AgentRuntimeConfig{
@@ -350,15 +282,13 @@ func covARNewHarness(t *testing.T, fx covARRepoFixture, fakeCmds *covARFakeAgent
 		ImagesDir:    filepath.Join(fx.tmp, "images"),
 		ReadyTimeout: 50 * time.Millisecond,
 		InFlight:     func(string) bool { return inFlight.Load() },
-		Configs:      cfgCheckout,
-		Plugins:      plugins,
 		Logger:       logger,
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(seat.Commands, auth, transcripts, tail, defaults, mcp, wsCtx, fx.claudeMount, 13337, "")
 		},
 	})
 	t.Cleanup(rt.Close)
-	return rt, store, reg, cfgCheckout, wt
+	return rt, store, reg, wt
 }
 
 func covARWriteSessionFile(t *testing.T, rt *AgentRuntime, dir, sessionID string) string {
@@ -378,9 +308,8 @@ func covARWriteSessionFile(t *testing.T, rt *AgentRuntime, dir, sessionID string
 
 func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 	fx := covARSetupRepo(t)
-	plugins := &covARFakePlugins{installed: map[string]struct{}{"alpha@claude-plugins-official": {}}}
 	fakeCmds := &covARFakeAgentCommands{chatSendOK: true, chatRenameOK: true, keystrokesOK: true}
-	rt, store, reg, cfgCheckout, wt := covARNewHarness(t, fx, fakeCmds, plugins, true)
+	rt, store, reg, wt := covARNewHarness(t, fx, fakeCmds)
 
 	// Invalid requests.
 	if _, err := rt.Start(AgentStartRequest{AgentID: "a1"}); err == nil {
@@ -422,7 +351,6 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 		WrapperBranch: "ticket/t-1",
 		Env:           map[string]string{AgentCredentialEnv: "cred-1"},
 		Entity:        &codingagents.EntityFacts{Title: "Fix", Status: "OPEN", Blocked: false},
-		AgentConfig:   &AgentConfig{RepositoryID: "cfg-1", RepositoryPath: "proj/qits-agent-config"},
 		Restorable:    true,
 	})
 	var missing *SessionMissingError
@@ -432,17 +360,6 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 	if !strings.Contains(missing.Error(), seedSess) {
 		t.Fatalf("unexpected SessionMissingError text: %s", missing.Error())
 	}
-	// Plugin beta installed, alpha already installed.
-	if !slices.Contains(plugins.calls, "beta") || slices.Contains(plugins.calls, "alpha") {
-		t.Fatalf("unexpected plugin install calls: %v", plugins.calls)
-	}
-	if tree, ok := rt.ConfigTree("a1"); !ok || tree == "" {
-		t.Fatalf("expected config tree for a1, got %q %v", tree, ok)
-	}
-	if _, ok := rt.ConfigTree("missing"); ok {
-		t.Fatal("expected false config tree for missing agent")
-	}
-
 	// RestoreSessionFile error cases and success.
 	if _, err := rt.RestoreSessionFile("missing", seedSess, "main", 0, "x", true); err == nil {
 		t.Fatal("expected unknown agent error")
@@ -590,24 +507,15 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 	if u := rt.Tag(AgentActivity{CommandID: S("unknown")}).(AgentActivity); u.AgentID != nil {
 		t.Fatalf("expected nil AgentID for unknown cmd, got %v", u.AgentID)
 	}
-	// CleanupCheck with dirty config checkout BEFORE OnActivity(StateIdle) triggers background sync.
-	if tree, ok := cfgCheckout.Tree("a1"); ok {
-		if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte(`{"dirty":true}`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// CleanupCheck.
 	if _, err := rt.CleanupCheck("missing", nil); err == nil {
 		t.Fatal("expected unknown error from CleanupCheck")
 	}
-	cc, err := rt.CleanupCheck("a1", nil)
-	if err != nil {
+	if _, err := rt.CleanupCheck("a1", nil); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(cc.Dirty, AgentConfigRepository) {
-		t.Fatalf("expected %s in dirty list, got %v", AgentConfigRepository, cc.Dirty)
-	}
 
-	// Non-force Remove refused when worktree is dirty (Remove syncs agent-config first).
+	// Non-force Remove refused when worktree is dirty.
 	wtDir, _ := wt.WrapperDir("a1")
 	if err := os.WriteFile(filepath.Join(wtDir, "dirty.txt"), []byte("wip"), 0o644); err != nil {
 		t.Fatal(err)
@@ -617,7 +525,6 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 		t.Fatalf("expected refused remove, got refused=%v err=%v", refused, err)
 	}
 
-	// Now trigger OnActivity(StateIdle) after checking dirty state.
 	rt.OnActivity(turnRes2.CommandID, StateIdle)
 	rt.OnActivity("unknown", StateIdle)
 
@@ -708,7 +615,7 @@ func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
 		launchKind:   apigen.CommandKindTerminal,
 		keystrokesOK: true,
 	}
-	rt, store, _, _, _ := covARNewHarness(t, fx, fakeCmds, nil, false)
+	rt, store, _, _ := covARNewHarness(t, fx, fakeCmds)
 
 	// Launch error path.
 	fakeCmds.launchErr = errors.New("boom")
@@ -838,7 +745,7 @@ func TestCovARInterruptWithRealPTY(t *testing.T) {
 
 func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 	fx := covARSetupRepo(t)
-	rt, _, _, _, _ := covARNewHarness(t, fx, nil, nil, false)
+	rt, _, _, _ := covARNewHarness(t, fx, nil)
 
 	// Blank mount / unsafe session.
 	emptyRT := NewAgentRuntime(AgentRuntimeConfig{Worktrees: rt.worktrees, Store: rt.store, Registry: rt.registry, Commands: &covARFakeAgentCommands{}})
@@ -892,47 +799,6 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 		t.Fatal("expected restoreWanted=false for invalid session")
 	}
 
-	// enabledPluginsInTree edge cases.
-	tree := t.TempDir()
-	if got := enabledPluginsInTree(tree, AgentMarketplaceSuffix); got != nil {
-		t.Fatalf("expected nil for missing settings.json, got %v", got)
-	}
-	if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte("not-json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := enabledPluginsInTree(tree, AgentMarketplaceSuffix); got != nil {
-		t.Fatalf("expected nil for invalid json, got %v", got)
-	}
-	if err := os.WriteFile(filepath.Join(tree, "settings.json"), []byte(`{"enabledPlugins":{"b@claude-plugins-official":true,"a@claude-plugins-official":true,"@claude-plugins-official":true}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if got := enabledPluginsInTree(tree, AgentMarketplaceSuffix); !slices.Equal(got, []string{"a@claude-plugins-official", "b@claude-plugins-official"}) {
-		t.Fatalf("unexpected enabled plugins: %v", got)
-	}
-
-	// installEnabledPlugins error branches.
-	errPlugins := &covARFakePlugins{listErr: errors.New("list fail")}
-	rt.plugins = errPlugins
-	rt.installEnabledPlugins("a1", apigen.AgentTypeClaude, tree)
-	errPlugins2 := &covARFakePlugins{installErr: errors.New("install fail")}
-	rt.plugins = errPlugins2
-	rt.installEnabledPlugins("a1", apigen.AgentTypeClaude, tree)
-	if len(errPlugins2.calls) != 2 {
-		t.Fatalf("expected 2 install attempts, got %v", errPlugins2.calls)
-	}
-
-	// An Antigravity agent gets the plugins of its own marketplace.
-	if err := os.WriteFile(filepath.Join(tree, "settings.json"),
-		[]byte(`{"enabledPlugins":{"a@claude-plugins-official":true,"gdocs@antigravity-plugins-official":true}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	agyPlugins := &covARFakePlugins{}
-	rt.plugins = agyPlugins
-	rt.installEnabledPlugins("a1", apigen.AgentTypeAgy, tree)
-	if !slices.Equal(agyPlugins.calls, []string{"gdocs"}) {
-		t.Fatalf("installs for Antigravity: %v", agyPlugins.calls)
-	}
-
 	// harnessEnvironment helper.
 	envNil := harnessEnvironment(&runtimeAgent{agentID: "a1", workID: "w1", standing: true, directory: "/d"}, "wrap", false)
 	if envNil[AgentIDEnvVar] != "a1" || envNil[WorkIDEnvVar] != "w1" || envNil[WorktreeCheckoutEnvVar] != "/d" || envNil[WorktreeWrapperEnvVar] != "wrap" {
@@ -954,29 +820,6 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 	// UnknownAgentError message.
 	if msg := (&UnknownAgentError{AgentID: "z1"}).Error(); !strings.Contains(msg, "z1") {
 		t.Fatalf("unexpected UnknownAgentError: %s", msg)
-	}
-	// pluginServiceCache.
-	pluginsSvc := codingagents.NewAgentPluginService(covARProcessRunner{
-		exec: func(argv []string, _ string, _ map[string]string, _ time.Duration) (codingagents.ProcessResult, error) {
-			return codingagents.ProcessResult{ExitCode: 0, Stdout: `{"loggedIn":true}`}, nil
-		},
-	}, fx.claudeMount, fx.tmp, &DaemonAgentDefaults{})
-	if err := os.MkdirAll(filepath.Join(fx.claudeMount, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(fx.claudeMount, ".claude", "settings.json"), []byte(`{"enabledPlugins":{"p1@claude-plugins-official":true}}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cache := pluginServiceCache{svc: pluginsSvc}
-	ids, err := cache.InstalledIDs(apigen.AgentTypeClaude)
-	if err != nil {
-		t.Fatalf("InstalledIDs error: %v", err)
-	}
-	if _, ok := ids["p1@claude-plugins-official"]; !ok {
-		t.Fatalf("expected p1 in InstalledIDs, got %v", ids)
-	}
-	if err := cache.Install(apigen.AgentTypeClaude, "p2"); err != nil {
-		t.Fatalf("Install error: %v", err)
 	}
 	// agentCredential blank.
 	if agentCredential(nil) != "" || agentCredential(map[string]string{AgentCredentialEnv: "   "}) != "" {

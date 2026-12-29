@@ -1951,13 +1951,6 @@ type ListPluginsCall struct{ isListPluginsCall apicall.Call }
 // the container on.
 func (c ListPluginsCall) WorkspaceID() string { return c.isListPluginsCall.Text("path", "workspaceId") }
 
-// AgentID is the query parameter agentId. The agent whose `qits-agent-config` checkout the
-// route works on (qits-1382). Absent means the shared credential volume, as before.
-func (c ListPluginsCall) AgentID() string { return c.isListPluginsCall.Text("query", "agentId") }
-
-// HasAgentID reports whether the call has the parameter agentId, be it empty.
-func (c ListPluginsCall) HasAgentID() bool { return c.isListPluginsCall.Given("query", "agentId") }
-
 // ListPluginsAnswer is an answer of listPlugins. Only the functions below make one.
 type ListPluginsAnswer struct{ isListPluginsAnswer apicall.Answer }
 
@@ -1978,10 +1971,6 @@ func ListPlugins400(body Error) ListPluginsAnswer { return ListPluginsAnswer{api
 // ListPlugins401 answers 401.
 func ListPlugins401(body Error) ListPluginsAnswer { return ListPluginsAnswer{apicall.JSON(401, body)} }
 
-// ListPlugins404 answers 404. An `agentId` this workspace hosts no `qits-agent-config`
-// checkout for.
-func ListPlugins404(body Error) ListPluginsAnswer { return ListPluginsAnswer{apicall.JSON(404, body)} }
-
 // ListPlugins503 answers 503.
 func ListPlugins503(body Error) ListPluginsAnswer { return ListPluginsAnswer{apicall.JSON(503, body)} }
 
@@ -1996,13 +1985,6 @@ type InstallPluginCall struct{ isInstallPluginCall apicall.Call }
 func (c InstallPluginCall) WorkspaceID() string {
 	return c.isInstallPluginCall.Text("path", "workspaceId")
 }
-
-// AgentID is the query parameter agentId. The agent whose `qits-agent-config` checkout the
-// route works on (qits-1382). Absent means the shared credential volume, as before.
-func (c InstallPluginCall) AgentID() string { return c.isInstallPluginCall.Text("query", "agentId") }
-
-// HasAgentID reports whether the call has the parameter agentId, be it empty.
-func (c InstallPluginCall) HasAgentID() bool { return c.isInstallPluginCall.Given("query", "agentId") }
 
 // PluginID is the path parameter pluginId. **The bare id** — the marketplace suffix the
 // listing reports (`<id>@claude-plugins-official`) is appended by the daemon, so the
@@ -2035,8 +2017,7 @@ func InstallPlugin401(body Error) InstallPluginAnswer {
 }
 
 // InstallPlugin404 answers 404. Any verb other than `install` under `/agent-plugins/{id}/`.
-// There is no uninstall. Or an `agentId` this workspace hosts no `qits-agent-config` checkout
-// for.
+// There is no uninstall.
 func InstallPlugin404(body Error) InstallPluginAnswer {
 	return InstallPluginAnswer{apicall.JSON(404, body)}
 }

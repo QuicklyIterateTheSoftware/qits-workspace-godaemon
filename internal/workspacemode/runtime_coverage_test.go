@@ -134,7 +134,6 @@ func TestCovRTRunStartProvisionAndCallbacks(t *testing.T) {
 	seed := filepath.Join(tmp, "seed")
 	base := filepath.Join(tmp, "base")
 	agentsDir := filepath.Join(tmp, "agents")
-	agentCfgDir := filepath.Join(tmp, "agent-config")
 	claudeMount := filepath.Join(tmp, "claude")
 	cgroupDir := filepath.Join(tmp, "cgroup")
 
@@ -163,7 +162,6 @@ func TestCovRTRunStartProvisionAndCallbacks(t *testing.T) {
 		WorkspaceDir: tmp,
 		BaseDir:      base,
 		AgentsDir:    agentsDir,
-		AgentCfgDir:  agentCfgDir,
 		CgroupDir:    cgroupDir,
 	})
 	if err != nil {
@@ -212,7 +210,6 @@ func TestCovRTRunStartProvisionAndCallbacks(t *testing.T) {
 		WorkspaceDir:  tmp,
 		BaseDir:       base,
 		AgentsDir:     agentsDir,
-		AgentCfgDir:   agentCfgDir,
 		CgroupDir:     cgroupDir,
 		Processes:     covRTProcessRunner{},
 		SkipProvision: true,

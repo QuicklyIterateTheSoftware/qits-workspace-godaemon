@@ -21,7 +21,7 @@ func adhocRuntime(t *testing.T) (*AgentRuntime, *covARFakeAgentCommands, covARRe
 	t.Helper()
 	fx := covARSetupRepo(t)
 	fake := &covARFakeAgentCommands{}
-	rt, store, _, _, _ := covARNewHarness(t, fx, fake, nil, true)
+	rt, store, _, _ := covARNewHarness(t, fx, fake)
 	fake.store = store
 	rt.heldTurnRetry = 10 * time.Millisecond
 	rt.terminalTurns.timeout = time.Hour

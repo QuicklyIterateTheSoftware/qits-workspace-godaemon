@@ -68,7 +68,7 @@ func (f *covAPIFakeCmds) ReportAgentSession(string, string, string) error { retu
 func (f *covAPIFakeCmds) OwnsSession(string) bool                         { return false }
 func (f *covAPIFakeCmds) AgentTypeForSession(string) (string, bool)       { return "", false }
 
-func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *commands.CommandStore, *AgentWorktrees, *AgentConfigCheckout, *bool, string) {
+func covAPISetup(t *testing.T) (*WorkspaceAPI, *AgentRuntime, *commands.CommandStore, *AgentWorktrees, *bool, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	origin := filepath.Join(tmp, "origin.git")
@@ -86,21 +86,6 @@ func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *
 	mustGit(t, seed, "push", "origin", "main")
 	mustGit(t, tmp, "clone", origin, base)
 	mustGit(t, base, "remote", "set-head", "origin", "main")
-
-	var cfgCheckout *AgentConfigCheckout
-	if withConfig {
-		cfgOrigin := filepath.Join(tmp, "proj", "qits-agent-config.git")
-		cfgSeed := filepath.Join(tmp, "cfg-seed")
-		_ = os.MkdirAll(filepath.Dir(cfgOrigin), 0o755)
-		mustGit(t, tmp, "init", "--bare", "-b", "main", cfgOrigin)
-		mustGit(t, tmp, "clone", cfgOrigin, cfgSeed)
-		_ = os.WriteFile(filepath.Join(cfgSeed, "settings.json"), []byte(`{"enabledPlugins":{}}`), 0o644)
-		mustGit(t, cfgSeed, "add", "settings.json")
-		mustGit(t, cfgSeed, "commit", "-m", "cfg init")
-		mustGit(t, cfgSeed, "push", "origin", "main")
-		cfgCheckout = NewAgentConfigCheckout(filepath.Join(tmp, "agent-config"), "file://"+tmp, nil)
-		t.Cleanup(cfgCheckout.Close)
-	}
 
 	wt := NewAgentWorktrees(base, agentsRoot, "wrapper")
 	store := commands.NewCommandStore()
@@ -139,7 +124,6 @@ func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *
 		Commands:     fakeCmds,
 		ClaudeMount:  claudeMount,
 		ReadyTimeout: time.Minute,
-		Configs:      cfgCheckout,
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(seat.Commands, auth, transcripts, tail, defaults, mcp, wsCtx, claudeMount, 13337, "")
@@ -160,7 +144,7 @@ func covAPISetup(t *testing.T, withConfig bool) (*WorkspaceAPI, *AgentRuntime, *
 		"test-ver",
 		nil,
 	)
-	return api, agents, store, wt, cfgCheckout, &signedIn, tmp
+	return api, agents, store, wt, &signedIn, tmp
 }
 
 func covAPIDo(api *WorkspaceAPI, method, target string, body io.Reader) *httptest.ResponseRecorder {
@@ -195,7 +179,7 @@ func TestCovAPICommandsAndSockets(t *testing.T) {
 		t.Fatal("expected nil sockets when registry is nil")
 	}
 
-	api, _, store, _, _, _, _ := covAPISetup(t, false)
+	api, _, store, _, _, _ := covAPISetup(t)
 	if api.Sockets() == nil {
 		t.Fatal("expected non-nil Sockets")
 	}
@@ -275,7 +259,7 @@ func TestCovAPICommandsAndSockets(t *testing.T) {
 }
 
 func TestCovAPIWorktreesFilesAndValidation(t *testing.T) {
-	api, agents, store, wt, _, signedIn, tmp := covAPISetup(t, true)
+	api, agents, store, wt, signedIn, tmp := covAPISetup(t)
 	_ = tmp
 
 	// Method not allowed & invalid agentId.
@@ -306,9 +290,6 @@ func TestCovAPIWorktreesFilesAndValidation(t *testing.T) {
 		`{"agentId":"a1","wrapperBranch":"main","surface":"NOPE"}`,
 		`{"agentId":"a1","wrapperBranch":"main","mode":"NOPE"}`,
 		`{"agentId":"a1","wrapperBranch":"main","entityBlocked":"nope"}`,
-		`{"agentId":"a1","wrapperBranch":"main","agentConfig":"bad"}`,
-		`{"agentId":"a1","wrapperBranch":"main","agentConfig":{"repositoryId":"r1"}}`,
-		`{"agentId":"a1","wrapperBranch":"main","agentConfig":{"repositoryId":"r1","repositoryPath":"invalid"}}`,
 		`{"agentId":"a1","wrapperBranch":"main","restorable":"nope"}`,
 	}
 	for _, p := range badPayloads {
@@ -329,12 +310,11 @@ func TestCovAPIWorktreesFilesAndValidation(t *testing.T) {
 	}
 	*signedIn = true
 
-	// Successful start with agentConfig, mode=INTERACTIVE.
+	// Successful start, mode=INTERACTIVE.
 	startOK := covAPIDo(api, http.MethodPost, "/agent-worktrees", strings.NewReader(`{
 		"agentId":"a1","workId":"PROJ-1","entityId":"PROJ-1","wrapperBranch":"ticket/t-1",
 		"harness":"CLAUDE","mode":"INTERACTIVE","surface":"ticket.dispatch",
-		"env":{"QITS_TOKEN":"t1"},"entityTitle":"Title","entityStatus":"OPEN","entityBlocked":true,"blockSource":"ci",
-		"agentConfig":{"repositoryId":"cfg-1","repositoryPath":"proj/qits-agent-config"}
+		"env":{"QITS_TOKEN":"t1"},"entityTitle":"Title","entityStatus":"OPEN","entityBlocked":true,"blockSource":"ci"
 	}`))
 	if startOK.Code != http.StatusOK {
 		t.Fatalf("start a1 failed: %d %s", startOK.Code, startOK.Body.String())
@@ -457,18 +437,9 @@ func TestCovAPIWorktreesFilesAndValidation(t *testing.T) {
 		t.Fatal("expected non-nil empty slices")
 	}
 
-	// Agent plugins per-agent routes.
-	if r := covAPIDo(api, http.MethodGet, "/agent-plugins?agentId=missing", nil); r.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for missing agent config tree, got %d", r.Code)
-	}
-	if r := covAPIDo(api, http.MethodGet, "/agent-plugins?agentId=a1", nil); r.Code != http.StatusOK {
-		t.Fatalf("expected 200 for a1 plugins, got %d %s", r.Code, r.Body.String())
-	}
-	if r := covAPIDo(api, http.MethodPost, "/agent-plugins/alpha/install?agentId=missing", nil); r.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 for missing agent config install, got %d", r.Code)
-	}
-	if r := covAPIDo(api, http.MethodPost, "/agent-plugins/alpha/install?agentId=a1", nil); r.Code != http.StatusOK {
-		t.Fatalf("expected 200 for a1 plugin enable, got %d %s", r.Code, r.Body.String())
+	// Agent plugins.
+	if r := covAPIDo(api, http.MethodGet, "/agent-plugins", nil); r.Code != http.StatusOK {
+		t.Fatalf("expected 200 for the shared plugins, got %d %s", r.Code, r.Body.String())
 	}
 	if r := covAPIDo(api, http.MethodPost, "/agent-plugins/alpha/install", nil); r.Code != http.StatusOK {
 		t.Fatalf("expected 200 for shared plugin install, got %d %s", r.Code, r.Body.String())
@@ -493,7 +464,7 @@ func TestCovAPIWorktreesFilesAndValidation(t *testing.T) {
 }
 
 func TestCovAPIAgentRoutesAndDomainErrors(t *testing.T) {
-	api, _, _, _, _, _, _ := covAPISetup(t, false)
+	api, _, _, _, _, _ := covAPISetup(t)
 
 	// Method checks & validation on agent routes.
 	cases := []struct {

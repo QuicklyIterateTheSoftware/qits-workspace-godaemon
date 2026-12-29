@@ -400,13 +400,6 @@ func (a *WorkspaceAPI) handleAgent(w http.ResponseWriter, r *http.Request, path 
 	a.operations.Serve(w, r, op)
 }
 
-func configTreeFor(agents *AgentRuntime, agentID string) (string, bool) {
-	if agents == nil || !ValidAgentID(agentID) {
-		return "", false
-	}
-	return agents.ConfigTree(agentID)
-}
-
 // --- Error mapping ---
 
 // --- JSON DTOs matching golden masters ---
@@ -552,10 +545,6 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 	if err != nil {
 		return AgentStartRequest{}, err
 	}
-	cfg, err := parseAgentConfig(obj)
-	if err != nil {
-		return AgentStartRequest{}, err
-	}
 	restorable, ok := objOptionalBool(obj, "restorable")
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("restorable must be a boolean")
@@ -602,7 +591,6 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		Surface:       surface,
 		Mode:          mode,
 		Entity:        entity,
-		AgentConfig:   cfg,
 		Restorable:    restorable,
 		Standing:      standing,
 		Adhoc:         adhoc,
@@ -633,29 +621,6 @@ func parseStartEntityFacts(obj map[string]json.RawMessage) (*codingagents.Entity
 		Blocked:     blocked,
 		BlockSource: V(blockSource),
 	}, nil
-}
-
-func parseAgentConfig(obj map[string]json.RawMessage) (*AgentConfig, error) {
-	raw, has := obj["agentConfig"]
-	if !has || isRawNull(raw) {
-		return nil, nil
-	}
-	var cfgObj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &cfgObj); err != nil || cfgObj == nil {
-		return nil, commands.NewInvalidCommandRequestError(
-			"agentConfig must carry a repositoryId and a repositoryPath")
-	}
-	repoID, okID := objRequiredString(cfgObj, "repositoryId")
-	repoPath, okPath := objRequiredString(cfgObj, "repositoryPath")
-	if !okID || !okPath || isJavaBlank(repoID) || isJavaBlank(repoPath) {
-		return nil, commands.NewInvalidCommandRequestError(
-			"agentConfig must carry a repositoryId and a repositoryPath")
-	}
-	if !ValidRepositoryPath(repoPath) {
-		return nil, commands.NewInvalidCommandRequestError(
-			"agentConfig.repositoryPath must be <projectId>/<repoName>")
-	}
-	return &AgentConfig{RepositoryID: repoID, RepositoryPath: repoPath}, nil
 }
 
 func isRawNull(raw json.RawMessage) bool {
