@@ -606,7 +606,6 @@ func TestCovARStartResumeRestoreYieldTurnInterruptAndRemove(t *testing.T) {
 		t.Fatal("expected unknown error after remove")
 	}
 	_ = reg
-	rt.SyncConfigLater("a1")
 }
 
 func TestCovARStandingTerminalInterruptAndLaunchErrors(t *testing.T) {
