@@ -52,8 +52,11 @@ func (a *runtimeAgent) keepTaken(m *agentMessage, commandID, promptID string) {
 	a.taken = slices.DeleteFunc(a.taken, func(t *takenMessage) bool {
 		return t.commandID != commandID || transcript.ContainsText(m.text, t.text)
 	})
-	a.taken = append(a.taken, &takenMessage{id: m.id, text: m.text, told: m.told, commandID: commandID,
-		file: m.file, offset: m.offset, promptID: promptID})
+	t := &takenMessage{id: m.id, text: m.text, told: m.told, commandID: commandID, file: m.file, offset: m.offset, promptID: promptID}
+	if h := a.hooksOf(commandID); promptID != "" && h.file != "" && h.file != m.file { // such as a /clear since it was typed
+		t.file, t.offset = h.file, h.from
+	}
+	a.taken = append(a.taken, t)
 	if over := len(a.taken) - maxTakenKept; over > 0 {
 		a.taken = slices.Delete(a.taken, 0, over)
 	}
@@ -70,16 +73,27 @@ const (
 // takenLook is what the session files show of a takenMessage.
 type takenLook struct {
 	message *takenMessage
+	was     takenMessage // when the look began
 	verdict takenVerdict
 	// The entry with the whole text, "" for none.
 	wholeIn, wholeUUID string
 }
 
-// lookTakenBack looks what became of the messages, for the hook of the prompt promptID. now is the present
-// session file, which is read from the offset from, and stopped the prompt whose turn ended last.
-func (r *AgentRuntime) lookTakenBack(messages []*takenMessage, now string, from int64, promptID, stopped string) []takenLook {
+// takenLooks is what lookTakenBack begins with. It reads without the lock, so it gets copies.
+func takenLooks(messages []*takenMessage) []takenLook {
 	looks := make([]takenLook, 0, len(messages))
 	for _, t := range messages {
+		looks = append(looks, takenLook{message: t, was: *t})
+	}
+	return looks
+}
+
+// lookTakenBack looks what became of the messages, for the hook of the prompt promptID. now is the present
+// session file, which is read from the offset from, and stopped the prompt whose turn ended last.
+func (r *AgentRuntime) lookTakenBack(messages []takenLook, now string, from int64, promptID, stopped string) []takenLook {
+	looks := make([]takenLook, 0, len(messages))
+	for _, look := range messages {
+		t := look.was
 		file, fate := t.file, r.lookBack(t.file, t.offset, t.text, t.wholeUUID)
 		if now != file { // the session goes on in another file, such as after a /clear
 			if there := r.lookBack(now, from, t.text, t.wholeUUID); there.Found {
@@ -87,9 +101,14 @@ func (r *AgentRuntime) lookTakenBack(messages []*takenMessage, now string, from 
 			} else if !fate.Found {
 				fate.Answered = fate.Answered || there.Answered
 				fate.Queued = fate.Queued || there.Queued
+				fate.Waited = fate.Waited || there.Waited
 			}
 		}
-		look := takenLook{message: t, verdict: t.verdictOf(fate, promptID, stopped)}
+		if !fate.Found && fate.Answered && !fate.Waited && t.promptID != "" { // is it the answer to its prompt?
+			fate.Answered = transcript.TurnAnswered(t.file, t.offset, t.promptID) ||
+				now != t.file && transcript.TurnAnswered(now, from, t.promptID)
+		}
+		look.verdict = t.verdictOf(fate, promptID, stopped)
 		if fate.Whole {
 			look.wholeIn, look.wholeUUID = file, fate.UUID
 		}
@@ -103,7 +122,7 @@ func anyTakenBack(looks []takenLook) bool {
 }
 
 // verdictOf decides for the hook of the prompt promptID.
-func (t *takenMessage) verdictOf(fate transcript.Fate, promptID, stopped string) takenVerdict {
+func (t takenMessage) verdictOf(fate transcript.Fate, promptID, stopped string) takenVerdict {
 	had := cmp.Or(fate.PromptID, t.promptID)
 	switch {
 	case fate.Queued:
@@ -132,8 +151,8 @@ func (r *AgentRuntime) takenBackLocked(agent *runtimeAgent, commandID string, ho
 	var given []*takenMessage
 	for _, look := range looks {
 		t := look.message
-		if !slices.Contains(agent.taken, t) {
-			continue // the session was changed meanwhile
+		if !slices.Contains(agent.taken, t) || *t != look.was {
+			continue // the session was changed meanwhile, or another hook gave it
 		}
 		if look.wholeUUID != "" {
 			t.wholeIn, t.wholeUUID = look.wholeIn, look.wholeUUID
