@@ -283,8 +283,8 @@ func TestInterruptIdleViaTranscriptAndYieldIdleRefusesBackgroundWork(t *testing.
 	e.rt.restSettle = 10 * time.Millisecond
 	e.prompt("run tool")
 	e.appendJSONL(
-		`{"type":"user","message":{"content":"run tool"}}`,
-		`{"type":"assistant","message":{"content":[{"type":"text","text":"running bash"}]}}`,
+		`{"type":"user","uuid":"u1","parentUuid":null,"message":{"content":"run tool"}}`,
+		`{"type":"assistant","uuid":"u2","parentUuid":"u1","message":{"content":[{"type":"text","text":"running bash"}]}}`,
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"interrupted"}]}}`,
 	)
 
