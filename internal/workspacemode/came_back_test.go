@@ -165,6 +165,46 @@ func TestAPlatformTextThatCameBackIsErased(t *testing.T) {
 		s.say("m2", "two", isTyped, "")
 		s.entered("one", "two")
 	})
+	t.Run("no hook tells of it", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.say("m1", "one", isTyped, "")
+		s.interrupts()
+		s.comesBack("one")
+		s.say("m2", "two", isTyped, "")
+		s.entered("one", "two")
+	})
+	t.Run("behind it one that no hook told of", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.typed("m1", "p1", "PLATFORM one")
+		s.say("m2", "two", isTyped, "") // into a subagent's view
+		s.interrupts()
+		s.comesBack("PLATFORM one")
+		s.say("m3", "three", isTyped, "")
+		s.entered("PLATFORM one", "two", "three")
+	})
+	t.Run("two that were sent as one", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.persons("p1", "long work")
+		for _, text := range []string{"PLATFORM one", "two"} {
+			s.say("m"+text, text, isTyped, "")
+			s.submits("p1", text)
+		}
+		s.answered("p1")
+		s.interrupts()
+		s.comesBack(`PLATFORM one\ntwo`)
+		s.say("m3", "three", isTyped, "")
+		s.entered("long work", "PLATFORM one", "two", "three")
+	})
+	t.Run("/compact that waited for the end of the turn", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.persons("p1", "long work")
+		s.rt.Turn("one", "/compact")
+		s.answered("p1")
+		s.interrupts()
+		s.comesBack("/compact ")
+		s.say("m2", "two", isTyped, "")
+		s.entered("long work", "/compact", "two")
+	})
 	t.Run("in a frame", func(t *testing.T) {
 		s := newWorkedSession(t)
 		s.say("m1", "one", isTyped, "")
@@ -256,6 +296,11 @@ func TestAPersonsPromptThatCameBackIsADraft(t *testing.T) {
 			s.submits("p1", "mine")
 		}},
 		"a command of theirs": {"/foo bar", func(s *backSession) { s.persons("p1", "/foo bar"); s.interrupts() }},
+		"a command, and the answer before it is written late": {"/foo bar", func(s *backSession) {
+			s.persons("p1", "/foo bar")
+			s.interrupts()
+			s.answer()
+		}},
 		"behind a message that no hook told of": {"mine", func(s *backSession) {
 			s.persons("p1", "mine")
 			s.say("m1", "a message into a subagent's view", isTyped, "")
@@ -395,6 +440,15 @@ func TestAPromptThatStaysLeavesNoDraft(t *testing.T) {
 		s.answer()
 		s.interrupted("p1")
 		s.interrupts()
+		s.noDraft()
+	})
+	t.Run("behind it a message that no hook told of", func(t *testing.T) {
+		s := newWorkedSession(t)
+		s.persons("p1", "mine")
+		s.answer()
+		s.say("m1", "a message into a subagent's view", isTyped, "")
+		s.interrupts()
+		s.interrupted("p1")
 		s.noDraft()
 	})
 	t.Run("sent as one with a message, and answered", func(t *testing.T) {
