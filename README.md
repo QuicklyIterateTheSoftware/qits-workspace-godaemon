@@ -427,12 +427,10 @@ The daemon types the platform's text into an agent's terminal. Text typed into a
 nothing is typed while one is open: no message, no turn, no `/rename` and no lone Enter (qits-5172, qits-5186).
 The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For every agent:
 
-- Where nobody watches the terminal, Claude Code asks nothing (qits-5596): its setting
+- Claude Code asks nothing, for any agent (qits-5596, qits-5903): its setting
   `permissions.denyInsteadOfPrompting` denies the call at once, also a subagent's and also a removal that it
   finds dangerous in spite of `--dangerously-skip-permissions`. The agent reads why and goes on. The setting
-  never allows a call. `deniesPrompts` (`internal/workspacemode/agent_runtime.go`) has the surfaces:
-  `ticket.dispatch`, `project.agent` and `epic.chat`, but never an ad-hoc agent. The desk (`project.work`),
-  the UI builder and ad-hoc agents still ask, because a person talks to them there.
+  never allows a call. A person who wants a denied command runs it themselves.
   - Such a session has no `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, and questions of MCP servers
     are cancelled.
   - It has no `PermissionRequest` hook, which would tell of a dialog that never opens. If a dialog comes all
@@ -460,7 +458,9 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   call that may open one holds a message until the call has ended: a question, a permission request and an MCP
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
   dialogs only, never for the turn of the main conversation.
-  - On the surfaces of `deniesPrompts` a hook refuses `ask_question` and `ask_permission` (qits-5626), and the
+  - On the surfaces of `deniesPrompts` (`internal/workspacemode/agent_runtime.go`: `ticket.dispatch`,
+    `project.agent` and `epic.chat`, but never an ad-hoc agent) a hook refuses `ask_question` and
+    `ask_permission` (qits-5626), and the
     agent reads why, and that it asks the desk or files an issue instead. An MCP server's question can still open a
     dialog there.
   - A `Stop` with `fullyIdle: false` leaves background work, as one of Claude Code that lists some (qits-5626): the

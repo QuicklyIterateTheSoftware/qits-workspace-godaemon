@@ -8,8 +8,8 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
-// The one --settings object has the key exactly where the launch asks for it, and then no hook tells of a
-// dialog that never opens (qits-5596).
+// The one --settings object has the key, whatever the launch asks for, and no hook tells of a dialog that
+// never opens (qits-5596, qits-5903).
 func TestDenyPromptsIsASettingBesideTheOthers(t *testing.T) {
 	const session = "11111111-2222-4333-8444-555555555555"
 	fake := newFakeAgentCommands()
@@ -22,7 +22,7 @@ func TestDenyPromptsIsASettingBesideTheOthers(t *testing.T) {
 	} {
 		for _, mode := range []apigen.AgentLaunchMode{apigen.AgentLaunchModeInteractive, apigen.AgentLaunchModeChat} {
 			for _, deny := range []bool{true, false} {
-				t.Run(name+" "+mode.String()+map[bool]string{true: " denies", false: " asks"}[deny], func(t *testing.T) {
+				t.Run(name+" "+mode.String()+map[bool]string{true: ", asked for", false: ""}[deny], func(t *testing.T) {
 					req.Scope, req.Surface, req.Mode = AgentMcpScopeRepository, apigen.AgentSurfaceTicketDispatch, mode
 					req.AgentType, req.TrackActivity, req.DenyPrompts = apigen.AgentTypeClaude, true, deny
 					if _, err := svc.Launch(req); err != nil {
@@ -39,7 +39,7 @@ func TestDenyPromptsIsASettingBesideTheOthers(t *testing.T) {
 					}
 					settings := claudeSettings(t, script)
 					permissions, has := settings["permissions"].(map[string]any)
-					if has != deny || deny && (len(permissions) != 1 || permissions["denyInsteadOfPrompting"] != true) {
+					if !has || len(permissions) != 1 || permissions["denyInsteadOfPrompting"] != true {
 						t.Errorf("permissions %v", settings["permissions"])
 					}
 					if settings["attribution"] == nil {
@@ -47,7 +47,7 @@ func TestDenyPromptsIsASettingBesideTheOthers(t *testing.T) {
 					}
 					hooks := settings["hooks"].(map[string]any)
 					terminal := mode == apigen.AgentLaunchModeInteractive
-					for event, want := range map[string]bool{"PermissionRequest": terminal && !deny, "PostToolBatch": terminal,
+					for event, want := range map[string]bool{"PermissionRequest": false, "PostToolBatch": terminal,
 						"SubagentStop": terminal, "Notification": true, "PreToolUse": true} {
 						if (hooks[event] != nil) != want {
 							t.Errorf("hook %s: %v, want %v", event, hooks[event] != nil, want)

@@ -306,8 +306,9 @@ func TestAWorkingAgentGetsAMessage(t *testing.T) {
 	s.entered("do it", "do it", "do it")
 }
 
+// Claude Code denies instead of asking, so no hook tells of a question (qits-5903).
 func TestAWorkAgentReportsItsDialogs(t *testing.T) {
-	if s := newTold(t); !strings.Contains(s.pty.script, `"PermissionRequest"`) || !strings.Contains(s.pty.script, `"matcher":"Bash"`) {
+	if s := newTold(t); strings.Contains(s.pty.script, `"PermissionRequest"`) || !strings.Contains(s.pty.script, `"PostToolBatch"`) || !strings.Contains(s.pty.script, `"matcher":"Bash"`) {
 		t.Fatal(s.pty.script)
 	}
 }

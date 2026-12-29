@@ -834,8 +834,8 @@ type AgentLaunchRequest struct {
 	TrackActivity bool
 	// PersonLed is a session whose terminal a person works in (qits-4756).
 	PersonLed bool
-	// DenyPrompts makes Claude Code deny what it would ask a person about, and Antigravity the tools that ask:
-	// nobody answers there (qits-5596, qits-5626).
+	// DenyPrompts makes Antigravity refuse the tools that ask a person, where nobody answers (qits-5626).
+	// Claude Code always denies what it would ask about (qits-5596, qits-5903).
 	DenyPrompts bool
 	// AgyTermsAccepted: the owner has accepted Antigravity's terms, so it does not ask at its first start (qits-5626).
 	AgyTermsAccepted bool

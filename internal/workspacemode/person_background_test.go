@@ -170,8 +170,11 @@ func TestACallThatMayOpenADialogUnannounced(t *testing.T) {
 	s.says("m1", apigen.AgentTurnResultReasonBackgroundWork.String())
 	s.asks()
 	s.says("m1", apigen.AgentTurnResultReasonDialog.String())
-	s.submitted()
 	s.sub("PostToolBatch", "a")
+	s.says("m1", apigen.AgentTurnResultReasonDialog.String()) // it may be another subagent's
+	s.submitted()
+	s.works()
+	s.stops("shell")
 	s.submitted("text m1")
 
 	// A dialog that nothing announced may be any subagent's, so it ends with the last of them.

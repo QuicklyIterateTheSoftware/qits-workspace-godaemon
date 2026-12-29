@@ -1273,9 +1273,8 @@ func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, se
 	return err == nil && info.Mode().IsRegular()
 }
 
-// deniesPrompts tells whether nobody watches the terminals of surface, so that a question of the harness
-// would stay open there (qits-5596). The desk (project.work) and the UI builder keep the question, because a
-// person talks to them there.
+// deniesPrompts tells whether nobody watches the terminals of surface, so that a question of Antigravity would
+// stay open there (qits-5626). Claude Code denies its questions on every surface (qits-5903).
 func deniesPrompts(surface apigen.AgentSurface) bool {
 	switch surface {
 	case apigen.AgentSurfaceTicketDispatch, apigen.AgentSurfaceProjectAgent, apigen.AgentSurfaceEpicChat:

@@ -7,18 +7,17 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 )
 
-// Claude Code denies instead of asking where nobody watches the terminal, and only there (qits-5596).
-func TestOnlyAnAgentWithoutAPersonDeniesPrompts(t *testing.T) {
+// Claude Code denies instead of asking, also where a person works in the terminal (qits-5596, qits-5903).
+func TestEveryClaudeAgentDeniesPrompts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		surface         apigen.AgentSurface
 		standing, adhoc bool
-		denies          bool
 	}{
-		"item agent":                {surface: apigen.AgentSurfaceTicketDispatch, denies: true},
-		"item agent, none sent":     {denies: true},
-		"worker":                    {surface: apigen.AgentSurfaceProjectAgent, standing: true, denies: true},
-		"worker, none sent":         {standing: true, denies: true},
-		"refinement room":           {surface: apigen.AgentSurfaceEpicChat, denies: true},
+		"item agent":                {surface: apigen.AgentSurfaceTicketDispatch},
+		"item agent, none sent":     {},
+		"worker":                    {surface: apigen.AgentSurfaceProjectAgent, standing: true},
+		"worker, none sent":         {standing: true},
+		"refinement room":           {surface: apigen.AgentSurfaceEpicChat},
 		"desk":                      {surface: apigen.AgentSurfaceProjectWork, standing: true},
 		"UI builder":                {surface: apigen.AgentSurfaceProjectUiBuilder, standing: true},
 		"ad-hoc, none sent":         {adhoc: true},
@@ -35,8 +34,8 @@ func TestOnlyAnAgentWithoutAPersonDeniesPrompts(t *testing.T) {
 			if _, err := rt.Start(req); err != nil {
 				t.Fatal(err)
 			}
-			if got := strings.Contains(terminal.lastScript, `"permissions":{"denyInsteadOfPrompting":true}`); got != tc.denies {
-				t.Errorf("denies %v, want %v: %s", got, tc.denies, terminal.lastScript)
+			if got := strings.Contains(terminal.lastScript, `"permissions":{"denyInsteadOfPrompting":true}`); !got {
+				t.Errorf("it asks: %s", terminal.lastScript)
 			}
 		})
 	}
