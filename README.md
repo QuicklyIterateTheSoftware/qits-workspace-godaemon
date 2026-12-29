@@ -557,9 +557,17 @@ The message stays `TAKEN` for qits-workspaces, and later ones do not wait for it
 
 - The next prompt of the main conversation gets it with the answer to its `UserPromptSubmit`, as above, and the person
   sees one line. If that prompt is taken back too, the one after it gets the message. It is never typed again.
-- The session file tells: no `assistant` entry and no `[Request interrupted by user` follows the message, and the hook
-  has another `prompt_id` than the prompt that had it. The same `prompt_id` is a prompt that waits behind the running
-  turn. The chain of `parentUuid` does not tell it.
+- The session file tells (`internal/transcript/look_back.go`). **The model has the message** when an `assistant` entry or
+  a `[Request interrupted by user` hangs below its entry in the chain of `parentUuid`, also across a compaction. What the
+  person does after taking a prompt back hangs beside it, also where no hook tells of it, as with a shell line (`! ls`) or
+  a `/rename`. So any later answer does not count, and neither does the `No response requested.` of a `/branch`.
+- **Only the first prompt of a conversation is different:** when it is taken back, the next one still hangs below it. So
+  there the next prompt or shell line ends what belongs to the message.
+- Prompts that waited in Claude Code's queue begin one turn together. Each has its own `promptId` in the file, and the
+  hooks name only the last one. So the turn of a message is that of the last prompt in the chain before the answer. A
+  hook with that `prompt_id` is a prompt that waits behind the running turn, and it gets nothing.
+- A message that is not in the file was taken back while its own hook ran. It counts as read only when its prompt was
+  answered, or when it had waited in the queue and any answer follows: then the person took it out there.
 - Claude Code writes the file up to 80 ms late, and the hook of a background task can be faster than the answer before
   it. So a `Stop` with the message's `prompt_id` counts as an answer too, and before a message is given the file is read
   once more after 300 ms.
@@ -571,6 +579,9 @@ The message stays `TAKEN` for qits-workspaces, and later ones do not wait for it
   message the prompt gets the session file and the `uuid` of the entry where the text is.
 - Without a `prompt_id` in the hook, or without a session file, `TAKEN` is final. So it is for a goal, which stays in
   spite of the Esc, and for Kimi and Antigravity.
+- `internal/workspacemode/real_claude_test.go` drives the real Claude Code with a stand-in for the model, in single
+  courses and in random ones by seed. The release gate does not run it (build tag `realclaude`); its head says how to
+  start it. Run it when a new Claude Code is pinned, or when this rule changes.
 
 **The person can hold every message** (qits-5759, `internal/workspacemode/notification_block.go`): `blockNotifications`
 on the socket of an ad-hoc agent's terminal.

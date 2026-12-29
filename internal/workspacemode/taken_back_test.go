@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ type takenSession struct {
 	*personSession
 	file  string
 	lines int
+	leaf  string // the entry that the next one hangs below
+	// turn is the last prompt that began a turn, until it is answered, and before the entry above it.
+	turn, before string
 }
 
 const (
@@ -48,6 +52,7 @@ func (s *takenSession) begins(source, session string) {
 		s.file = filepath.Join(s.t.TempDir(), "x")
 	}
 	s.file = filepath.Join(filepath.Dir(s.file), session+".jsonl")
+	s.leaf, s.turn = "", ""
 	s.hook("SessionStart", fmt.Sprintf(`"source":%q,"transcript_path":%q`, source, s.file))
 }
 
@@ -56,6 +61,15 @@ func (s *takenSession) writes(entry map[string]any) (uuid string) {
 	s.lines++
 	uuid = fmt.Sprintf("uuid-%d", s.lines)
 	entry["uuid"], entry["timestamp"] = uuid, time.Now().UTC().Format(transcript.InstantLayout)
+	if entry["type"] != "queue-operation" {
+		entry["parentUuid"] = nil
+		if s.leaf != "" {
+			entry["parentUuid"] = s.leaf
+		}
+		if entry["isSidechain"] == nil {
+			s.leaf = uuid
+		}
+	}
 	raw, _ := json.Marshal(entry)
 	f, err := os.OpenFile(s.file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -72,7 +86,79 @@ func inMessage(content any) map[string]any { return map[string]any{"content": co
 
 func (s *takenSession) prompt(id, text string) (uuid string) {
 	s.t.Helper()
+	if s.turn != id { // the same id again is one that waited with the one before, and begins the turn with it
+		s.takenBack()
+		s.turn, s.before = id, s.leaf
+	}
 	return s.writes(map[string]any{"type": "user", "promptId": id, "turnPromptId": id, "promptSource": "typed", "message": inMessage(text)})
+}
+
+// takenBack is what an Esc does if the last prompt has no answer: the next entry hangs beside it. Only the
+// first prompt of a session keeps it below.
+func (s *takenSession) takenBack() {
+	if s.turn != "" && s.before != "" {
+		s.leaf = s.before
+	}
+	s.turn = ""
+}
+
+// waited is two prompts that waited in Claude Code's queue and begin one turn together. The hooks name the last one.
+func (s *takenSession) waited(id, text, lastID, last string) {
+	s.t.Helper()
+	s.takenBack()
+	s.turn, s.before = lastID, s.leaf
+	for _, one := range [][2]string{{id, text}, {lastID, last}} {
+		s.writes(map[string]any{"type": "user", "promptId": one[0], "turnPromptId": one[0], "promptSource": "queued", "message": inMessage(one[1])})
+	}
+	s.writes(map[string]any{"type": "user", "promptId": lastID, "isMeta": true, "message": inMessage("<system-reminder>\nThe user sent more")})
+}
+
+// shell is a "! ..." line. Claude Code answers it, and sends no UserPromptSubmit.
+func (s *takenSession) shell(id string) {
+	s.t.Helper()
+	s.takenBack()
+	s.writes(map[string]any{"type": "user", "promptId": id, "message": inMessage("<bash-input>echo hi</bash-input>")})
+	s.writes(map[string]any{"type": "user", "promptId": id, "turnPromptId": id, "message": inMessage("<bash-stdout>hi</bash-stdout><bash-stderr></bash-stderr>")})
+}
+
+// renames is a /rename, and noResponse what Claude Code writes when a /branch opens a conversation that ends with a prompt.
+func (s *takenSession) renames() {
+	s.t.Helper()
+	s.takenBack()
+	s.writes(map[string]any{"type": "system", "subtype": "local_command", "content": "<command-name>/rename</command-name>"})
+	s.writes(map[string]any{"type": "user", "promptId": "r1", "isMeta": true, "message": inMessage("<system-reminder>\nThe user named this session")})
+}
+
+func (s *takenSession) noResponse() {
+	s.t.Helper()
+	s.writes(map[string]any{"type": "assistant", "message": map[string]any{"model": "<synthetic>", "content": []any{map[string]any{"type": "text", "text": "No response requested."}}}})
+}
+
+// branches copies the conversation into a new session file, without what was taken back.
+func (s *takenSession) branches() {
+	s.t.Helper()
+	s.hook("SessionEnd", `"reason":"resume"`)
+	raw, err := os.ReadFile(s.file)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	parents, lines := map[string]string{}, map[string]string{}
+	for line := range strings.Lines(string(raw)) {
+		var entry struct{ UUID, ParentUUID string }
+		if json.Unmarshal([]byte(line), &entry) == nil {
+			parents[entry.UUID], lines[entry.UUID] = entry.ParentUUID, line
+		}
+	}
+	leaf, branch := s.leaf, ""
+	for id := leaf; id != ""; id = parents[id] {
+		branch = lines[id] + branch
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(s.file), "branch.jsonl"), []byte(branch), 0o644); err != nil {
+		s.t.Fatal(err)
+	}
+	s.begins("fork", "branch")
+	s.leaf = leaf
+	s.noResponse()
 }
 
 func (s *takenSession) adds(context string) {
@@ -87,6 +173,7 @@ func (s *takenSession) queues(operation, text string) {
 
 func (s *takenSession) answer() {
 	s.t.Helper()
+	s.turn = ""
 	s.writes(map[string]any{"type": "assistant", "message": inMessage([]any{map[string]any{"type": "text", "text": "fine"}})})
 }
 
@@ -99,6 +186,7 @@ func (s *takenSession) answered(id string) { s.t.Helper(); s.answer(); s.stops(i
 
 func (s *takenSession) interrupted(id string) {
 	s.t.Helper()
+	s.turn = ""
 	s.writes(map[string]any{"type": "user", "promptId": id, "message": inMessage([]any{map[string]any{"type": "text", "text": "[Request interrupted by user]"}})})
 }
 
@@ -155,6 +243,24 @@ func (s *takenSession) kept() int {
 func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 	for name, course := range map[string]func(*takenSession){
 		"typed": func(s *takenSession) { s.typed("m1", "p1", "notice") },
+		"left in the input line, where the person sent it": func(s *takenSession) {
+			said := make(chan struct{})
+			go func() {
+				defer close(said)
+				_, _ = s.rt.Say("one", "m1", "notice")
+			}()
+			s.shows("notice")
+			s.works() // a turn begins before the Enter
+			<-said
+			s.submitted()
+			s.types("\r")
+			s.enters("p1", "notice")
+			s.say("m1", "notice", isTaken, "")
+		},
+		"and then it waits for the person": func(s *takenSession) {
+			s.typed("m1", "p1", "notice")
+			s.hook("Notification", `"notification_type":"idle_prompt","prompt_id":"p1"`)
+		},
 		"handed over": func(s *takenSession) {
 			s.misses("m1", "notice")
 			if context := s.enters("p1", nextText); context != handOverIntro+"notice" {
@@ -183,6 +289,7 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 		"then /compact": func(s *takenSession) {
 			s.typed("m1", "p1", "notice")
 			s.hook("SessionStart", fmt.Sprintf(`"source":"compact","transcript_path":%q`, s.file))
+			s.takenBack()
 			s.writes(map[string]any{"type": "user", "promptId": "c1", "isCompactSummary": true, "message": inMessage("This session is being continued")})
 			s.writes(map[string]any{"type": "user", "promptId": "c1", "message": inMessage("<command-name>/compact</command-name>")})
 		},
@@ -196,7 +303,8 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 			s.typed("m1", "p1", "notice")
 			s.hook("SessionEnd", `"reason":"resume"`)
 			branch := filepath.Join(filepath.Dir(s.file), "branch.jsonl")
-			if err := os.WriteFile(branch, []byte(`{"type":"user","promptId":"o","message":{"content":"the same notice as an hour ago"}}`+"\n"+`{"type":"assistant"}`+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(branch, []byte(`{"type":"user","uuid":"o1","parentUuid":null,"promptId":"o","message":{"content":"the same notice as an hour ago"}}`+"\n"+
+				`{"type":"assistant","uuid":"o2","parentUuid":"o1"}`+"\n"), 0o644); err != nil {
 				s.t.Fatal(err)
 			}
 			s.begins("fork", "branch")
@@ -207,6 +315,51 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 			s.enters("p1", "something else")
 			s.answered("p1")
 			s.enters("p1b", "notice")
+		},
+		"then a shell line": func(s *takenSession) {
+			s.typed("m1", "p1", "notice")
+			s.shell("b1")
+			s.answered("b1")
+		},
+		"then a shell line that is interrupted": func(s *takenSession) {
+			s.typed("m1", "p1", "notice")
+			s.shell("b1")
+			s.interrupted("b1")
+		},
+		"then /rename and /branch": func(s *takenSession) {
+			s.typed("m1", "p1", "notice")
+			s.renames()
+			s.branches()
+		},
+		"before its hook was answered, then a shell line": func(s *takenSession) {
+			s.say("m1", "notice", isTyped, "")
+			s.submits("p1", "notice")
+			s.shell("b1")
+			s.answered("b1")
+		},
+		"before its hook was answered, then /rename and /branch": func(s *takenSession) {
+			s.say("m1", "notice", isTyped, "")
+			s.submits("p1", "notice")
+			s.renames()
+			s.branches()
+		},
+		"before its hook was answered, and the answer before it is late": func(s *takenSession) {
+			s.enters("p0b", "hello again")
+			s.stops("p0b")
+			s.say("m1", "notice", isTyped, "")
+			s.answer()
+			s.submits("p1", "notice")
+		},
+		"with another one that waited": func(s *takenSession) {
+			s.say("m1", "notice", isTyped, "")
+			s.enters("p1", "long work")
+			s.submits("p1", "notice")
+			s.queues("enqueue", "notice")
+			s.queues("enqueue", "more")
+			s.answered("p1")
+			s.queues("dequeue", "")
+			s.queues("dequeue", "")
+			s.waited("p1b", "notice", "p1c", "more")
 		},
 		"only a subagent answered": func(s *takenSession) {
 			s.typed("m1", "p1", "notice")
@@ -241,6 +394,19 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 		s.answered("p2")
 		s.gets("p3")
 	})
+	for name, course := range map[string]func(*takenSession){
+		"a shell line":        func(s *takenSession) { s.shell("b1"); s.answered("b1") },
+		"/rename and /branch": func(s *takenSession) { s.renames(); s.branches() },
+	} {
+		t.Run("the first prompt of a session, then "+name, func(t *testing.T) {
+			s := newTakenSession(t)
+			s.typed("m1", "p1", "notice")
+			course(s)
+			s.gets("p2", "notice")
+			s.answered("p2")
+			s.gets("p3")
+		})
+	}
 }
 
 func TestTheNoticeOfATakenBackMessage(t *testing.T) {
@@ -285,6 +451,18 @@ func TestWhatIsNotGivenAgain(t *testing.T) {
 				}
 				return fate
 			}
+		},
+		"answered, and then a shell line": func(s *takenSession) { s.answer(); s.shell("b1"); s.answered("b1") },
+		"a goal was set in the turn": func(s *takenSession) {
+			s.writes(map[string]any{"type": "user", "promptId": "g1", "turnPromptId": "g1", "message": inMessage("Goal set: ship it")})
+			s.answer()
+		},
+		"compacted in the middle of the turn": func(s *takenSession) {
+			before := s.leaf
+			s.leaf = ""
+			s.writes(map[string]any{"type": "system", "subtype": "compact_boundary", "logicalParentUuid": before})
+			s.writes(map[string]any{"type": "user", "promptId": "p1", "isCompactSummary": true, "message": inMessage("This session is being continued")})
+			s.answer()
 		},
 		"resumed": func(s *takenSession) { s.begins("resume", "session") },
 		"another conversation is resumed": func(s *takenSession) {
@@ -349,6 +527,63 @@ func TestWhatIsNotGivenAgain(t *testing.T) {
 		s.rt.mu.Unlock()
 		s.gets("p2")
 	})
+}
+
+// Prompts that waited in Claude Code's queue begin one turn together, and the hooks name only the last of them.
+func TestPromptsThatBeginATurnTogether(t *testing.T) {
+	begins := func(t *testing.T, id, text, lastID, last string) *takenSession {
+		s := newAnsweredSession(t)
+		s.say("m1", "notice", isTyped, "")
+		s.enters("p1", "long work")
+		s.submits("p1", "notice")
+		s.queues("enqueue", text)
+		s.queues("enqueue", last)
+		s.answered("p1")
+		s.queues("dequeue", "")
+		s.queues("dequeue", "")
+		s.waited(id, text, lastID, last)
+		return s
+	}
+	for name, turn := range map[string][2]string{"the message first": {"notice", "more"}, "the message last": {"more", "notice"}} {
+		t.Run(name, func(t *testing.T) {
+			s := begins(t, "p2", turn[0], "p3", turn[1])
+			if context, _ := s.submits("p3", "a third one"); context != "" { // it waits behind that turn
+				t.Fatal(context)
+			}
+			s.answered("p3")
+			s.gets("p4")
+			if left := s.kept(); left != 0 {
+				t.Fatalf("%d messages kept", left)
+			}
+		})
+	}
+	t.Run("the answer is not in the file yet", func(t *testing.T) {
+		s := begins(t, "p2", "notice", "p3", "more")
+		s.stops("p3")
+		s.gets("p4")
+	})
+}
+
+// Two hooks at the same time: the second one looks while the first one gets its answer.
+func TestHooksAtTheSameTimeGiveAMessageOnce(t *testing.T) {
+	s := newAnsweredSession(t)
+	s.typed("m1", "p1", "notice")
+	var given atomic.Int32
+	var hooks sync.WaitGroup
+	for i := range 8 {
+		hooks.Go(func() {
+			if i > 0 {
+				time.Sleep(takenBackSettle + time.Duration(i-4)*2*time.Millisecond)
+			}
+			if context, _ := s.submits("p2", nextText); context != "" {
+				given.Add(1)
+			}
+		})
+	}
+	hooks.Wait()
+	if got := given.Load(); got != 1 {
+		t.Fatalf("given %d times", got)
+	}
 }
 
 func TestAQueuedPromptGetsNothingOfTheRunningTurn(t *testing.T) {
@@ -497,7 +732,7 @@ func TestATakenBackMessageWaitsWhileThePersonHoldsMessages(t *testing.T) {
 }
 
 func TestTakenBackMessagesThatDoNotFit(t *testing.T) {
-	room := maxHookText - len(tookIntro)
+	room := 10_000 - len(tookIntro) // Claude Code cuts what is longer
 	t.Run("the longest", func(t *testing.T) {
 		s := newAnsweredSession(t)
 		s.typed("m1", "p1", strings.Repeat("x", room))
