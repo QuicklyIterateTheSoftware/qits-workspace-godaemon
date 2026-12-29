@@ -62,10 +62,10 @@ func (r *AgentRuntime) handOver(agent *runtimeAgent, commandID string, hook Harn
 			r.lookLocked(agent, m)
 		}
 		file, h := r.sessionFileLocked(agent, commandID), agent.hooksOf(commandID)
-		var taken []*takenMessage
+		var taken []takenLook
 		if hook.PromptID != "" {
 			agent.taken = slices.DeleteFunc(agent.taken, func(t *takenMessage) bool { return t.commandID != commandID })
-			taken = slices.Clone(agent.taken)
+			taken = takenLooks(agent.taken)
 		}
 		r.mu.Unlock()
 		result := seen{file: file, size: transcript.Size(file)}
