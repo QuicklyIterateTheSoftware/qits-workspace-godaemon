@@ -304,7 +304,7 @@ func (ts *TranscriptShipper) SetRedactor(redactor *redact.Redactor) {
 }
 
 // Observe learns a session and its transcript path from a tagged AgentActivity frame.
-// Returns true when the caller should poll promptly (Stop or ENDED).
+// Returns true when the caller should poll promptly (Stop, Interrupt, or ENDED).
 func (ts *TranscriptShipper) Observe(activity AgentActivity) bool {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
@@ -339,7 +339,7 @@ func (ts *TranscriptShipper) Observe(activity AgentActivity) bool {
 		sess.hasEnded = false
 		sess.endedAt = 0
 	}
-	return ended || V(activity.HookEvent) == "Stop"
+	return ended || V(activity.HookEvent) == "Stop" || V(activity.HookEvent) == "Interrupt"
 }
 
 // CommandEnded marks every session belonging to commandID as ended.

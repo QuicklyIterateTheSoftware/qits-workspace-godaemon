@@ -41,9 +41,13 @@ type CommandSession struct {
 	outputReads int64
 	readerDone  bool
 	alive       bool
-	cols, rows  int
-	resized     bool
-	screen      *termscreen.Screen // while someone looks at it
+	cols, rows        int
+	resized           bool
+	screen            *termscreen.Screen // while someone looks at it
+	titles            titleTracker
+	title             string
+	titleSeq          uint64
+	interruptTitleSeq uint64
 
 	logSeq  atomic.Int64
 	outLine strings.Builder // reader goroutine only
@@ -133,6 +137,10 @@ func (s *CommandSession) readLoop() {
 			if s.screen != nil {
 				s.screen.Write(chunk)
 			}
+			s.titles.Write(chunk, func(title string) {
+				s.title = title
+				s.titleSeq++
+			})
 			s.cond.Broadcast()
 			s.mu.Unlock()
 
@@ -317,7 +325,11 @@ func (s *CommandSession) personInput(data []byte, before func()) error {
 	}
 	s.stdinLock.Lock()
 	defer s.stdinLock.Unlock()
+	beforeInterrupts := s.draft.Interrupts()
 	s.draft.ObservePersonInput(data)
+	if s.draft.Interrupts() != beforeInterrupts {
+		s.recordInterruptTitleSeq()
+	}
 	return s.writeLocked(data)
 }
 
@@ -325,8 +337,29 @@ func (s *CommandSession) personInput(data []byte, before func()) error {
 func (s *CommandSession) Interrupt() {
 	s.stdinLock.Lock()
 	defer s.stdinLock.Unlock()
+	s.recordInterruptTitleSeq()
 	s.draft.Interrupt()
 	_ = s.writeLocked([]byte{0x1b})
+}
+
+func (s *CommandSession) recordInterruptTitleSeq() {
+	s.mu.Lock()
+	s.interruptTitleSeq = s.titleSeq
+	s.mu.Unlock()
+}
+
+// TerminalTitle returns the last OSC 0/2 title seen from the PTY and its monotonic sequence.
+func (s *CommandSession) TerminalTitle() (string, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.title, s.titleSeq
+}
+
+// InterruptTitleSeq returns the title sequence recorded right before the most recent Esc/Ctrl-C write.
+func (s *CommandSession) InterruptTitleSeq() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.interruptTitleSeq
 }
 
 // InputUnlessDraft writes data only when the person has nothing unsent in the

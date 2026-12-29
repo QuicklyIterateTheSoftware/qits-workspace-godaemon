@@ -363,3 +363,150 @@ func TestHookWebhookCompactionKeepsTheState(t *testing.T) {
 		})
 	}
 }
+
+func TestHookWebhookBusySeqAndInterruptIdle(t *testing.T) {
+	var mu sync.Mutex
+	var sent []AgentActivity
+	var forwarded []string
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send: func(m Message) {
+			mu.Lock()
+			sent = append(sent, m.(AgentActivity))
+			mu.Unlock()
+		},
+		OnActivity: func(commandID, state string) {
+			mu.Lock()
+			forwarded = append(forwarded, commandID+":"+state)
+			mu.Unlock()
+		},
+	})
+	defer hw.Close()
+
+	// Not seen yet -> not busy.
+	if seq, busy := hw.BusySeq("cmd-1"); busy || seq != 0 {
+		t.Fatalf("before hooks: BusySeq=(%d,%v), want (0,false)", seq, busy)
+	}
+	if hw.InterruptIdle("cmd-1", 0) {
+		t.Fatal("expected InterruptIdle false before any hook")
+	}
+
+	// SessionStart -> IDLE, not busy.
+	hw.Handle("SessionStart", mustRawMap(t, `{"source":"startup","session_id":"s1","transcript_path":"/tmp/s1.jsonl"}`), "cmd-1")
+	if _, busy := hw.BusySeq("cmd-1"); busy {
+		t.Fatal("expected not busy after SessionStart")
+	}
+
+	// UserPromptSubmit -> BUSY.
+	hw.Handle("UserPromptSubmit", mustRawMap(t, `{"prompt":"work","session_id":"s1","transcript_path":"/tmp/s1.jsonl"}`), "cmd-1")
+	seq1, busy := hw.BusySeq("cmd-1")
+	if !busy || seq1 == 0 {
+		t.Fatalf("after UserPromptSubmit: BusySeq=(%d,%v), want (>0,true)", seq1, busy)
+	}
+
+	// A non-frame hook (PreToolUse) advances hookSeq so stale seq1 must fail CAS.
+	hw.Handle("PreToolUse", mustRawMap(t, `{"tool_name":"Read"}`), "cmd-1")
+	seq2, busy := hw.BusySeq("cmd-1")
+	if !busy || seq2 <= seq1 {
+		t.Fatalf("after PreToolUse: BusySeq=(%d,%v), want (>%d,true)", seq2, busy, seq1)
+	}
+	if hw.InterruptIdle("cmd-1", seq1) {
+		t.Fatal("expected stale expectedHookSeq to fail InterruptIdle")
+	}
+
+	// Matching seq2 succeeds, emits IDLE Interrupt frame, clears InFlight, forwards StateIdle.
+	if !hw.InterruptIdle("cmd-1", seq2) {
+		t.Fatal("expected matching seq2 to succeed")
+	}
+	if hw.InFlight("cmd-1") {
+		t.Fatal("expected InFlight false after InterruptIdle")
+	}
+	if _, busy := hw.BusySeq("cmd-1"); busy {
+		t.Fatal("expected BusySeq false after InterruptIdle")
+	}
+	// Second call is a no-op.
+	if hw.InterruptIdle("cmd-1", seq2) {
+		t.Fatal("expected second InterruptIdle to return false")
+	}
+
+	mu.Lock()
+	if len(sent) != 3 {
+		t.Fatalf("expected 3 frames, got %d: %+v", len(sent), sent)
+	}
+	last := sent[2]
+	if V(last.State) != StateIdle || V(last.HookEvent) != "Interrupt" ||
+		last.AwaitingInput == nil || !*last.AwaitingInput ||
+		last.BackgroundWork == nil || *last.BackgroundWork ||
+		V(last.SessionID) != "s1" || V(last.TranscriptPath) != "/tmp/s1.jsonl" {
+		t.Fatalf("unexpected Interrupt frame: %+v", last)
+	}
+	if forwarded[len(forwarded)-1] != "cmd-1:"+StateIdle {
+		t.Fatalf("expected StateIdle forwarded, got %v", forwarded)
+	}
+	mu.Unlock()
+
+	// SessionEnd and Killed clean up hookSeq.
+	hw.Handle("SessionEnd", mustRawMap(t, `{}`), "cmd-1")
+	hw.mu.Lock()
+	_, hasSeq := hw.hookSeq["cmd-1"]
+	hw.mu.Unlock()
+	if hasSeq {
+		t.Fatal("expected SessionEnd to clean up hookSeq")
+	}
+	hw.Handle("UserPromptSubmit", mustRawMap(t, `{"prompt":"work"}`), "cmd-2")
+	hw.Killed("cmd-2", "Killed", 137, "boom")
+	hw.mu.Lock()
+	_, hasSeq2 := hw.hookSeq["cmd-2"]
+	hw.mu.Unlock()
+	if hasSeq2 {
+		t.Fatal("expected Killed to clean up hookSeq")
+	}
+}
+
+func TestHookWebhookInterruptIdleRacesConcurrentHook(t *testing.T) {
+	enteredOnHook := make(chan struct{})
+	releaseOnHook := make(chan struct{})
+	var mu sync.Mutex
+	var sent []AgentActivity
+
+	hw := NewHookWebhook(HookWebhookOptions{
+		Send: func(m Message) {
+			mu.Lock()
+			sent = append(sent, m.(AgentActivity))
+			mu.Unlock()
+		},
+		OnHook: func(_ string, hook HarnessHook) HookAnswer {
+			if hook.Event == "PreToolUse" || hook.Event == toolRuns {
+				close(enteredOnHook)
+				<-releaseOnHook
+			}
+			return HookAnswer{}
+		},
+	})
+	defer hw.Close()
+
+	hw.Handle("UserPromptSubmit", mustRawMap(t, `{"prompt":"first"}`), "cmd-race")
+	busySeq, busy := hw.BusySeq("cmd-race")
+	if !busy {
+		t.Fatal("expected busy")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		hw.Handle("PreToolUse", mustRawMap(t, `{"tool_name":"Bash"}`), "cmd-race")
+		close(done)
+	}()
+
+	<-enteredOnHook
+	// Even while PreToolUse is still inside OnHook (before frame send), hookSeq already advanced.
+	if hw.InterruptIdle("cmd-race", busySeq) {
+		t.Fatal("expected InterruptIdle to lose race against in-flight hook")
+	}
+	close(releaseOnHook)
+	<-done
+
+	mu.Lock()
+	if len(sent) != 1 || V(sent[0].State) != StateBusy {
+		t.Fatalf("expected only original BUSY frame, got %+v", sent)
+	}
+	mu.Unlock()
+}

@@ -2,6 +2,7 @@ package workspacemode
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/transcript"
 )
 
 // DefaultHeldTurnRetry is how often a turn held for a person is tried again.
@@ -56,6 +58,9 @@ type personTurns struct {
 	idle       bool      // the turn of the main conversation has ended
 	interrupts uint64    // commands.Interrupts, as far as it was looked at
 	closed     time.Time // when an Esc closed a dialog
+	hookSeq    uint64    // incremented on every observePersonLocked
+	turnFile   string    // session file recorded when the main-conversation turn began
+	turnOffset int64     // byte offset in turnFile when the main-conversation turn began
 
 	// For YieldIdle: when idle was set, when the platform last wrote into the terminal, and whether
 	// something may run in the background, as the last Stop told. That is not known during a turn.
@@ -281,9 +286,13 @@ func (r *AgentRuntime) BeforePersonInput(commandID string) {
 func (r *AgentRuntime) Interrupted(commandID string) {
 	go func() {
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		if agent := r.agents[r.commandAgents[commandID]]; agent != nil {
+		agent := r.agents[r.commandAgents[commandID]]
+		if agent != nil {
 			r.interruptedLocked(agent, commandID)
+		}
+		r.mu.Unlock()
+		if agent != nil {
+			r.maybeWatchInterrupt(agent, commandID, r.registry.InterruptTitleSeq(commandID))
 		}
 	}()
 }
@@ -361,11 +370,13 @@ func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) strin
 // observePersonLocked learns from one hook whether the harness is idle at its prompt.
 func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string, hook HarnessHook) {
 	p := &agent.person
+	p.hookSeq++
 	first := p.hooked != commandID
 	if first {
 		p.hooked, p.asking, p.dialog, p.shown = commandID, nil, false, shownDialogs{}
 		p.background = true
 		p.idle, p.interrupts = false, r.registry.Interrupts(commandID)
+		p.turnFile, p.turnOffset = "", 0
 	}
 	p.limited = hook.Limited
 	r.interruptedLocked(agent, commandID) // it came before this hook
@@ -391,19 +402,22 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 		return
 	case toolRuns:
-		p.goesOn(hook.AgentID)
+		if p.goesOn(hook.AgentID) {
+			r.recordTurnStartLocked(agent, commandID, hook)
+		}
 		return
 	case "PostToolBatch", "SubagentStop":
 		_, asked := p.asking[hook.AgentID]
 		p.shown.toolsEnded(hook.AgentID, asked)
 		r.askedLocked(p, commandID, hook.AgentID)
-		if hook.Event == "PostToolBatch" && claude {
-			p.goesOn(hook.AgentID)
+		if hook.Event == "PostToolBatch" && claude && p.goesOn(hook.AgentID) {
+			r.recordTurnStartLocked(agent, commandID, hook)
 		}
 		return
 	case "Notification":
 		if hook.Resumed { // its turn goes on, as after a UserPromptSubmit
 			p.background, p.away, p.idle, p.atPrompt = true, away, false, ""
+			r.recordTurnStartLocked(agent, commandID, hook)
 			return
 		}
 		// It comes 6 s after a dialog opened, and does not say whose that is.
@@ -446,6 +460,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 		p.opening, p.background = false, true
 		p.shown.notMain = true
+		r.recordTurnStartLocked(agent, commandID, hook)
 		// The person pressed Enter on a turn that was left in the input line.
 		if len(p.held) > 0 {
 			turn := p.held[0]
@@ -490,10 +505,21 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 // goesOn: a tool call of the conversation id. The main one works then, although no prompt said so: after a check of
 // its goal that says "not yet", Claude Code goes on without a UserPromptSubmit (qits-5771). A call that an Esc
 // interrupted says nothing.
-func (p *personTurns) goesOn(id string) {
+func (p *personTurns) goesOn(id string) bool {
 	if id == "" && p.idle && !p.idleAt.Equal(p.closed) {
 		p.background, p.away, p.idle, p.atPrompt = true, apigen.AgentTurnResultReasonWorking.String(), false, ""
+		return true
 	}
+	return false
+}
+
+func (r *AgentRuntime) recordTurnStartLocked(agent *runtimeAgent, commandID string, hook HarnessHook) {
+	file := hook.TranscriptPath
+	if !filepath.IsAbs(file) || !strings.HasSuffix(file, ".jsonl") {
+		file = r.sessionFileLocked(agent, commandID)
+	}
+	agent.person.turnFile = file
+	agent.person.turnOffset = transcript.Size(file)
 }
 
 // asksLocked notes that the conversation id may open a dialog, or that it does.

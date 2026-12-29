@@ -102,7 +102,7 @@ func (r *AgentRuntime) escape(agent *runtimeAgent, cmd commands.Command) bool {
 		time.Sleep(wait)
 	}
 	if !alone || !isClaude(cmd) || agent.adhoc { // qits-workspaces interrupts no ad-hoc agent
-		return r.registry.Interrupt(cmd.ID)
+		return r.writeEscape(agent, cmd.ID)
 	}
 	r.mu.Lock()
 	prompt := r.mayComeBackLocked(agent, cmd.ID)
@@ -112,7 +112,7 @@ func (r *AgentRuntime) escape(agent *runtimeAgent, cmd commands.Command) bool {
 		size = transcript.Size(prompt.file)
 	}
 	r.mu.Unlock()
-	if !r.registry.Interrupt(cmd.ID) {
+	if !r.writeEscape(agent, cmd.ID) {
 		return false
 	}
 	if prompt != nil {
@@ -126,6 +126,16 @@ func (r *AgentRuntime) escape(agent *runtimeAgent, cmd commands.Command) bool {
 		defer r.mu.Unlock()
 		r.lookCameBackLocked(agent, cmd.ID)
 	}()
+	return true
+}
+
+// writeEscape writes the Esc, and has the end of the turn watched (interrupt_idle.go).
+func (r *AgentRuntime) writeEscape(agent *runtimeAgent, commandID string) bool {
+	_, title := r.registry.TerminalTitle(commandID)
+	if !r.registry.Interrupt(commandID) {
+		return false
+	}
+	r.maybeWatchInterrupt(agent, commandID, title)
 	return true
 }
 

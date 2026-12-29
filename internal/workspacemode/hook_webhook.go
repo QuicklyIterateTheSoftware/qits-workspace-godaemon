@@ -53,6 +53,7 @@ type HookWebhook struct {
 	mu                  sync.Mutex
 	lastByCommand       map[string]AgentActivity
 	seenCommands        map[string]struct{}
+	hookSeq             map[string]uint64
 	graceTimers         map[string]*graceEntry
 	backgroundByCommand map[string]struct{}
 	agyCalls            map[agyConversation]map[string]struct{} // running calls that may open a dialog
@@ -91,6 +92,7 @@ type HarnessHook struct {
 	Event, AgentID, Source, Notification, Prompt string
 	PromptID                                     string // the running turn's one for a prompt that is only queued
 	Title                                        string // the session's own one, not one that Claude Code made up
+	TranscriptPath                               string
 	At                                           time.Time
 
 	// What a Stop tells of the background work. Subagents: one may still run. Unwatched: something
@@ -165,17 +167,18 @@ func (h *HookWebhook) harnessHook(event string, body map[string]json.RawMessage,
 		event = toolRuns
 	}
 	return HarnessHook{
-		Event:        event,
-		AgentID:      rawJSONString(body, "agent_id"),
-		Source:       rawJSONString(body, "source"),
-		Notification: rawJSONString(body, "notification_type"),
-		Prompt:       cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
-		PromptID:     rawJSONString(body, "prompt_id"),
-		Title:        rawJSONString(body, "session_title"),
-		At:           h.now(),
-		Subagents:    claude && mayHaveBackgroundAgent(body) || !claude && agyBackground(body),
-		Unwatched:    claude && unwatchedBackground(body),
-		Background:   claude && !nothingInBackground(body) || !claude && string(body["fullyIdle"]) != "true",
+		Event:          event,
+		AgentID:        rawJSONString(body, "agent_id"),
+		Source:         rawJSONString(body, "source"),
+		Notification:   rawJSONString(body, "notification_type"),
+		Prompt:         cmp.Or(rawJSONString(body, "prompt"), rawJSONString(body, "lastUserInput")),
+		PromptID:       rawJSONString(body, "prompt_id"),
+		Title:          rawJSONString(body, "session_title"),
+		TranscriptPath: cmp.Or(rawJSONString(body, "transcript_path"), rawJSONString(body, "transcriptPath")),
+		At:             h.now(),
+		Subagents:      claude && mayHaveBackgroundAgent(body) || !claude && agyBackground(body),
+		Unwatched:      claude && unwatchedBackground(body),
+		Background:     claude && !nothingInBackground(body) || !claude && string(body["fullyIdle"]) != "true",
 	}
 }
 
@@ -223,6 +226,7 @@ func NewHookWebhook(opts HookWebhookOptions) *HookWebhook {
 		launches:             opts.Launches,
 		lastByCommand:        make(map[string]AgentActivity),
 		seenCommands:         make(map[string]struct{}),
+		hookSeq:              make(map[string]uint64),
 		graceTimers:          make(map[string]*graceEntry),
 		backgroundByCommand:  make(map[string]struct{}),
 		agyCalls:             make(map[agyConversation]map[string]struct{}),
@@ -322,6 +326,8 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 			h.mu.Unlock()
 			return false, answer
 		}
+	} else {
+		h.hookSeq[commandID]++
 	}
 	if hookEvent != "" {
 		h.seenCommands[commandID] = struct{}{}
@@ -467,6 +473,7 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 	if state == StateEnded {
 		delete(h.lastByCommand, commandID)
 		delete(h.seenCommands, commandID)
+		delete(h.hookSeq, commandID)
 	} else {
 		h.lastByCommand[commandID] = activity
 	}
@@ -508,6 +515,7 @@ func (h *HookWebhook) Killed(commandID, hookEvent string, exitCode int, message 
 	last, hadLast := h.lastByCommand[commandID]
 	delete(h.lastByCommand, commandID)
 	delete(h.seenCommands, commandID)
+	delete(h.hookSeq, commandID)
 	h.limits.forget(commandID)
 	maps.DeleteFunc(h.agyCalls, func(c agyConversation, _ map[string]struct{}) bool { return c.command == commandID })
 	h.noAgySubagentsLocked(commandID)
@@ -553,6 +561,62 @@ func (h *HookWebhook) InFlight(commandID string) bool {
 		return false
 	}
 	return V(last.State) == StateBusy || (last.AwaitingInput != nil && !*last.AwaitingInput)
+}
+
+// BusySeq returns commandID's current hook sequence and true iff it is currently BUSY.
+func (h *HookWebhook) BusySeq(commandID string) (uint64, bool) {
+	if isJavaBlank(commandID) {
+		return 0, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return 0, false
+	}
+	last, ok := h.lastByCommand[commandID]
+	if !ok || V(last.State) != StateBusy {
+		return 0, false
+	}
+	return h.hookSeq[commandID], true
+}
+
+// InterruptIdle transitions a BUSY command to IDLE with HookEvent "Interrupt" iff no hook has
+// started processing for commandID since expectedHookSeq.
+func (h *HookWebhook) InterruptIdle(commandID string, expectedHookSeq uint64) bool {
+	if isJavaBlank(commandID) {
+		return false
+	}
+	h.frames.Lock()
+	h.mu.Lock()
+	last, ok := h.lastByCommand[commandID]
+	if h.closed || !ok || h.hookSeq[commandID] != expectedHookSeq || V(last.State) != StateBusy {
+		h.mu.Unlock()
+		h.frames.Unlock()
+		return false
+	}
+	h.cancelGraceLocked(commandID)
+	delete(h.backgroundByCommand, commandID)
+	h.seq++
+	activity := AgentActivity{
+		Seq:            h.seq,
+		CommandID:      last.CommandID,
+		SessionID:      last.SessionID,
+		State:          S(StateIdle),
+		HookEvent:      S("Interrupt"),
+		Source:         last.Source,
+		TranscriptPath: last.TranscriptPath,
+		At:             h.now().UnixMilli(),
+		AwaitingInput:  boolPtr(true),
+		BackgroundWork: boolPtr(false),
+		UsageLimit:     h.limits.of(commandID),
+	}
+	h.lastByCommand[commandID] = activity
+	h.mu.Unlock()
+
+	h.send(activity)
+	h.frames.Unlock()
+	h.forward(commandID, StateIdle)
+	return true
 }
 
 // ReportCurrent replays the last known AgentActivity for every still-tracked command.

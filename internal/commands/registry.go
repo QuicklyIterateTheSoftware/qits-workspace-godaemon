@@ -569,6 +569,24 @@ func (r *CommandRegistry) InterruptedAt(commandID string) time.Time {
 	return s.draft.InterruptedAt()
 }
 
+// TerminalTitle returns the last OSC 0/2 title seen from a running terminal and its sequence.
+func (r *CommandRegistry) TerminalTitle(commandID string) (string, uint64) {
+	s := r.Session(commandID)
+	if s == nil {
+		return "", 0
+	}
+	return s.TerminalTitle()
+}
+
+// InterruptTitleSeq returns the title sequence recorded right before the most recent Esc/Ctrl-C write.
+func (r *CommandRegistry) InterruptTitleSeq(commandID string) uint64 {
+	s := r.Session(commandID)
+	if s == nil {
+		return 0
+	}
+	return s.InterruptTitleSeq()
+}
+
 // LastKeys is DraftTracker.LastKeys of a running terminal.
 func (r *CommandRegistry) LastKeys(commandID string) (text, closer uint64) {
 	s := r.Session(commandID)

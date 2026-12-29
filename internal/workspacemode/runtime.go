@@ -666,9 +666,11 @@ func (r *Runtime) wireAgents(
 		ClaudeMount:  r.cfg.ClaudeMount,
 		FormerBase:   r.formerBase(),
 		Memory:       r.memory,
-		ReadyTimeout: r.cfg.AgentReadyTimeout,
-		InFlight:     r.harnessInFlight,
-		OnAgyReady:   r.synthesizeAgySessionStart,
+		ReadyTimeout:    r.cfg.AgentReadyTimeout,
+		InFlight:        r.harnessInFlight,
+		BusySeq:         r.harnessBusySeq,
+		OnInterruptIdle: r.harnessInterruptIdle,
+		OnAgyReady:      r.synthesizeAgySessionStart,
 		OnDialog:     r.reportDialog,
 		Configs:      agentConfigs,
 		Plugins:      pluginServiceCache{svc: plugins},
@@ -880,6 +882,17 @@ func (r *Runtime) reportDialog(commandID string) {
 
 func (r *Runtime) harnessInFlight(commandID string) bool {
 	return r.hooks != nil && r.hooks.InFlight(commandID)
+}
+
+func (r *Runtime) harnessBusySeq(commandID string) (uint64, bool) {
+	if r.hooks == nil {
+		return 0, false
+	}
+	return r.hooks.BusySeq(commandID)
+}
+
+func (r *Runtime) harnessInterruptIdle(commandID string, expectedHookSeq uint64) bool {
+	return r.hooks != nil && r.hooks.InterruptIdle(commandID, expectedHookSeq)
 }
 
 func (r *Runtime) reportKill(commandID, hookEvent string, exitCode int, message string) {

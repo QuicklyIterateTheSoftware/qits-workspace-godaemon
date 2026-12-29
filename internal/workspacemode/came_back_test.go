@@ -297,7 +297,8 @@ func TestAPersonsPromptThatCameBackIsADraft(t *testing.T) {
 		}},
 		"a command of theirs": {"/foo bar", func(s *backSession) { s.persons("p1", "/foo bar"); s.interrupts() }},
 		"a command, and the answer before it is written late": {"/foo bar", func(s *backSession) {
-			s.persons("p1", "/foo bar")
+			s.types("/foo bar\r")
+			s.submits("p1", "/foo bar") // the file has it in other words
 			s.interrupts()
 			s.answer()
 		}},
