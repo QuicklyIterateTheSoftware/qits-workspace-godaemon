@@ -20,9 +20,10 @@ const (
 	// escPause is how far two Escs are apart: a second one after half a second clears Claude Code's input line,
 	// or opens its Rewind menu.
 	escPause = 1500 * time.Millisecond
-	// lateHook is how long after the Esc the hook of a prompt may come that was sent before it. No text that was
-	// typed after the Esc is that fast.
-	lateHook = 2 * codingagents.SubmitPause
+	// lateHook is how long after the Esc the hook of a prompt may come that was sent before it. Matches the
+	// 5 s hook curl timeout; post-Esc person prompts are excluded by PersonKeys and post-Esc platform messages
+	// by their since/typedAt timestamps.
+	lateHook = 5 * time.Second
 
 	compactCommand = "/compact"
 )
@@ -35,18 +36,23 @@ type lastPrompt struct {
 	offset                    int64
 	compact                   bool // a /compact that the daemon typed; no hook has the text
 	opening                   bool // the launch gave it, and nobody had pressed a key
-	// queued: it may have waited behind a running turn. Then it can begin after that turn's Stop, without a hook.
+	// queued: it may have waited behind a running turn. Then it can begin after that turn's Stop or Esc, without a hook.
 	queued bool
+	// stops and interrupts are the counts when this prompt arrived; done marks it confirmed stayed or stopped.
+	stops      uint64
+	interrupts uint64
+	done       bool
 	// with are the prompts that wait in the queue with it. Claude Code sends them as one, and puts them back so.
 	with []*lastPrompt
 }
 
 // cameBack is a person's prompt that may be in the input line. The draft mark for it is the daemon's own.
 type cameBack struct {
-	prompt  *lastPrompt
-	keys    uint64 // commands.PersonKeys then
-	escaped int64  // the size of the session file at the Esc
-	late    bool   // the answer before the prompt may be written after that
+	prompt     *lastPrompt
+	keys       uint64   // commands.PersonKeys then
+	escaped    int64    // the size of the session file at the Esc
+	late       bool     // the answer before the prompt may be written after that
+	otherTurns []string // promptIDs of non-queued turns that began after this prompt
 }
 
 // lastEscape is the daemon's last Esc, with commands.PersonKeys then.
@@ -140,7 +146,8 @@ func (r *AgentRuntime) writeEscape(agent *runtimeAgent, commandID string) bool {
 }
 
 // notePromptLocked keeps the prompt of a UserPromptSubmit. opening: the launch gave a turn that had not begun.
-func (r *AgentRuntime) notePromptLocked(agent *runtimeAgent, commandID string, hook HarnessHook, opening bool) {
+// existingTurn: hook.PromptID already appears in the session file, proving this prompt was queued behind a running turn.
+func (r *AgentRuntime) notePromptLocked(agent *runtimeAgent, commandID string, hook HarnessHook, opening, existingTurn bool) {
 	last := agent.prompt
 	if last != nil && last.commandID != commandID {
 		last = nil
@@ -148,23 +155,50 @@ func (r *AgentRuntime) notePromptLocked(agent *runtimeAgent, commandID string, h
 	if last != nil && hook.PromptID == last.promptID && strings.HasPrefix(hook.Prompt, goalSet) {
 		return // a goal that is set in the middle of a turn begins none
 	}
+	hooks := agent.hooksOf(commandID)
+	interrupts := r.registry.Interrupts(commandID)
 	p := &lastPrompt{commandID: commandID, text: hook.Prompt, promptID: hook.PromptID, at: time.Now(),
-		file: r.sessionFileLocked(agent, commandID), opening: opening && r.registry.PersonKeys(commandID) == 0}
+		file: r.sessionFileLocked(agent, commandID), opening: opening && r.registry.PersonKeys(commandID) == 0,
+		stops: hooks.stops, interrupts: interrupts}
 	p.offset = transcript.Size(p.file)
-	if last != nil && hook.PromptID != "" {
-		same := last.promptID == hook.PromptID
-		p.queued = same || last.queued && agent.hooksOf(commandID).stopped == last.promptID
+	if hook.PromptID != "" {
+		same := last != nil && last.promptID == hook.PromptID
+		p.queued = same ||
+			(last != nil && last.queued && hooks.stopped == last.promptID && interrupts == last.interrupts) ||
+			existingTurn
 		if same && last.queued {
 			p.with = append(slices.Clone(last.with), last)
 		}
 	}
+	if !p.queued && p.promptID != "" {
+		for _, b := range agent.cameBack {
+			if b.prompt.commandID == commandID && !slices.Contains(b.otherTurns, p.promptID) {
+				b.otherTurns = append(b.otherTurns, p.promptID)
+			}
+		}
+	}
 	agent.prompt = p
 	// One that was sent just before the Esc: it was not known then.
-	if e := agent.escaped; e.commandID != commandID || e.keys != r.registry.PersonKeys(commandID) || p.at.Sub(e.at) > lateHook {
+	e := agent.escaped
+	if e.commandID != commandID || e.keys != r.registry.PersonKeys(commandID) || p.at.Sub(e.at) > lateHook {
 		return
+	}
+	if m := agent.message; m != nil && m.commandID == commandID && (m.typedAt.After(e.at) || m.since.After(e.at)) &&
+		transcript.SameText(p.text, m.text) {
+		return // a platform message started or typed after the Esc
+	}
+	if strings.HasPrefix(strings.TrimSpace(p.text), "<task-notification>") {
+		return // Claude Code starts background-task notifications after the Esc; they never come back into the line
 	}
 	if r.mayComeBackLocked(agent, commandID) == p {
 		r.cameBackLocked(agent, p, p.offset)
+		time.AfterFunc(codingagents.SubmitPause, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if !r.closed {
+				r.lookCameBackLocked(agent, commandID)
+			}
+		})
 	}
 }
 
@@ -185,8 +219,9 @@ func (r *AgentRuntime) mayComeBackLocked(agent *runtimeAgent, commandID string) 
 	if person.hooked == commandID && person.idle && person.closed.After(idle) {
 		idle = person.closed // an Esc ended the turn in one of its calls
 	}
-	// A queued prompt may run without a hook of its own.
-	runs := p != nil && (idle.IsZero() || idle.Before(p.at) || p.compact || p.queued && hooks.stopped == p.promptID)
+	// A queued prompt may run without a hook of its own, until its own turn stops or is confirmed answered.
+	runs := p != nil && !p.done && (idle.IsZero() || idle.Before(p.at) || p.compact ||
+		p.queued && !(hooks.stops > p.stops && hooks.stopped != "" && hooks.stopped != p.promptID))
 	if m := agent.message; m != nil && m.state == apigen.AgentMessageStateTyped.String() && m.commandID == commandID && m.typings > 0 && !m.goal &&
 		(p == nil || m.typedAt.After(p.at)) && (idle.IsZero() || m.typedAt.After(idle) || person.opening) && (!runs || agent.isPlatforms(p)) {
 		// No hook has told of it yet. Behind a person's prompt it is left out: it may have missed the main
@@ -281,6 +316,9 @@ func withoutPrompt(list []*cameBack, p *lastPrompt) []*cameBack {
 
 // stayedLocked: p is not in the input line. The mark goes with the last such prompt.
 func (r *AgentRuntime) stayedLocked(agent *runtimeAgent, p *lastPrompt) {
+	if len(agent.cameBack) == 0 {
+		return
+	}
 	keys := agent.cameBack[0].keys
 	if agent.cameBack = withoutPrompt(agent.cameBack, p); len(agent.cameBack) == 0 {
 		r.registry.ClearDraft(p.commandID, keys)
@@ -295,16 +333,23 @@ func (r *AgentRuntime) lookCameBackLocked(agent *runtimeAgent, commandID string)
 	}
 	for _, b := range agent.cameBack {
 		p := b.prompt
+		file, offset, text, escaped, late := p.file, p.offset, p.text, b.escaped, b.late
 		r.mu.Unlock()
-		fate := r.lookBack(p.file, p.offset, p.text, "")
+		fate := r.lookBack(file, offset, text, "")
 		stayed := fate.Found && fate.Answered
-		if !fate.Found && !b.late { // the file has a command of the person in other words
-			stayed = r.lookBack(p.file, b.escaped, p.text, "").Answered
+		if !fate.Found && !fate.Queued && !late { // the file has a command of the person in other words
+			stayed = r.lookBack(file, escaped, text, "").Answered
 		}
 		r.mu.Lock()
 		// Behind a later prompt it can be that one's answer.
-		own := fate.Found && p.promptID != "" && fate.PromptID == p.promptID
+		var own bool
+		if p.queued {
+			own = fate.Found && fate.PromptID != "" && !slices.Contains(b.otherTurns, fate.PromptID)
+		} else {
+			own = fate.Found && p.promptID != "" && fate.PromptID == p.promptID
+		}
 		if stayed && (own || agent.prompt == p) && slices.Contains(agent.cameBack, b) {
+			p.done = true
 			r.stayedLocked(agent, p)
 		}
 	}
@@ -314,9 +359,30 @@ func (r *AgentRuntime) lookCameBackLocked(agent *runtimeAgent, commandID string)
 func (r *AgentRuntime) turnStoppedLocked(agent *runtimeAgent, commandID, promptID string) {
 	for _, b := range agent.cameBack {
 		if p := b.prompt; p.commandID == commandID && promptID != "" && promptID == p.promptID && !p.queued {
+			p.done = true
 			r.stayedLocked(agent, p)
 		}
 	}
+	if !r.ownMarkLocked(agent, commandID) {
+		return
+	}
+	go func() {
+		r.mu.Lock()
+		if !r.closed {
+			r.lookCameBackLocked(agent, commandID)
+		}
+		still := !r.closed && r.ownMarkLocked(agent, commandID)
+		r.mu.Unlock()
+		if !still {
+			return
+		}
+		time.Sleep(takenBackSettle)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !r.closed {
+			r.lookCameBackLocked(agent, commandID)
+		}
+	}()
 }
 
 // typesCompactLocked notes text if it is a /compact that goes to a work agent's Claude Code. undo is for one that

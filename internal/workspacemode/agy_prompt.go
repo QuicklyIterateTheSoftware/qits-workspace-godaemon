@@ -129,7 +129,7 @@ func (r *AgentRuntime) takeAgyPrompt(agent *runtimeAgent, commandID, directory s
 	}
 	// The keys so far went into a dialog, or are erased: the line is empty.
 	r.registry.MarkDraft(commandID, false)
-	r.observePersonLocked(agent, commandID, HarnessHook{Event: "SessionStart", At: time.Now()})
+	r.observePersonLocked(agent, commandID, HarnessHook{Event: "SessionStart", At: time.Now()}, false)
 	r.terminalTurns.Started(commandID)
 	r.dialogsEndedLocked(agent, commandID) // types a work agent's /rename
 	return true

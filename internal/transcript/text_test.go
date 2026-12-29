@@ -77,3 +77,42 @@ func TestPromptLines(t *testing.T) {
 		t.Fatalf("a file that was replaced: %q", got)
 	}
 }
+
+func TestHasPromptID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	if HasPromptID(path, 0, "p1") {
+		t.Fatal("missing file matched")
+	}
+	first := `{"type":"user","promptId":"p1","message":{"content":"first"}}` + "\n"
+	sidechain := `{"type":"user","promptId":"p-side","isSidechain":true,"message":{"content":"sub"}}` + "\n"
+	mentioned := `{"type":"user","promptId":"p2","message":{"content":"mentions p-other"}}` + "\n"
+	longPad := strings.Repeat("x", 70000)
+	longLine := `{"type":"user","promptId":"p-long","message":{"content":"` + longPad + `"}}` + "\n"
+	if err := os.WriteFile(path, []byte(first+sidechain+mentioned+longLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if HasPromptID(path, 0, "") {
+		t.Fatal("empty promptID matched")
+	}
+	if !HasPromptID(path, 0, "p1") {
+		t.Fatal("p1 not found from start")
+	}
+	if HasPromptID(path, int64(len(first)), "p1") {
+		t.Fatal("p1 found after its offset")
+	}
+	if !HasPromptID(path, int64(len(first)), "p2") {
+		t.Fatal("p2 not found after offset")
+	}
+	if HasPromptID(path, 0, "p-side") {
+		t.Fatal("sidechain promptId matched")
+	}
+	if HasPromptID(path, 0, "p-other") {
+		t.Fatal("promptId mentioned only in content matched")
+	}
+	if !HasPromptID(path, int64(len(first)), "p-long") {
+		t.Fatal("long line promptId not found")
+	}
+	if !HasPromptID(path, 1<<30, "p1") {
+		t.Fatal("shrunk file did not rewind to start")
+	}
+}

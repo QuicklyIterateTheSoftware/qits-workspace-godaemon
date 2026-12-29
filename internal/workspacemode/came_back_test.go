@@ -683,3 +683,451 @@ func TestTheLogOfAnInterrupt(t *testing.T) {
 		t.Fatal(log)
 	}
 }
+
+// restarts stops the agent's current terminal process and starts a new one for the same agent.
+func (s *backSession) restarts(session string) {
+	s.t.Helper()
+	oldID := s.id
+	s.rt.registry.Terminate(oldID)
+	s.told.await("old process stopped", func() bool {
+		s.rt.mu.Lock()
+		defer s.rt.mu.Unlock()
+		return s.rt.runningLocked(s.rt.agents["one"]) == nil
+	})
+	started, err := s.rt.Start(AgentStartRequest{
+		AgentID:       "one",
+		WorkID:        "qits-1",
+		EntityID:      "qits-1",
+		WrapperBranch: "ticket/qits-1",
+		Surface:       apigen.AgentSurfaceWorkspaceChat,
+		Mode:          apigen.AgentLaunchModeInteractive,
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if started.CommandID == oldID {
+		s.t.Fatalf("restarted with same commandID %q", oldID)
+	}
+	s.rt.registry.AwaitOutput(started.CommandID, 0, 5*time.Second)
+	s.id, s.told.id = started.CommandID, started.CommandID
+	s.begins("startup", session)
+	s.told.await("new process started", func() bool { return s.rt.terminalTurns.IsStarted(s.id) })
+}
+
+// Defect 1: prompts queued behind a turn that ended via Esc (or began without a hook) must still be tracked
+// so interrupting them does not join texts or cut/send a person's text.
+func TestQueuedPromptInHooklessTurnAfterEsc(t *testing.T) {
+	t.Run("person queued in a turn that began without a hook", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long tool work")
+		s.hook("PreToolUse", `"tool_name":"Bash"`)
+		s.say("m1", "PLATFORM one", isTyped, "")
+		s.submits("p1", "PLATFORM one")
+		// Esc #1 interrupts Bash tool (no Stop(p1)); Claude Code starts m1 hooklessly under p1b.
+		s.interrupts()
+		s.prompt("p1b", "PLATFORM one")
+		// Person queues their prompt during p1b's hookless turn.
+		s.types("PERSON mine\r")
+		s.submits("p1b", "PERSON mine")
+		s.queues("enqueue", "PERSON mine")
+		// m1 finishes with Stop(p1b); person's prompt begins hooklessly under p2b.
+		s.answered("p1b")
+		s.queues("dequeue", "")
+		s.prompt("p2b", "PERSON mine")
+		// Esc #2 interrupts person's prompt before its first answer.
+		s.interrupts()
+		s.comesBack("PERSON mine")
+		if !s.draft() {
+			t.Fatalf("draft %v left %q", s.draft(), s.rt.registry.Left(s.id))
+		}
+		s.say("m2", "PLATFORM two", isHeld, aDraft)
+		time.Sleep(400 * time.Millisecond)
+		s.say("m2", "PLATFORM two", isHeld, aDraft)
+		s.types("\r")
+		s.say("m2", "PLATFORM two", isTyped, "")
+		s.entered("long tool work", "PLATFORM one", "PERSON mine", "PERSON mine", "PLATFORM two")
+	})
+
+	t.Run("platform queued in a turn that began without a hook", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long tool work")
+		s.hook("PreToolUse", `"tool_name":"Bash"`)
+		s.say("m1", "PLATFORM one", isTyped, "")
+		s.submits("p1", "PLATFORM one")
+		s.interrupts()
+		s.prompt("p1b", "PLATFORM one")
+		s.say("m2", "PLATFORM two", isTyped, "")
+		s.submits("p1b", "PLATFORM two")
+		s.answered("p1b")
+		s.prompt("p2b", "PLATFORM two")
+		s.interrupts()
+		s.comesBack("PLATFORM two")
+		if s.draft() {
+			t.Fatal("platform prompt marked as draft")
+		}
+		if s.rt.registry.Left(s.id) == "" {
+			t.Fatal("Left not set for interrupted platform prompt")
+		}
+		s.say("m3", "PLATFORM three", isTyped, "")
+		s.entered("long tool work", "PLATFORM one", "PLATFORM two", "PLATFORM three")
+		if context, _ := s.submits("p3", "PLATFORM three"); context != tookIntro+"PLATFORM two" {
+			t.Fatalf("context %q", context)
+		}
+	})
+
+	t.Run("person and platform both queued in hookless turn, never cut or sent", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long tool work")
+		s.hook("PreToolUse", `"tool_name":"Bash"`)
+		s.say("m1", "PLATFORM one", isTyped, "")
+		s.submits("p1", "PLATFORM one")
+		// Esc #1 interrupts Bash; m1 starts hooklessly under p1b and streams partial answer.
+		s.interrupts()
+		s.prompt("p1b", "PLATFORM one")
+		s.answer()
+		// Both person and platform queue during p1b.
+		s.types("PERSON mine\r")
+		s.submits("p1b", "PERSON mine")
+		s.queues("enqueue", "PERSON mine")
+		s.say("m2", "PLATFORM two", isTyped, "")
+		s.submits("p1b", "PLATFORM two")
+		s.queues("enqueue", "PLATFORM two")
+		// Esc #2 interrupts m1 (no Stop(p1b)); queued pair starts hooklessly under p2b.
+		s.interrupts()
+		s.interrupted("p1b")
+		s.queues("dequeue", "")
+		s.queues("dequeue", "")
+		s.prompt("p2b", "PERSON mine")
+		s.prompt("p2b", "PLATFORM two")
+		// Esc #3 interrupts the queued pair before its first answer.
+		s.interrupts()
+		s.comesBack(`PERSON mine\nPLATFORM two`)
+		if !s.draft() {
+			t.Fatal("queued person+platform pair not marked as draft")
+		}
+		if left := s.rt.registry.Left(s.id); left != "" {
+			t.Fatalf("Left set to %q for person+platform pair", left)
+		}
+		s.say("m3", "PLATFORM three", isHeld, aDraft)
+		time.Sleep(400 * time.Millisecond)
+		s.say("m3", "PLATFORM three", isHeld, aDraft)
+		// Person presses Enter themselves; neither cut nor joined.
+		s.types("\r")
+		s.say("m3", "PLATFORM three", isTyped, "")
+		s.entered("long tool work", "PLATFORM one", "PERSON mine", "PLATFORM two", `PERSON mine\nPLATFORM two`, "PLATFORM three")
+	})
+
+	t.Run("person queued behind tool call interrupted by first Esc", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long tool work")
+		s.hook("PreToolUse", `"tool_name":"Bash"`)
+		s.types("PERSON mine\r")
+		s.submits("p1", "PERSON mine")
+		s.queues("enqueue", "PERSON mine")
+		// Esc #1 interrupts tool call (person.idle=true, person.closed=T_esc1 > p.at, no Stop(p1)).
+		s.interrupts()
+		s.queues("dequeue", "")
+		s.prompt("p1b", "PERSON mine")
+		// Esc #2 interrupts PERSON mine before its first answer.
+		s.interrupts()
+		s.comesBack("PERSON mine")
+		if !s.draft() {
+			t.Fatal("queued person prompt not marked as draft on second Esc")
+		}
+		s.say("m2", "PLATFORM two", isHeld, aDraft)
+		time.Sleep(400 * time.Millisecond)
+		s.say("m2", "PLATFORM two", isHeld, aDraft)
+		s.types("\r")
+		s.say("m2", "PLATFORM two", isTyped, "")
+		s.entered("long tool work", "PERSON mine", "PERSON mine", "PLATFORM two")
+	})
+
+	t.Run("queued prompt finished with Stop leaves no draft on idle Esc", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long tool work")
+		s.hook("PreToolUse", `"tool_name":"Bash"`)
+		s.types("PERSON mine\r")
+		s.submits("p1", "PERSON mine")
+		s.interrupts()
+		s.prompt("p1b", "PERSON mine")
+		s.answered("p1b") // Stop with p1b != p1
+		s.interrupts()
+		if s.draft() || s.rt.registry.Left(s.id) != "" {
+			t.Fatalf("idle Esc marked draft=%v left=%q", s.draft(), s.rt.registry.Left(s.id))
+		}
+	})
+
+	t.Run("queued prompt confirmed answered on Esc leaves no draft on next idle Esc", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long tool work")
+		s.hook("PreToolUse", `"tool_name":"Bash"`)
+		s.types("PERSON mine\r")
+		s.submits("p1", "PERSON mine")
+		s.interrupts()
+		s.prompt("p1b", "PERSON mine")
+		s.answer()
+		s.interrupts()
+		s.interrupted("p1b")
+		s.noDraft()
+		// A later idle Esc must not re-mark p as a draft.
+		s.interrupts()
+		if s.draft() || s.rt.registry.Left(s.id) != "" {
+			t.Fatalf("second idle Esc re-marked draft=%v left=%q", s.draft(), s.rt.registry.Left(s.id))
+		}
+	})
+}
+
+// Defect 2: a queued person prompt whose turn runs after a background <task-notification> must clear its
+// draft mark once its Stop arrives, while still protecting the draft if the queued prompt actually came back.
+func TestQueuedPromptDraftClearsAfterBackgroundNotificationAndStop(t *testing.T) {
+	for _, first := range []string{"person", "platform"} {
+		t.Run("clears after notification and Stop, first "+first, func(t *testing.T) {
+			t.Parallel()
+			s := newWorkedSession(t)
+			if first == "person" {
+				s.persons("p1", "PERSON-1. first")
+			} else {
+				s.typed("m1", "p1", "PLATFORM-1. first")
+			}
+			s.types("PERSON-2. queued\r")
+			s.submits("p1", "PERSON-2. queued")
+			s.queues("enqueue", "PERSON-2. queued")
+			// Esc interrupts p1; daemon marks draft for queued PERSON-2.
+			s.interrupts()
+			if !s.draft() {
+				t.Fatal("expected draft right after Esc")
+			}
+			// Wait past escape's own 300ms lookCameBackLocked so only turnStoppedLocked can clear it later.
+			time.Sleep(450 * time.Millisecond)
+			if !s.draft() {
+				t.Fatal("draft cleared before queued prompt ran")
+			}
+			// Background task notification runs first, overwriting agent.prompt.
+			s.enters("p_notif", "<task-notification>background task finished</task-notification>")
+			s.answered("p_notif")
+			// Now queued PERSON-2 dequeues and runs under a new promptId p2_actual.
+			s.queues("dequeue", "")
+			s.prompt("p2_actual", "PERSON-2. queued")
+			s.answered("p2_actual")
+			// Draft mark must clear promptly without any Say or Enter.
+			s.noDraft()
+			s.say("m9", "PLATFORM-9. next", isTyped, "")
+		})
+	}
+
+	t.Run("clears even when transcript flush lags Stop", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "PERSON-1. first")
+		s.types("PERSON-2. queued\r")
+		s.submits("p1", "PERSON-2. queued")
+		s.queues("enqueue", "PERSON-2. queued")
+		s.interrupts()
+		time.Sleep(450 * time.Millisecond)
+		s.enters("p_notif", "<task-notification>done</task-notification>")
+		s.answered("p_notif")
+		// Stop arrives before the session file has the dequeued entry and answer flushed.
+		s.stops("p2_actual")
+		time.Sleep(80 * time.Millisecond)
+		s.queues("dequeue", "")
+		s.prompt("p2_actual", "PERSON-2. queued")
+		s.answer()
+		// Settle retry after takenBackSettle clears the draft mark.
+		s.noDraft()
+		s.say("m9", "PLATFORM-9. next", isTyped, "")
+	})
+
+	t.Run("keeps draft when notification contains queued prompt text while prompt came back", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "long work")
+		s.types("mine\r")
+		s.submits("p1", "mine")
+		s.queues("enqueue", "mine")
+		s.answered("p1")
+		s.queues("dequeue", "")
+		s.prompt("p1b", "mine")
+		// Esc interrupts mine before its first answer; mine really comes back into the input line.
+		s.interrupts()
+		s.comesBack("mine")
+		// A later <task-notification> happens to contain "mine" and finishes with Stop.
+		s.enters("p_notif", "<task-notification>mine is done</task-notification>")
+		s.answered("p_notif")
+		time.Sleep(450 * time.Millisecond)
+		if !s.draft() {
+			t.Fatal("draft falsely cleared by unrelated task-notification")
+		}
+		s.say("m9", "PLATFORM-9. next", isHeld, aDraft)
+		s.types("\r")
+		s.say("m9", "PLATFORM-9. next", isTyped, "")
+		s.entered("long work", "mine", "mine", "PLATFORM-9. next")
+	})
+}
+
+// Defect 3 (AC #4): a UserPromptSubmit hook arriving a second after Esc must still mark the interrupted
+// prompt so texts are not joined, while a platform message typed after Esc is not falsely marked.
+func TestALateHookOneSecondAfterEscDoesNotJoinTexts(t *testing.T) {
+	t.Run("person hook arriving 1s after Esc marks draft and prevents joining", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.types("PERSON-1. late hook text\r")
+		s.interrupts()
+		s.comesBack("PERSON-1. late hook text")
+		time.Sleep(time.Second)
+		s.submits("p1", "PERSON-1. late hook text")
+		if !s.draft() {
+			t.Fatal("late hook 1s after Esc did not mark draft")
+		}
+		s.say("m2", "PLATFORM-2. next", isHeld, aDraft)
+		time.Sleep(400 * time.Millisecond)
+		s.say("m2", "PLATFORM-2. next", isHeld, aDraft)
+		s.types("\r")
+		s.say("m2", "PLATFORM-2. next", isTyped, "")
+		s.entered("PERSON-1. late hook text", "PERSON-1. late hook text", "PLATFORM-2. next")
+	})
+
+	t.Run("late hook for an already-answered prompt clears its draft after settle", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.types("PERSON-1. answered before late hook\r")
+		s.interrupts()
+		time.Sleep(time.Second)
+		s.submits("p1", "PERSON-1. answered before late hook")
+		if !s.draft() {
+			t.Fatal("expected draft right after late hook")
+		}
+		s.prompt("p1", "PERSON-1. answered before late hook")
+		s.answer()
+		s.interrupted("p1")
+		s.noDraft()
+		s.say("m2", "PLATFORM-2. next", isTyped, "")
+	})
+
+	t.Run("platform message typed after Esc within lateHook window is not falsely marked", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "done work")
+		s.answered("p1")
+		s.interrupts()
+		time.Sleep(500 * time.Millisecond)
+		s.say("m2", "PLATFORM-2. after esc", isTyped, "")
+		s.submits("p2", "PLATFORM-2. after esc")
+		if s.draft() {
+			t.Fatal("post-Esc platform message falsely marked as draft")
+		}
+		if left := s.rt.registry.Left(s.id); left != "" {
+			t.Fatalf("post-Esc platform message falsely set Left=%q", left)
+		}
+	})
+
+	t.Run("task-notification starting after Esc within lateHook window is not falsely marked", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.typed("m1", "p1", "PLATFORM-1. interrupted")
+		s.interrupts()
+		time.Sleep(500 * time.Millisecond)
+		s.enters("p_notif", "<task-notification>background job finished</task-notification>")
+		if s.draft() {
+			t.Fatal("post-Esc task-notification falsely marked as draft")
+		}
+	})
+}
+
+// AC #6: deterministic tests for the three unguarded rules in came_back.go.
+func TestUnguardedCameBackRules(t *testing.T) {
+	t.Run("isPlatforms ignores agent.message from earlier process", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		// Leave "one" in agent.message for cmd1 (typed, not yet in agent.taken).
+		s.say("m1", "one", isTyped, "")
+		s.restarts("session2")
+		// Person submits the same text "one" in cmd2 and is interrupted.
+		s.persons("p2", "one")
+		s.interrupts()
+		s.comesBack("one")
+		if !s.draft() {
+			t.Fatal("cmd2 person prompt matching cmd1 agent.message was not marked as draft")
+		}
+		if left := s.rt.registry.Left(s.id); left != "" {
+			t.Fatalf("cmd2 Left=%q, want empty", left)
+		}
+		s.say("m2", "two", isHeld, aDraft)
+	})
+
+	t.Run("isPlatforms ignores agent.taken from earlier process", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		// Put "one" into agent.taken for cmd1, and replace agent.message with "other".
+		s.typed("m1", "p1", "one")
+		s.answered("p1")
+		s.say("m2", "other", isTyped, "")
+		s.restarts("session2")
+		// Person submits the same text "one" in cmd2 and is interrupted.
+		s.persons("p2", "one")
+		s.interrupts()
+		s.comesBack("one")
+		if !s.draft() {
+			t.Fatal("cmd2 person prompt matching cmd1 agent.taken was not marked as draft")
+		}
+		if left := s.rt.registry.Left(s.id); left != "" {
+			t.Fatalf("cmd2 Left=%q, want empty", left)
+		}
+		s.say("m3", "three", isHeld, aDraft)
+	})
+
+	t.Run("notePromptLocked ignores last prompt from earlier process", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		// Leave a queued prompt with promptID "p1" in cmd1.
+		s.persons("p1", "long work")
+		s.types("queued in cmd1\r")
+		s.submits("p1", "queued in cmd1")
+		s.restarts("session2")
+		// Submit "mine" in cmd2 reusing promptID "p1", finish it cleanly, then interrupt at idle prompt.
+		s.persons("p1", "mine")
+		s.answered("p1")
+		s.interrupts()
+		if s.draft() || s.rt.registry.Left(s.id) != "" {
+			t.Fatalf("cmd2 inherited queued state from cmd1: draft=%v left=%q", s.draft(), s.rt.registry.Left(s.id))
+		}
+	})
+
+	t.Run("notePromptLocked does not suppress Goal set matching earlier process promptID", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		s.persons("p1", "in cmd1")
+		s.restarts("session2")
+		// A "Goal set:" prompt in cmd2 whose promptID happens to match cmd1's last prompt must not be suppressed.
+		s.persons("p1", "Goal set: ship it")
+		s.interrupts()
+		if !s.draft() {
+			t.Fatal("Goal set prompt in cmd2 was suppressed by cmd1's promptID")
+		}
+	})
+
+	t.Run("lookCameBackLocked second look starts at Esc offset", func(t *testing.T) {
+		t.Parallel()
+		s := newWorkedSession(t)
+		// Slash command recorded in XML form so fate.Found == false.
+		s.types("/foo bar\r")
+		s.submits("p1", "/foo bar")
+		s.prompt("p1", "<command-name>/foo</command-name>\n<command-args>bar</command-args>")
+		// An assistant entry written AFTER p.offset and BEFORE Esc must NOT clear the draft mark.
+		s.answer()
+		time.Sleep(takenBackSettle + 50*time.Millisecond)
+		s.interrupts()
+		s.comesBack("/foo bar")
+		// Write nothing after Esc; wait for escape's lookCameBackLocked goroutine.
+		time.Sleep(450 * time.Millisecond)
+		if !s.draft() {
+			t.Fatal("draft cleared by answer written before Esc")
+		}
+		s.say("m2", "two", isHeld, aDraft)
+	})
+}

@@ -112,23 +112,43 @@ func (t *heldTurn) lineIn(cmd commands.Command) string {
 func (r *AgentRuntime) ObserveHook(commandID string, hook HarnessHook) HookAnswer {
 	r.mu.Lock()
 	agent := r.agents[r.commandAgents[commandID]]
+	var checkFile string
+	var checkOffset int64
+	if agent != nil && hook.Event == "UserPromptSubmit" && hook.AgentID == "" && hook.PromptID != "" {
+		last := agent.prompt
+		if last != nil && last.commandID != commandID {
+			last = nil
+		}
+		if last == nil || last.promptID != hook.PromptID {
+			checkFile = hook.TranscriptPath
+			if !filepath.IsAbs(checkFile) || !strings.HasSuffix(checkFile, ".jsonl") {
+				checkFile = r.sessionFileLocked(agent, commandID)
+			}
+			if last != nil && checkFile == last.file {
+				checkOffset = last.offset
+			} else if h := agent.hooksOf(commandID); h.file == checkFile {
+				checkOffset = h.from
+			}
+		}
+	}
 	r.mu.Unlock()
 	if agent == nil {
 		return HookAnswer{}
 	}
-	answer := HookAnswer{Title: r.takeInHook(agent, commandID, hook)}
+	existingTurn := checkFile != "" && transcript.HasPromptID(checkFile, checkOffset, hook.PromptID)
+	answer := HookAnswer{Title: r.takeInHook(agent, commandID, hook, existingTurn)}
 	answer.Context, answer.Notice = r.handOver(agent, commandID, hook)
 	return answer
 }
 
 // takeInHook is ObserveHook without the messages. It returns the session's new title, "" for none.
-func (r *AgentRuntime) takeInHook(agent *runtimeAgent, commandID string, hook HarnessHook) string {
+func (r *AgentRuntime) takeInHook(agent *runtimeAgent, commandID string, hook HarnessHook, existingTurn bool) string {
 	agent.person.line.Lock()
 	defer agent.person.line.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	asked := agent.person.asks()
-	r.observePersonLocked(agent, commandID, hook)
+	r.observePersonLocked(agent, commandID, hook, existingTurn)
 	r.dialogChangedLocked(agent, commandID)
 	if asked && !agent.person.asks() {
 		r.dialogsEndedLocked(agent, commandID)
@@ -368,7 +388,7 @@ func (r *AgentRuntime) dialogLocked(agent *runtimeAgent, commandID string) strin
 }
 
 // observePersonLocked learns from one hook whether the harness is idle at its prompt.
-func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string, hook HarnessHook) {
+func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string, hook HarnessHook, existingTurn bool) {
 	p := &agent.person
 	p.hookSeq++
 	first := p.hooked != commandID
@@ -456,7 +476,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 	case "UserPromptSubmit", "PreInvocation":
 		if hook.Event == "UserPromptSubmit" && hook.AgentID == "" {
-			r.notePromptLocked(agent, commandID, hook, p.opening)
+			r.notePromptLocked(agent, commandID, hook, p.opening, existingTurn)
 		}
 		p.opening, p.background = false, true
 		p.shown.notMain = true

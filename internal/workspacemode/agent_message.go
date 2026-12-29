@@ -64,6 +64,7 @@ type harnessHooks struct {
 	file      string    // its session file
 	from      int64     // how long that was when the session began in it
 	stopped   string    // the prompt whose turn ended last
+	stops     uint64    // how many Stop/StopFailure hooks arrived
 }
 
 // observeHook keeps agent.hooks. It reports whether the hook is news and not a replay.
@@ -110,6 +111,7 @@ func (a *runtimeAgent) observeHook(commandID string, activity AgentActivity) boo
 	case event == "Stop", event == "StopFailure", event == "Interrupt", activity.Notification == "idle_prompt":
 		if event == "Stop" || event == "StopFailure" {
 			h.stopped = activity.PromptID
+			h.stops++
 		}
 		idle()
 	case activity.AwaitingInput != nil && *activity.AwaitingInput: // a Notification of a dialog

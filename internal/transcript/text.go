@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"regexp"
@@ -70,6 +71,49 @@ func Size(path string) int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// HasPromptID reports whether a main-chain entry with promptID appears in path after offset. A file that
+// became shorter is read from its start.
+func HasPromptID(path string, offset int64, promptID string) bool {
+	if promptID == "" {
+		return false
+	}
+	size := Size(path)
+	if size == 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if offset > size {
+		offset = 0
+	}
+	in := bufio.NewReaderSize(io.NewSectionReader(f, offset, size-offset), 1<<16)
+	var line []byte
+	for err == nil {
+		line = line[:0]
+		var part []byte
+		for part, err = in.ReadSlice('\n'); ; part, err = in.ReadSlice('\n') {
+			line = append(line, part...)
+			if !errors.Is(err, bufio.ErrBufferFull) {
+				break
+			}
+		}
+		if !bytes.Contains(line, []byte(`"promptId"`)) {
+			continue
+		}
+		var entry struct {
+			PromptID    string `json:"promptId"`
+			IsSidechain bool   `json:"isSidechain"`
+		}
+		if json.Unmarshal(line, &entry) == nil && !entry.IsSidechain && entry.PromptID == promptID {
+			return true
+		}
+	}
+	return false
 }
 
 // PromptLines reads the lines after offset that can tell about a prompt: user lines, attachments and
