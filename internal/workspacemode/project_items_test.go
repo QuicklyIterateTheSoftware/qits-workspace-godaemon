@@ -1,6 +1,7 @@
 package workspacemode
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,5 +102,100 @@ func TestAnItemsWorkInAnotherProjectIsLeftOver(t *testing.T) {
 	x.sync.PushCycle()
 	if said := left(); said != "" {
 		t.Errorf("left after the push %q", said)
+	}
+}
+
+func TestStandingAgentFetchAllRespectsDirtyAndNonDefaultOtherProject(t *testing.T) {
+	t.Run("dirty tracked file prevents fast-forward", func(t *testing.T) {
+		x := newManyProjects(t)
+		x.sync.provisionEnv = x.env()
+		x.sync.SetStandingAgents(func() []string { return []string{"stand-1"} })
+
+		before := x.head(x.path("other"))
+		writeTestFile(t, x.path("other", "README.md"), "dirty\n")
+		newest := x.push("p-2/other-other", newFile(t))
+
+		if failures := x.sync.FetchAll(); failures != 0 {
+			t.Fatalf("FetchAll failures = %d", failures)
+		}
+		if got := strings.TrimSpace(runTestGit(t, x.path("other"), "rev-parse", "origin/main")); got != newest {
+			t.Errorf("origin/main = %s, want %s", got, newest)
+		}
+		if got := x.head(x.path("other")); got != before {
+			t.Errorf("dirty other fast-forwarded: %s -> %s", before, got)
+		}
+	})
+
+	t.Run("non-default branch prevents fast-forward", func(t *testing.T) {
+		x := newManyProjects(t)
+		x.sync.provisionEnv = x.env()
+		x.sync.SetStandingAgents(func() []string { return []string{"stand-1"} })
+
+		before := x.head(x.path("other"))
+		runTestGit(t, x.path("other"), "switch", "--quiet", "-c", "feature/other")
+		newest := x.push("p-2/other-other", newFile(t))
+
+		if failures := x.sync.FetchAll(); failures != 0 {
+			t.Fatalf("FetchAll failures = %d", failures)
+		}
+		if got := strings.TrimSpace(runTestGit(t, x.path("other"), "rev-parse", "origin/main")); got != newest {
+			t.Errorf("origin/main = %s, want %s", got, newest)
+		}
+		if got := x.head(x.path("other")); got != before {
+			t.Errorf("non-default branch fast-forwarded: %s -> %s", before, got)
+		}
+		if got := x.branch(x.path("other")); got != "feature/other" {
+			t.Errorf("branch = %q, want feature/other", got)
+		}
+	})
+}
+
+func TestNonStandingWorkspaceDoesNotFetchUnusedOtherProject(t *testing.T) {
+	x := newManyProjects(t)
+	x.sync.provisionEnv = x.env()
+
+	before := x.head(x.path("other"))
+	x.push("p-2/other-other", newFile(t))
+
+	if failures := x.sync.FetchAll(); failures != 0 {
+		t.Fatalf("FetchAll failures = %d", failures)
+	}
+	if got := strings.TrimSpace(runTestGit(t, x.path("other"), "rev-parse", "origin/main")); got != before {
+		t.Errorf("unused other was fetched without standing agent: origin/main = %s, want %s", got, before)
+	}
+	if got := x.head(x.path("other")); got != before {
+		t.Errorf("unused other HEAD moved: %s -> %s", before, got)
+	}
+	if inUse, lost := x.rt.projects.inUse(); len(inUse) != 1 || len(lost) != 0 {
+		t.Errorf("inUse = %v, lost = %v", inUse, lost)
+	}
+}
+
+func TestBrokenOrForeignSiblingCheckoutDoesNotFailStandingFetch(t *testing.T) {
+	x := newManyProjects(t)
+	x.sync.provisionEnv = x.env()
+	x.sync.SetStandingAgents(func() []string { return []string{"stand-1"} })
+
+	// Add a broken sibling checkout (missing .git/HEAD) and a foreign-origin sibling checkout, neither with a worktree.
+	brokenDir := x.path("broken")
+	if err := os.MkdirAll(filepath.Join(brokenDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignDir := x.path("foreign")
+	runTestGit(t, "", "clone", "--quiet", x.url("p-2/other-other"), foreignDir)
+	runTestGit(t, foreignDir, "remote", "set-url", "origin", "file:///elsewhere/p-3/foreign-foreign")
+
+	newest := x.push("p-2/other-other", newFile(t))
+
+	if failures := x.sync.FetchAll(); failures != 0 {
+		t.Fatalf("FetchAll failures = %d, want 0", failures)
+	}
+	if got := x.head(x.path("other")); got != newest {
+		t.Errorf("other HEAD = %s, want %s", got, newest)
+	}
+	for _, slug := range []string{"broken", "foreign"} {
+		if n := x.sync.WarningCount("project:" + slug); n != 0 {
+			t.Errorf("unexpected lost-project warning for %s: %d", slug, n)
+		}
 	}
 }

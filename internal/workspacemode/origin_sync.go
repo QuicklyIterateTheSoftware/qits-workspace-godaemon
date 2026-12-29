@@ -80,6 +80,7 @@ type syncTarget struct {
 	origins   []string
 	where     string // unique among all projects
 	project   string // its slug, "" when it is not known
+	worktrees *AgentWorktrees
 }
 
 type failingHead struct {
@@ -346,11 +347,13 @@ func (s *OriginSync) guarded(what string, work func()) {
 
 // FetchAll runs `git fetch --prune origin` (branches + refs/origin-tags/*) in the
 // base clone, every submodule, and every agent-local submodule checkout. So it does for each other
-// project in which an agent has a worktree.
+// project in which an agent has a worktree, and when standing agents are active, for every other
+// usable project checkout below bases.
 func (s *OriginSync) FetchAll() int {
 	s.worktrees.GuardOthers()
+	standing := len(s.getStandingAgents()) > 0
 	var targets []syncTarget
-	for _, w := range s.inUse() {
+	for _, w := range s.projectsToFetch(standing) {
 		for _, repo := range w.Repositories() {
 			targets = append(targets, repoTarget(w, repo))
 		}
@@ -408,7 +411,18 @@ func (s *OriginSync) PushCycle() []AgentBranchPushed {
 
 // inUse is the workspace's own project and the others in which an agent has a worktree.
 func (s *OriginSync) inUse() []*AgentWorktrees {
-	projects, lost := s.projects.inUse()
+	return s.reportProjects(s.projects.inUse)
+}
+
+func (s *OriginSync) projectsToFetch(standing bool) []*AgentWorktrees {
+	if standing {
+		return s.reportProjects(s.projects.all)
+	}
+	return s.reportProjects(s.projects.inUse)
+}
+
+func (s *OriginSync) reportProjects(fn func() ([]*AgentWorktrees, map[string]error)) []*AgentWorktrees {
+	projects, lost := fn()
 	for slug, err := range lost {
 		if s.warnDue("project:"+slug, err.Error()) {
 			s.logger.Warn("an agent has a worktree of a project whose checkout cannot be used; nothing is pushed from it",
@@ -824,6 +838,7 @@ func repoTarget(w *AgentWorktrees, repo Repo) syncTarget {
 		origins:   origins,
 		where:     whereIn(w, where),
 		project:   w.project,
+		worktrees: w,
 	}
 }
 
@@ -1049,7 +1064,11 @@ func failureBackoff(failures int) time.Duration {
 }
 
 func (s *OriginSync) isBaseRepoTarget(target syncTarget) bool {
-	baseAbs, _ := filepath.Abs(s.worktrees.Base())
+	w := target.worktrees
+	if w == nil {
+		w = s.worktrees
+	}
+	baseAbs, _ := filepath.Abs(w.Base())
 	dirAbs, _ := filepath.Abs(target.dir)
 	return dirAbs == baseAbs || strings.HasPrefix(dirAbs, baseAbs+string(filepath.Separator))
 }
@@ -1075,6 +1094,26 @@ func (s *OriginSync) fastForwardIfCleanDefaultBranch(target syncTarget) {
 	s.initNewSubmodules(target)
 }
 
+func provisionEnvForTarget(gitBase string, baseEnv ProvisionEnv, target syncTarget) (ProvisionEnv, bool) {
+	if target.worktrees == nil || !target.worktrees.other {
+		return baseEnv, true
+	}
+	gitBase = TrimTrailingSlash(strings.TrimSpace(gitBase))
+	if gitBase == "" {
+		return ProvisionEnv{}, false
+	}
+	origin := TrimTrailingSlash(strings.TrimSpace(target.originURL))
+	rest, below := strings.CutPrefix(origin, gitBase+"/")
+	project, name, named := strings.Cut(rest, "/")
+	if !below || !named || isJavaBlank(project) || isJavaBlank(name) || strings.Contains(name, "/") {
+		return ProvisionEnv{}, false
+	}
+	env := baseEnv
+	env.ProjectID = project
+	env.RepoName = name
+	return env, true
+}
+
 // initNewSubmodules initialises submodules that origin added after provisioning (qits-4346).
 // It uses the provisioner's own steps and never touches an initialised submodule.
 // It runs on every tick: with nothing missing it costs one git config read.
@@ -1084,12 +1123,16 @@ func (s *OriginSync) initNewSubmodules(target syncTarget) {
 	if gitBase == "" {
 		return
 	}
+	env, ok := provisionEnvForTarget(gitBase, s.provisionEnv, target)
+	if !ok {
+		return
+	}
 	dir, err := filepath.Abs(target.dir)
 	if err != nil {
 		return
 	}
 	var problems []string
-	initialised, failed := MaterializeMissingSubmodules(gitBase, s.provisionEnv, dir, func(m Message) {
+	initialised, failed := MaterializeMissingSubmodules(gitBase, env, dir, func(m Message) {
 		if l, ok := m.(DaemonLog); ok && V(l.Level) == "WARN" {
 			problems = append(problems, V(l.Message))
 		}
@@ -1104,7 +1147,11 @@ func (s *OriginSync) initNewSubmodules(target syncTarget) {
 		s.cleared(subject)
 	}
 	if initialised > 0 {
-		s.worktrees.InstallGuards()
+		w := target.worktrees
+		if w == nil {
+			w = s.worktrees
+		}
+		w.InstallGuards()
 	}
 }
 

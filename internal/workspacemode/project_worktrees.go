@@ -273,6 +273,40 @@ func (p *ProjectWorktrees) inUse() (projects []*AgentWorktrees, lost map[string]
 	return projects, lost
 }
 
+// all has inUse first, then each other usable project checkout below bases.
+// lost reports only projects in which an agent has a worktree whose checkout cannot be used.
+func (p *ProjectWorktrees) all() (projects []*AgentWorktrees, lost map[string]error) {
+	projects, lost = p.inUse()
+	if p.bases == "" {
+		return projects, lost
+	}
+	seen := make(map[string]bool, len(projects))
+	for _, w := range projects {
+		seen[filepath.Clean(w.Base())] = true
+	}
+	var slugs []string
+	for _, dir := range filledCheckouts(p.bases) {
+		if seen[filepath.Clean(dir)] {
+			continue
+		}
+		slug := filepath.Base(dir)
+		if p.isOwn(slug) {
+			continue
+		}
+		if _, failed := lost[slug]; failed {
+			continue
+		}
+		slugs = append(slugs, slug)
+	}
+	slices.Sort(slugs)
+	for _, slug := range slices.Compact(slugs) {
+		if w, err := p.other(slug); err == nil {
+			projects = append(projects, w)
+		}
+	}
+	return projects, lost
+}
+
 func (p *ProjectWorktrees) lockOf(agentID string) *sync.RWMutex {
 	p.mu.Lock()
 	defer p.mu.Unlock()
