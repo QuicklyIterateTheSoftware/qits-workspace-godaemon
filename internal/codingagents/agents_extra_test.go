@@ -48,6 +48,7 @@ func TestClaudeCodeAgentAdditionalBranches(t *testing.T) {
 		"http://example/mcp2",
 		"my-mcp",
 		"footerLinksRegexes",
+		`"https://qits.example.eu/work/detail/{key}"`,
 	} {
 		if !strings.Contains(startSpec.Script, want) {
 			t.Fatalf("missing %q in script: %s", want, startSpec.Script)

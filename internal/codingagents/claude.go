@@ -629,7 +629,7 @@ func (a *ClaudeCodeAgent) withWorkLinks(settings *orderedObject) {
 			footer = append(footer, newOrderedObject().
 				set("type", "regex").
 				set("pattern", `(?<![\w/.-])(?<key>`+EscapeJSRegex(slug)+`-\d+)(?![\w-])`).
-				set("url", "https://qits."+a.platformDomain+"/projects/"+slug+"/work/detail/{key}").
+				set("url", "https://qits."+a.platformDomain+"/work/detail/{key}").
 				set("label", "{key}"))
 		}
 		settings.set("footerLinksRegexes", footer)
