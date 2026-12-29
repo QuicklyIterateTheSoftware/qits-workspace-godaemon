@@ -389,7 +389,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 		return commands.Command{}, err
 	}
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
-	pinned.DenyPrompts = req.DenyPrompts
+	pinned.DenyPrompts = req.DenyPrompts || agentType == apigen.AgentTypeClaude // qits-5903
 	entityKey := s.rememberEntity(req)
 	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.AgentConfigDir, req.Environment, entityKey)
 	if err != nil {
@@ -516,7 +516,7 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 		return commands.Command{}, err
 	}
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
-	pinned.DenyPrompts = req.DenyPrompts
+	pinned.DenyPrompts = req.DenyPrompts || agentType == apigen.AgentTypeClaude // qits-5903
 	cfg := s.configurationFor(surface)
 	// All that is said first is one launch prompt: text typed while the harness starts can be cut.
 	prompt := strings.Join(s.openingTurns(cfg, req), "\n\n")

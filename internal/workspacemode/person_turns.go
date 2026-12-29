@@ -431,8 +431,7 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		}
 		return
 	case "PostToolBatch", "SubagentStop":
-		_, asked := p.asking[hook.AgentID]
-		p.shown.toolsEnded(hook.AgentID, asked)
+		p.shown.toolsEnded(hook.AgentID)
 		r.askedLocked(p, commandID, hook.AgentID)
 		if hook.Event == "PostToolBatch" && claude && p.goesOn(hook.AgentID) {
 			r.recordTurnStartLocked(agent, commandID, hook)
@@ -448,19 +447,11 @@ func (r *AgentRuntime) observePersonLocked(agent *runtimeAgent, commandID string
 		if hook.Notification != "permission_prompt" && hook.Notification != "elicitation_dialog" {
 			return
 		}
-		// Where the harness denies its questions, no hook names the conversation of a dialog that comes. An
-		// announced call is no likelier to have it than any other, so its end says nothing (qits-5604).
-		anyone := len(p.asking) == 0 || !agent.adhoc && deniesPrompts(agent.surface)
-		p.shown.notified(anyone)
-		if p.dialogOpen() {
-			return
-		}
-		if anyone {
+		// No hook names the conversation of a dialog that a Notification tells of. An announced call is no
+		// likelier to have it than any other, so its end says nothing (qits-5604).
+		p.shown.notified()
+		if !p.dialogOpen() {
 			p.dialog, p.before = true, r.inputLineLocked(p, commandID)
-			return
-		}
-		for id := range p.asking {
-			r.asksLocked(p, commandID, id, true)
 		}
 		return
 	case "SessionStart":

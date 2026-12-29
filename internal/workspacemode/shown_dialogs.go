@@ -9,9 +9,8 @@ type shownDialogs struct {
 	opened map[string]time.Time // by conversation, those that a PermissionRequest told of
 
 	// notice is when a Notification told of a dialog that opened does not have. It does not say whose the
-	// dialog is. anyone: it may be of a conversation that announced no call.
+	// dialog is.
 	notice time.Time
-	anyone bool
 	// notMain: the main conversation has begun or ended a turn since, which it cannot in a dialog.
 	notMain bool
 
@@ -40,15 +39,15 @@ func (d *shownDialogs) named(id string) {
 }
 
 // notified takes in the Notification of a dialog. Beside one that is known it is taken for that one's.
-func (d *shownDialogs) notified(anyone bool) {
+func (d *shownDialogs) notified() {
 	if d.since().IsZero() {
-		d.notice, d.anyone, d.notMain = time.Now(), anyone, false
+		d.notice, d.notMain = time.Now(), false
 	}
 }
 
-// toolsEnded: the calls of the conversation id have ended. asked: one of them was announced.
-func (d *shownDialogs) toolsEnded(id string, asked bool) {
-	if (asked || d.anyone) && (id != "" || !d.notMain) {
+// toolsEnded: the calls of the conversation id have ended.
+func (d *shownDialogs) toolsEnded(id string) {
+	if id != "" || !d.notMain {
 		d.notice = time.Time{}
 	}
 }

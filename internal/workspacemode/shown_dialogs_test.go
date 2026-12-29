@@ -219,40 +219,31 @@ func TestDialogsOfSeveralSubagents(t *testing.T) {
 	})
 }
 
-// A call was announced, and the Notification may be of it or, where nothing names a dialog, of another.
+// A call was announced, but nothing names the dialog, so the Notification may be of another.
 func TestWhoseANotifiedDialogMayBe(t *testing.T) {
-	for _, tc := range []struct {
-		surface apigen.AgentSurface
-		ends    bool
-	}{{watched, false}, {unwatched, true}} {
-		s := newDialogFrames(t, tc.surface)
-		s.hook("PreToolUse", `"agent_id":"a","tool_name":"mcp__x__y"`)
-		s.hook("Notification", asksDialog)
-		since := s.open()
-		s.hook("PostToolBatch", subB)
-		if !tc.ends {
-			s.stays(since)
-			s.hook("PostToolBatch", subA)
-		}
-		s.none()
-	}
+	s := newDialogFrames(t, watched)
+	s.hook("PreToolUse", `"agent_id":"a","tool_name":"mcp__x__y"`)
+	s.hook("Notification", asksDialog)
+	s.open()
+	s.hook("PostToolBatch", subB)
+	s.none()
 }
 
 // Once the platform's text is no longer held, no frame tells of a dialog.
 func TestADialogIsNotTakenForOpenLongerThanTheTextIsHeld(t *testing.T) {
-	for surface, end := range map[apigen.AgentSurface]string{watched: beside, unwatched: nothingLeft} {
+	for _, surface := range []apigen.AgentSurface{watched, unwatched} {
 		s := newDialogFrames(t, surface)
 		s.hook("PreToolUse", `"tool_name":"mcp__x__y"`)
 		s.hook("Notification", asksDialog)
 		s.open()
-		s.hook("Stop", end)
+		s.hook("Stop", nothingLeft)
 		s.none()
 		s.typed("m1")
 	}
 }
 
-// A dialog is open, and a call of another conversation that was announced ends beside it (qits-5604). Where the
-// harness denies its questions nothing says whose the dialog is, so the text is held until it has ended for certain.
+// A dialog is open, and a call of another conversation that was announced ends beside it (qits-5604).
+// Nothing says whose the dialog is, so the text is held until it has ended for certain.
 func TestACallThatEndsBesideANotifiedDialog(t *testing.T) {
 	const call = `"tool_name":"mcp__x__y"`
 	calls := map[string]struct{ asks, event, body string }{
@@ -291,15 +282,15 @@ func TestACallThatEndsBesideANotifiedDialog(t *testing.T) {
 		}
 		t.Run(name+", desk", func(t *testing.T) {
 			t.Parallel()
-			beside(t, watched, false).typed("m1")
+			beside(t, watched, false).wantDialog()
 		})
 		t.Run(name+", ad-hoc", func(t *testing.T) {
 			t.Parallel()
 			s := beside(t, unwatched, true)
 			s.rt.mu.Lock()
 			defer s.rt.mu.Unlock()
-			if s.rt.agents["one"].person.asks() {
-				t.Error("the dialog is still open")
+			if !s.rt.agents["one"].person.asks() {
+				t.Error("the dialog has ended")
 			}
 		})
 	}
