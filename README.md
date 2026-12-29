@@ -574,12 +574,16 @@ The message stays `TAKEN` for qits-workspaces, and later ones do not wait for it
   person does after taking a prompt back hangs beside it, also where no hook tells of it, as with a shell line (`! ls`) or
   a `/rename`. So any later answer does not count, and neither does the `No response requested.` of a `/branch`.
 - **Only the first prompt of a conversation is different:** when it is taken back, the next one still hangs below it. So
-  there the next prompt or shell line ends what belongs to the message.
+  there the next prompt or shell line ends what belongs to the message. The unopened state is carried across repeated
+  take-backs until an answer appears (qits-5831).
 - Prompts that waited in Claude Code's queue begin one turn together. Each has its own `promptId` in the file, and the
   hooks name only the last one. So the turn of a message is that of the last prompt in the chain before the answer. A
   hook with that `prompt_id` is a prompt that waits behind the running turn, and it gets nothing.
 - A message that is not in the file was taken back while its own hook ran. It counts as read only when its prompt was
-  answered, or when it had waited in the queue and any answer follows: then the person took it out there.
+  answered, or when it had waited in the queue and an answer follows after it left the queue (not before or while it
+  was still queued, qits-5831): then the person took it out there.
+- One message is given again at most 5 times; on the next take-back it is dropped with a `WARN` (`taken_back_limit`),
+  bounding any unknown transcript form (qits-5831).
 - Claude Code writes the file up to 80 ms late, and the hook of a background task can be faster than the answer before
   it. So a `Stop` with the message's `prompt_id` counts as an answer too, and before a message is given the file is read
   once more after 300 ms.

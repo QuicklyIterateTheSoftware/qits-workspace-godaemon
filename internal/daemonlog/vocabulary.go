@@ -38,6 +38,7 @@ const (
 	SessionLost          Reason = "session_lost"
 	StreamRefused        Reason = "stream_refused"
 	SubmoduleInvalid     Reason = "submodule_invalid"
+	TakenBackLimit       Reason = "taken_back_limit"
 	Timeout              Reason = "timeout"
 	TranscriptBehind     Reason = "transcript_behind"
 	TranscriptUnfinished Reason = "transcript_unfinished"

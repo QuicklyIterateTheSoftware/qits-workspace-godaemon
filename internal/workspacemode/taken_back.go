@@ -20,6 +20,9 @@ import (
 const (
 	// maxTakenKept is how many messages an agent keeps until an answer is seen behind them.
 	maxTakenKept = 20
+	// maxTakenBackGives is how many times one message may be given again through a hook answer before it is
+	// dropped with a warning (qits-5831).
+	maxTakenBackGives = 5
 	// takenBackSettle is how long the session file has to stay as it is before a message counts as taken
 	// back: Claude Code writes it with a delay, and a hook can be faster than the answer before it.
 	takenBackSettle = 300 * time.Millisecond
@@ -38,6 +41,8 @@ type takenMessage struct {
 	offset    int64
 	promptID  string // what the hook of the prompt that had it told
 	owed      bool   // it was taken back, and no prompt could give it yet
+	unopened  bool   // no answer existed in file before offset
+	given     int    // how many times a hook answer has already given it again
 
 	// The entry that has the whole text, for one that is too long for the answer to a hook.
 	wholeIn, wholeUUID string
@@ -56,6 +61,7 @@ func (a *runtimeAgent) keepTaken(m *agentMessage, commandID, promptID string) {
 	if h := a.hooksOf(commandID); promptID != "" && h.file != "" && h.file != m.file { // such as a /clear since it was typed
 		t.file, t.offset = h.file, h.from
 	}
+	t.unopened = t.offset == 0
 	a.taken = append(a.taken, t)
 	if over := len(a.taken) - maxTakenKept; over > 0 {
 		a.taken = slices.Delete(a.taken, 0, over)
@@ -75,6 +81,9 @@ type takenLook struct {
 	message *takenMessage
 	was     takenMessage // when the look began
 	verdict takenVerdict
+	from    int64 // offset read in the present session file when it differs from was.file
+	opened  bool  // an answer appeared in the present session file after the look's offset
+	first   bool  // the found entry in the present session file belongs to the unopened start
 	// The entry with the whole text, "" for none.
 	wholeIn, wholeUUID string
 }
@@ -94,9 +103,12 @@ func (r *AgentRuntime) lookTakenBack(messages []takenLook, now string, from int6
 	looks := make([]takenLook, 0, len(messages))
 	for _, look := range messages {
 		t := look.was
-		file, fate := t.file, r.lookBack(t.file, t.offset, t.text, t.wholeUUID)
+		file, fate := t.file, r.lookBack(t.file, t.offset, t.text, t.wholeUUID, t.unopened)
+		look.from, look.opened, look.first = from, fate.Opened, fate.First
 		if now != file { // the session goes on in another file, such as after a /clear
-			if there := r.lookBack(now, from, t.text, t.wholeUUID); there.Found {
+			there := r.lookBack(now, from, t.text, t.wholeUUID, from == 0)
+			look.opened, look.first = there.Opened, there.First
+			if there.Found {
 				file, fate = now, there
 			} else if !fate.Found {
 				fate.Answered = fate.Answered || there.Answered
@@ -137,7 +149,7 @@ func (t takenMessage) verdictOf(fate transcript.Fate, promptID, stopped string) 
 		return takenBack
 	case fate.Answered:
 		return takenHeard
-	case had == stopped:
+	case had == stopped && !fate.Waited:
 		return takenUnsure
 	}
 	return takenBack
@@ -163,6 +175,12 @@ func (r *AgentRuntime) takenBackLocked(agent *runtimeAgent, commandID string, ho
 		if look.verdict != takenBack {
 			continue
 		}
+		if t.given >= maxTakenBackGives {
+			r.logger.Warn("a taken-back message reached the limit of times it is given again; dropping it",
+				"reason", daemonlog.TakenBackLimit, "agentId", agent.agentID, "commandId", commandID, "messageId", t.id, "count", t.given)
+			agent.taken = slices.DeleteFunc(agent.taken, func(one *takenMessage) bool { return one == t })
+			continue
+		}
 		t.owed = true
 		if !gives || transcript.ContainsText(hook.Prompt, t.text) {
 			continue
@@ -184,7 +202,13 @@ func (r *AgentRuntime) takenBackLocked(agent *runtimeAgent, commandID string, ho
 		}
 		r.logger.Info("a message was taken back before it was read; the answer to a hook gives it",
 			"agentId", agent.agentID, "commandId", commandID, "messageId", t.id)
+		if now == t.file {
+			t.unopened = (t.unopened || look.first) && !look.opened
+		} else {
+			t.unopened = size == 0 || ((look.from == 0 || look.first) && !look.opened)
+		}
 		t.file, t.offset, t.promptID, t.owed = now, size, hook.PromptID, false
+		t.given++
 		given = append(given, t)
 	}
 	switch len(given) {

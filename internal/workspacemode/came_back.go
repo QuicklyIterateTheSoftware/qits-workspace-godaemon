@@ -300,7 +300,7 @@ func (r *AgentRuntime) oweOpeningLocked(agent *runtimeAgent, p *lastPrompt) {
 		return // its own hook is still on the way
 	}
 	agent.taken = append(agent.taken, &takenMessage{text: p.text, told: p.at, commandID: p.commandID,
-		file: p.file, offset: p.offset, promptID: p.promptID})
+		file: p.file, offset: p.offset, promptID: p.promptID, unopened: p.offset == 0})
 }
 
 // ownMarkLocked reports whether the draft mark is the daemon's own, and no key was pressed since.
@@ -335,10 +335,10 @@ func (r *AgentRuntime) lookCameBackLocked(agent *runtimeAgent, commandID string)
 		p := b.prompt
 		file, offset, text, escaped, late := p.file, p.offset, p.text, b.escaped, b.late
 		r.mu.Unlock()
-		fate := r.lookBack(file, offset, text, "")
+		fate := r.lookBack(file, offset, text, "", false)
 		stayed := fate.Found && fate.Answered
 		if !fate.Found && !fate.Queued && !late { // the file has a command of the person in other words
-			stayed = r.lookBack(file, escaped, text, "").Answered
+			stayed = r.lookBack(file, escaped, text, "", false).Answered
 		}
 		r.mu.Lock()
 		// Behind a later prompt it can be that one's answer.

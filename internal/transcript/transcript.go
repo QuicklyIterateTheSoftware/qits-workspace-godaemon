@@ -58,53 +58,67 @@ func parsePrompt(line string) (text, ts string, ok bool) {
 	return "", "", false
 }
 
-func harnessQueued(lines []string, wanted func(prompt string) bool) bool {
-	var queue []string
-	drop := func(i int) { queue = append(queue[:i], queue[i+1:]...) }
-	for _, line := range lines {
-		entry := ParseLine(line)
-		if entry == nil {
-			continue
+type queueState struct {
+	queue []string
+}
+
+// apply updates the queue from one transcript line, returning the enqueued content and true on an enqueue.
+func (q *queueState) apply(line string) (enqueued string, ok bool) {
+	entry := ParseLine(line)
+	if entry == nil {
+		return "", false
+	}
+	if t, _ := entry["type"].(string); t != "queue-operation" {
+		return "", false
+	}
+	op, _ := entry["operation"].(string)
+	content, _ := entry["content"].(string)
+	switch op {
+	case "enqueue":
+		q.queue = append(q.queue, content)
+		return content, true
+	case "dequeue":
+		if len(q.queue) > 0 {
+			q.queue = q.queue[1:]
 		}
-		if t, _ := entry["type"].(string); t != "queue-operation" {
-			continue
+	case "popAll", "clear":
+		q.queue = nil
+	case "remove":
+		if content == "" {
+			return "", false
 		}
-		op, _ := entry["operation"].(string)
-		content, _ := entry["content"].(string)
-		switch op {
-		case "enqueue":
-			queue = append(queue, content)
-		case "dequeue":
-			if len(queue) > 0 {
-				queue = queue[1:]
+		idx := -1
+		for i, one := range q.queue {
+			if one == content {
+				idx = i
+				break
 			}
-		case "popAll", "clear":
-			queue = nil
-		case "remove":
-			if content == "" {
-				continue
-			}
-			idx := -1
-			for i, q := range queue {
-				if q == content {
+		}
+		if idx < 0 {
+			for i, one := range q.queue {
+				if strings.Contains(one, content) || strings.Contains(content, one) {
 					idx = i
 					break
 				}
 			}
-			if idx < 0 {
-				for i, q := range queue {
-					if strings.Contains(q, content) || strings.Contains(content, q) {
-						idx = i
-						break
-					}
-				}
-			}
-			if idx >= 0 {
-				drop(idx)
-			}
+		}
+		if idx >= 0 {
+			q.queue = append(q.queue[:idx], q.queue[idx+1:]...)
 		}
 	}
-	return slices.ContainsFunc(queue, wanted)
+	return "", false
+}
+
+func (q *queueState) has(wanted func(prompt string) bool) bool {
+	return slices.ContainsFunc(q.queue, wanted)
+}
+
+func harnessQueued(lines []string, wanted func(prompt string) bool) bool {
+	var q queueState
+	for _, line := range lines {
+		q.apply(line)
+	}
+	return q.has(wanted)
 }
 
 // IsPromptContent reports whether a user line's content is a prompt, not a tool result.

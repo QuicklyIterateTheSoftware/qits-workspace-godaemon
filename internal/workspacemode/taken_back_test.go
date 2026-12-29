@@ -407,6 +407,84 @@ func TestATakenBackMessageGoesWithTheNextPrompt(t *testing.T) {
 			s.gets("p3")
 		})
 	}
+	t.Run("the first prompt of a session, taken back twice, then a shell line", func(t *testing.T) {
+		s := newTakenSession(t)
+		s.typed("m1", "p1", "notice")
+		s.gets("p2", "notice")
+		s.shell("b1")
+		s.answered("b1")
+		s.gets("p3", "notice")
+		s.answered("p3")
+		s.gets("p4")
+	})
+	t.Run("the first prompt of a session, taken back three times, then a shell line", func(t *testing.T) {
+		s := newTakenSession(t)
+		s.typed("m1", "p1", "notice")
+		s.gets("p2", "notice")
+		s.gets("p3", "notice")
+		s.shell("b1")
+		s.answered("b1")
+		s.gets("p4", "notice")
+		s.answered("p4")
+		s.gets("p5")
+	})
+	t.Run("the first prompt of a session, answered on second prompt, then a shell line", func(t *testing.T) {
+		s := newTakenSession(t)
+		s.typed("m1", "p1", "notice")
+		s.gets("p2", "notice")
+		s.answered("p2")
+		s.shell("b1")
+		s.answered("b1")
+		s.gets("p3")
+	})
+	for name, op := range map[string]string{"dequeue": "dequeue", "popAll": "popAll"} {
+		t.Run("waiting message stopped right after Stop ("+name+")", func(t *testing.T) {
+			s := newAnsweredSession(t)
+			s.say("m1", "notice", isTyped, "")
+			s.enters("p1", "long work")
+			s.submits("p1", "notice")
+			s.queues("enqueue", "notice")
+			s.answered("p1")
+			s.queues(op, "")
+			s.gets("p2", "notice")
+			s.answered("p2")
+			s.gets("p3")
+		})
+	}
+	t.Run("two waiting messages stopped right after Stop", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		s.rt.mu.Lock()
+		s.rt.agents["one"].adhoc = false
+		s.rt.mu.Unlock()
+		s.enters("p1", "long work")
+		s.say("m1", "first", isTyped, "")
+		s.submits("p1", "first")
+		s.queues("enqueue", "first")
+		s.say("m2", "second", isTyped, "")
+		s.submits("p1", "second")
+		s.queues("enqueue", "second")
+		s.answered("p1")
+		s.queues("dequeue", "")
+		s.queues("dequeue", "")
+		s.gets("p2", "first", "second")
+		s.answered("p2")
+		s.gets("p3")
+	})
+	t.Run("waiting message answered in its own turn is not given again", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		s.rt.mu.Lock()
+		s.rt.agents["one"].adhoc = false
+		s.rt.mu.Unlock()
+		s.enters("p1", "long work")
+		s.say("m1", "notice", isTyped, "")
+		s.submits("p1", "notice")
+		s.queues("enqueue", "notice")
+		s.answered("p1")
+		s.queues("dequeue", "")
+		s.prompt("p1b", "notice")
+		s.answered("p1b")
+		s.gets("p2")
+	})
 }
 
 func TestTheNoticeOfATakenBackMessage(t *testing.T) {
@@ -438,8 +516,8 @@ func TestWhatIsNotGivenAgain(t *testing.T) {
 		"ended with an error":           func(s *takenSession) { s.hook("StopFailure", `"prompt_id":"p1"`) },
 		"the file is a moment late": func(s *takenSession) {
 			look, looks, first := s.rt.lookBack, 0, time.Time{}
-			s.rt.lookBack = func(path string, offset int64, text, mark string) transcript.Fate {
-				fate := look(path, offset, text, mark)
+			s.rt.lookBack = func(path string, offset int64, text, mark string, unopened bool) transcript.Fate {
+				fate := look(path, offset, text, mark, unopened)
 				switch looks++; looks {
 				case 1:
 					first = time.Now()
@@ -846,10 +924,10 @@ func TestAHookIsAnsweredWhileTheLookForATakenBackMessageHangs(t *testing.T) {
 	s.typed("m1", "p1", "notice")
 	look, release := s.rt.lookBack, make(chan struct{})
 	var looks atomic.Int32
-	s.rt.lookBack = func(path string, offset int64, text, mark string) transcript.Fate {
+	s.rt.lookBack = func(path string, offset int64, text, mark string, unopened bool) transcript.Fate {
 		looks.Add(1)
 		<-release
-		return look(path, offset, text, mark)
+		return look(path, offset, text, mark, unopened)
 	}
 	for range 2 {
 		began := time.Now()
@@ -898,4 +976,99 @@ func TestOnlyTheLastTakenMessagesAreKept(t *testing.T) {
 	if got := agent.taken; len(got) != maxTakenKept || got[0].id != "2" || got[len(got)-1].id != "again" {
 		t.Fatalf("%d, from %s to %s", len(got), got[0].id, got[len(got)-1].id)
 	}
+}
+
+func TestATakenBackMessageIsGivenAgainAtMostMaxTimes(t *testing.T) {
+	t.Run("repeated take-backs", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		s.typed("m1", "p1", "notice")
+		for i := range maxTakenBackGives {
+			s.gets(fmt.Sprintf("p%d", i+2), "notice")
+		}
+		s.gets(fmt.Sprintf("p%d", maxTakenBackGives+2))
+		if left := s.kept(); left != 0 {
+			t.Fatalf("%d messages kept", left)
+		}
+		s.gets(fmt.Sprintf("p%d", maxTakenBackGives+3))
+		log := s.log.String()
+		want := fmt.Sprintf("level=WARN msg=\"a taken-back message reached the limit of times it is given again; dropping it\" reason=taken_back_limit agentId=one commandId=%s messageId=m1 count=%d", s.id, maxTakenBackGives)
+		if strings.Count(log, "reason=taken_back_limit") != 1 || !strings.Contains(log, want) || strings.Contains(log, "notice") {
+			t.Fatal(log)
+		}
+	})
+	t.Run("unknown transcript format with parentUuid renamed", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		renameParent := func() {
+			raw, err := os.ReadFile(s.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for line := range strings.Lines(string(raw)) {
+				var entry map[string]any
+				if json.Unmarshal([]byte(line), &entry) != nil {
+					out = append(out, line)
+					continue
+				}
+				if p, ok := entry["parentUuid"]; ok {
+					entry["parent"] = p
+					delete(entry, "parentUuid")
+				}
+				b, _ := json.Marshal(entry)
+				out = append(out, string(b)+"\n")
+			}
+			if err := os.WriteFile(s.file, []byte(strings.Join(out, "")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		renameParent()
+		s.say("m1", "notice", isTyped, "")
+		s.submits("p1", "notice")
+		s.prompt("p1", "notice")
+		s.answer()
+		renameParent()
+		s.stops("p1")
+		given := 0
+		for i := 2; i < 20; i++ {
+			id := fmt.Sprintf("p%d", i)
+			c, _ := s.submits(id, nextText)
+			if strings.Contains(c, "notice") {
+				given++
+			}
+			s.prompt(id, nextText)
+			if c != "" {
+				s.adds(c)
+			}
+			s.answer()
+			renameParent()
+			s.stops(id)
+		}
+		if given != maxTakenBackGives {
+			t.Fatalf("given %d times, want %d", given, maxTakenBackGives)
+		}
+		if left := s.kept(); left != 0 {
+			t.Fatalf("%d messages kept", left)
+		}
+		log := s.log.String()
+		if strings.Count(log, "reason=taken_back_limit") != 1 || !strings.Contains(log, fmt.Sprintf("count=%d", maxTakenBackGives)) || strings.Contains(log, "notice") {
+			t.Fatal(log)
+		}
+	})
+	t.Run("answered on last allowed give emits no warning", func(t *testing.T) {
+		s := newAnsweredSession(t)
+		s.typed("m1", "p1", "notice")
+		last := ""
+		for i := range maxTakenBackGives {
+			last = fmt.Sprintf("p%d", i+2)
+			s.gets(last, "notice")
+		}
+		s.answered(last)
+		s.gets(fmt.Sprintf("p%d", maxTakenBackGives+2))
+		if left := s.kept(); left != 0 {
+			t.Fatalf("%d messages kept", left)
+		}
+		if log := s.log.String(); strings.Contains(log, "level=WARN") || strings.Contains(log, "taken_back_limit") {
+			t.Fatal(log)
+		}
+	})
 }

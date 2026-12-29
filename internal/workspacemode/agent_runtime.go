@@ -301,7 +301,7 @@ type AgentRuntime struct {
 
 	messagePatience       time.Duration
 	promptLines           func(path string, offset int64) []string
-	lookBack              func(path string, offset int64, text, mark string) transcript.Fate
+	lookBack              func(path string, offset int64, text, mark string, unopened bool) transcript.Fate
 	restSettle            time.Duration
 	interruptPollInterval time.Duration
 	interruptSettle       time.Duration

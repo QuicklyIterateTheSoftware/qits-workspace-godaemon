@@ -472,6 +472,18 @@ func TestRealClaude(t *testing.T) {
 		"/compact":                               {false, func(s *realSession) { takenBack(s); s.command("/compact", 4000) }, once},
 		"a shell line":                           {false, func(s *realSession) { takenBack(s); s.shell() }, once},
 		"the first prompt, a shell line":         {true, func(s *realSession) { takenBack(s); s.shell() }, once},
+		"the first prompt, taken back twice, a shell line": {true, func(s *realSession) {
+			takenBack(s)
+			s.answers("hold")
+			before := s.asked()
+			s.person()
+			s.until(6*time.Second, func() bool { return s.asked() > before })
+			pause(500)
+			s.escapes()
+			s.wipes()
+			s.answers("fast")
+			s.shell()
+		}, once},
 		"the first after a /clear, a shell line": {false, func(s *realSession) { s.command("/clear", 2500); takenBack(s); s.shell() }, once},
 		"answered, a shell line":                 {true, func(s *realSession) { s.takes(m1, "fast"); s.shell() }, once},
 		"/rename and /branch":                    {false, func(s *realSession) { takenBack(s); renamedAndBranched(s) }, once},
@@ -498,6 +510,27 @@ func TestRealClaude(t *testing.T) {
 			s.wipes()
 			s.answers("fast")
 		}, map[string]int{m1: 1, m2: 1}},
+		"waiting message, Ctrl-C right after Stop": {false, func(s *realSession) {
+			s.asWork()
+			s.answers("slow2500")
+			s.person()
+			pause(900)
+			s.platform(m1, 2*time.Second)
+			s.answers("hold")
+			stops := strings.Count(s.traced(), "hook Stop")
+			for began := time.Now(); time.Since(began) < 6*time.Second && strings.Count(s.traced(), "hook Stop") == stops; {
+				pause(2)
+			}
+			pause(20)
+			s.presses("\x03")
+			pause(1200)
+			for range 3 {
+				s.wipes()
+				s.presses("\x7f")
+				pause(100)
+			}
+			s.answers("fast")
+		}, once},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
