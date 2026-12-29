@@ -593,8 +593,8 @@ func TestCovOSAgentLocalSubmodulesAndInBaseModules(t *testing.T) {
 		t.Fatalf("expected 0 pushes when sub on default branch, got %+v", got)
 	}
 
-	// Unresolvable URL warning in walkAgentLocal.
-	mustGit(t, agentDir, "config", "--file", filepath.Join(agentDir, ".gitmodules"), "submodule.sub.url", "../../../../escape.git")
+	// Unresolvable URL warning in walkAgentLocal. It leaves the root, however deep TMPDIR is (qits-5898).
+	mustGit(t, agentDir, "config", "--file", filepath.Join(agentDir, ".gitmodules"), "submodule.sub.url", strings.Repeat("../", 64)+"escape.git")
 	if targets := s.agentLocalTargets(wt, "agent-1"); len(targets) != 0 {
 		t.Fatalf("expected 0 targets for unresolvable url, got %+v", targets)
 	}
