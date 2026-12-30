@@ -372,6 +372,36 @@ of one project on one machine. qits-workspaces carries the files to the project'
   sends `workspaceChanged` with the topic `memory`; without a connection it sends it later. A change in the last
   seconds before the daemon stops is not told.
 
+## The placeholders of qits-egress on the credential volume (qits-5828)
+
+`/claude-home` is one volume for all agents of a node, and it holds no real login: qits-egress has it, and the files
+are placeholders. The runner of `qits-system` writes them, and so does the daemon (`internal/workspacemode/egress_placeholders.go`),
+in the same form byte for byte, so that the two never rewrite each other's. Both forms change only together.
+
+It works only with `QITS_EGRESS_PROXY` (from the image's hook), `QITS_TOKEN` and a domain. Without one of them it asks and writes
+nothing. It runs once before the first harness probe, and at each login check:
+`GET https://egress.qits.<domain>/egress/api/{claude,agy}-credential`, for at most 3 seconds.
+
+| `qits-egress` says | The login check |
+| --- | --- |
+| `held` and `usable` | heals the files, then the local probe decides |
+| none held, or not `usable` | with a real login in the file the local probe decides, else signed out |
+| nothing, or no 200 | the local probe decides; the harness is asked for again after 30 seconds |
+
+- **Written:** only a missing file, or a placeholder that somebody wrote over, and only in the first case of the table.
+  A placeholder of Antigravity is also written again when it names another account than qits-egress, or when the marker
+  `antigravity-oauth-token-unified-session` keeps `agy` from reading it.
+- **Never changed:** a file with any token that is not the placeholder, one that cannot be read or parsed, a link, and a whole
+  placeholder. A real `antigravity-oauth-token-unified` stays too; with its marker `agy` reads that one, so then nothing is written.
+  The logins of MCP servers beside Claude's placeholder are kept.
+- **How:** a new file comes by `link(2)`, which fails if somebody else was first. A replacement comes by a rename, if the
+  file is still the one that was read.
+- `.claude/.claude.json` and `.claude/settings.json` are made with the first-run keys when they are **missing**. In an existing
+  one nothing is changed, as every running Claude writes there; its missing keys are logged once.
+
+`QITS_LIVE_EGRESS=1 go test ./internal/workspacemode -run TestLiveEgressPlaceholders` asks the real qits-egress and has
+`claude` and `agy` accept the result, all in a temporary directory.
+
 ## Session names
 
 An ad-hoc agent's Claude session shows the work it has (`internal/workspacemode/session_name.go`,

@@ -47,6 +47,7 @@ const (
 	EnvEntityTitle                  = "QITS_WORKSPACE_DAEMON_ENTITY_TITLE"
 	EnvEntityStatus                 = "QITS_WORKSPACE_DAEMON_ENTITY_STATUS"
 	EnvQitsToken                    = "QITS_TOKEN"
+	EnvEgressProxy                  = "QITS_EGRESS_PROXY"
 	EnvClaudeMount                  = "QITS_WORKSPACE_CLAUDE_MOUNT"
 	EnvWorkspaceImageVersion        = "QITS_WORKSPACE_IMAGE_VERSION"
 	EnvAgentDefaultType             = "QITS_AGENT_DEFAULT_TYPE"
@@ -108,7 +109,11 @@ type Config struct {
 	BackgroundWorkGrace  time.Duration
 	AgentReadyTimeout    time.Duration
 
-	ClaudeMount                  string
+	ClaudeMount string
+	// EgressProxy and QitsToken: with both, the logins on ClaudeMount are placeholders of qits-egress (EgressPlaceholders).
+	EgressProxy string
+	QitsToken   string
+
 	AgentDefaultType             string
 	AgentActivityTrackingEnabled bool
 	TranscriptTailPollMS         int64
@@ -239,6 +244,8 @@ func LoadConfig(getenv func(string) string) Config {
 		BackgroundWorkGrace:          getDurationDefault(EnvBackgroundWorkGrace, DefaultBackgroundWorkGrace),
 		AgentReadyTimeout:            getDurationDefault(EnvAgentReadyTimeout, DefaultAgentReadyTimeout),
 		ClaudeMount:                  getStringDefault(EnvClaudeMount, DefaultClaudeMount),
+		EgressProxy:                  get(EnvEgressProxy),
+		QitsToken:                    get(EnvQitsToken),
 		AgentDefaultType:             get(EnvAgentDefaultType),
 		AgentActivityTrackingEnabled: getBoolDefault(EnvAgentActivityTrackingEnabled, DefaultAgentActivityTracking),
 		TranscriptTailPollMS:         getInt64Default(EnvAgentTranscriptTailPollMS, DefaultTranscriptTailPollMS),

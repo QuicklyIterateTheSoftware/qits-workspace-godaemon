@@ -29,6 +29,7 @@ type AgentAuthStatus struct {
 	processes     ProcessRunner
 	claudeMount   string
 	workspaceRoot string
+	askFirst      func(apigen.AgentType) string
 }
 
 // NewAgentAuthStatus constructs an AgentAuthStatus.
@@ -39,6 +40,10 @@ func NewAgentAuthStatus(processes ProcessRunner, claudeMount, workspaceRoot stri
 		workspaceRoot: workspaceRoot,
 	}
 }
+
+// AskFirst has each Check ask signedOut before it probes: a text says why the harness counts as signed out and what to
+// do, "" leaves it to the probe. It is set before the first Check.
+func (s *AgentAuthStatus) AskFirst(signedOut func(apigen.AgentType) string) { s.askFirst = signedOut }
 
 // IsLoggedIn reports whether agentType is signed in on the shared credential volume.
 func (s *AgentAuthStatus) IsLoggedIn(agentType apigen.AgentType) (bool, error) {
@@ -53,6 +58,11 @@ func (s *AgentAuthStatus) Check(agentType apigen.AgentType) (signedIn bool, deta
 		err = commands.NewCheckoutUnavailableError(
 			"No checkout at " + s.workspaceRoot + " — the self-provision did not complete.")
 		return false, "Could not be checked: " + err.Error(), err
+	}
+	if s.askFirst != nil {
+		if why := s.askFirst(agentType); why != "" {
+			return false, why, nil
+		}
 	}
 	why := "Nobody has signed in on the shared credential volume."
 	switch agentType {
