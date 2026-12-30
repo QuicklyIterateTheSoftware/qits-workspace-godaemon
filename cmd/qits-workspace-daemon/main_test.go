@@ -31,6 +31,8 @@ func TestSelectMode(t *testing.T) {
 		{"the project mode is gone", map[string]string{"QITS_AGENT_DAEMON_MODE": "project", "QITS_PROJECTS_DAEMON_URL": "wss://p"}, ""},
 		{"explicit workspace", map[string]string{"QITS_AGENT_DAEMON_MODE": "WORKSPACE", "QITS_PROJECTS_DAEMON_URL": "wss://p"}, "workspace"},
 		{"explicit workspaces plural", map[string]string{"QITS_AGENT_DAEMON_MODE": "workspaces"}, "workspace"},
+		{"sign-in", map[string]string{"QITS_AGENT_DAEMON_MODE": " Sign-In "}, "sign-in"},
+		{"sign-in beside a workspace", map[string]string{"QITS_AGENT_DAEMON_MODE": "sign-in", "QITS_WORKSPACE_DAEMON_URL": "wss://w"}, "sign-in"},
 		{"auto workspace", map[string]string{"QITS_WORKSPACE_DAEMON_URL": "wss://workspaces.qits.wohlben.eu/workspaces/daemon/1"}, "workspace"},
 		{"a workspace beside the old variable", map[string]string{"QITS_PROJECTS_DAEMON_URL": "wss://p", "QITS_WORKSPACE_DAEMON_URL": "wss://w"}, "workspace"},
 	}

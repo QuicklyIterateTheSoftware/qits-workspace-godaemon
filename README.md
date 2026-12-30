@@ -402,6 +402,21 @@ nothing. It runs once before the first harness probe, and at each login check:
 `QITS_LIVE_EGRESS=1 go test ./internal/workspacemode -run TestLiveEgressPlaceholders` asks the real qits-egress and has
 `claude` and `agy` accept the result, all in a temporary directory.
 
+## The sign-in mode (qits-5828)
+
+With `QITS_AGENT_DAEMON_MODE=sign-in` the daemon is no workspace: it signs in to one harness and ends (`internal/signinmode`).
+[docs/sign-in-socket.md](docs/sign-in-socket.md) is its contract with qits-workspaces: the variables, the frames and the exit codes.
+
+- **It touches no credential volume and exports no telemetry.** The CLI's home is a new directory of mode 0700 below `/tmp`. It is
+  removed on every way out, after all processes that the CLI started: the daemon is their subreaper, so none gets out of sight.
+- **The CLI gets its own few variables** (`commandOf`), not the daemon's: no token and no proxy. It dials the vendor directly, as in the
+  runner of `qits-system`, whose parsing code this is.
+- **The login, the code, the token and the sign-in URL are in no log line, error or detail.** So a log line here has constant words
+  and never what the CLI, the service or the network said. Only the `detail` of a failure quotes the CLI, through `scrubbed`.
+
+The tests use a fake service and fake CLIs. In a workspace on the image, a check without a login goes until `AWAITING_CODE` and then
+sends `cancel`: give the daemon a `ws://127.0.0.1:<port>/` address where a small server accepts the socket.
+
 ## Session names
 
 An ad-hoc agent's Claude session shows the work it has (`internal/workspacemode/session_name.go`,

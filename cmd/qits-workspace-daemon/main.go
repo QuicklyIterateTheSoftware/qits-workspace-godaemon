@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/editcheck"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/programs"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/signinmode"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/startup"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
@@ -27,17 +29,20 @@ const (
 	envWorkspaceURL = "QITS_WORKSPACE_DAEMON_URL"
 	shutdownGrace   = 10 * time.Second
 	modeWorkspace   = "workspace"
+	modeSignIn      = "sign-in"
 )
 
 // startRoot is where the start times are read below; tests have their own.
 var startRoot = "/"
 
-// selectMode answers modeWorkspace, or nothing for a daemon that idles: neither the mode nor the address is
+// selectMode answers modeWorkspace, modeSignIn, or nothing for a daemon that idles: neither the mode nor the address is
 // set. The project mode is gone (qits-4856), so its name and its variables count as nothing.
 func selectMode(getenv func(string) string) string {
 	switch strings.ToLower(strings.TrimSpace(getenv(envMode))) {
 	case modeWorkspace, "workspaces":
 		return modeWorkspace
+	case modeSignIn:
+		return modeSignIn
 	}
 	if strings.TrimSpace(getenv(envWorkspaceURL)) != "" {
 		return modeWorkspace
@@ -98,6 +103,9 @@ func newLogger(mode string, getenv func(string) string) (*slog.Logger, export) {
 
 func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
 	mode := selectMode(getenv)
+	if mode == modeSignIn {
+		return runSignIn(ctx, getenv, logger)
+	}
 	var out export
 	// qits-5438: read and removed before newLogger takes the environment, so nothing started inherits it.
 	var start startup.Times
@@ -138,6 +146,29 @@ func run(ctx context.Context, getenv func(string) string, logger *slog.Logger) i
 		return 1
 	}
 	return runRuntime(ctx, rt, modeWorkspace, logger)
+}
+
+// runSignIn has nothing of a workspace: no runtime, no telemetry, no start times, and it does not touch the credential
+// volume (qits-5828).
+func runSignIn(ctx context.Context, getenv func(string) string, logger *slog.Logger) int {
+	environ := os.Environ() // from before the token is gone, so that the log masks it
+	cfg, wrong := signinmode.Load(getenv, os.Unsetenv)
+	if logger == nil {
+		logger = daemonlog.New(os.Stdout, environ)
+		slog.SetDefault(logger)
+		log.SetOutput(io.Discard) // net/http can quote what a server sent
+	}
+	logger.Info("starting unified agent daemon",
+		"mode", modeSignIn, "version", buildinfo.Version, "buildTime", buildinfo.BuildTime)
+	if len(wrong) > 0 {
+		logger.Error("the variables of the sign-in mode are missing or wrong", "reason", daemonlog.ConfigInvalid, "configKeys", wrong)
+		return 2
+	}
+	// Whatever would end the daemon at once has to leave it the time to clear up: a closed stdout too.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
+	defer stop()
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	return signinmode.Run(ctx, cfg, logger)
 }
 
 func main() {

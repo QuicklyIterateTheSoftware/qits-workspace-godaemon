@@ -30,6 +30,9 @@ const testProgram = "QITS_TEST_PROGRAM"
 
 // TestMain makes the test binary the command, or a program, as it is called.
 func TestMain(m *testing.M) {
+	if os.Getenv(asDaemon) == "1" {
+		main()
+	}
 	if filepath.Base(os.Args[0]) == withtelemetry.Name {
 		main()
 		return
