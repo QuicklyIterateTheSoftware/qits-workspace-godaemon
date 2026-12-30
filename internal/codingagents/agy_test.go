@@ -21,7 +21,7 @@ import (
 )
 
 func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
-	if !slices.Equal(AllAgentTypes(), []apigen.AgentType{apigen.AgentTypeClaude, apigen.AgentTypeKimi, apigen.AgentTypeAgy}) {
+	if !slices.Equal(AllAgentTypes(), []apigen.AgentType{apigen.AgentTypeClaude, apigen.AgentTypeAgy}) {
 		t.Fatalf("unexpected AllAgentTypes: %v", AllAgentTypes())
 	}
 	parsed, ok := ParseAgentType("  agy ")
@@ -35,13 +35,13 @@ func TestAgyTypeFactoryAndCapabilitiesHelpers(t *testing.T) {
 	if _, ok := agent.(*AgyCodeAgent); !ok {
 		t.Fatalf("expected *AgyCodeAgent, got %T", agent)
 	}
-	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !UsesUUIDSessions(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) || !SupportsRemoteControl(apigen.AgentTypeAgy) {
-		t.Fatal("expected AGY to support HOME mount, effort, UUID sessions, local MCP, and remote control")
+	if !UsesHomeMount(apigen.AgentTypeAgy) || !SupportsEffort(apigen.AgentTypeAgy) || !SupportsLocalMcp(apigen.AgentTypeAgy) || !SupportsRemoteControl(apigen.AgentTypeAgy) {
+		t.Fatal("expected AGY to support HOME mount, effort, local MCP, and remote control")
 	}
 	if SupportsFork(apigen.AgentTypeAgy) || PinsSessionID(apigen.AgentTypeAgy) || SupportsRemoteControlNaming(apigen.AgentTypeAgy) {
 		t.Fatal("expected AGY not to support fork, pre-pinned session IDs, or Remote Control naming")
 	}
-	if !NamedOnlyByRename(apigen.AgentTypeAgy) || NamedOnlyByRename(apigen.AgentTypeClaude) || NamedOnlyByRename(apigen.AgentTypeKimi) {
+	if !NamedOnlyByRename(apigen.AgentTypeAgy) || NamedOnlyByRename(apigen.AgentTypeClaude) {
 		t.Fatal("expected only AGY to be named by a typed /rename alone")
 	}
 	if got := agentLabel(apigen.AgentTypeAgy); got != "Antigravity" {

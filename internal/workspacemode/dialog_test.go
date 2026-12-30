@@ -145,12 +145,12 @@ func TestWhatEndsADialog(t *testing.T) {
 	}
 }
 
-// Kimi and Antigravity tell of a dialog by its Notification only.
+// A harness may tell of a dialog by its Notification only.
 func TestAnotherHarnessEndsItsDialogWithTheTurn(t *testing.T) {
 	for _, event := range []string{"Stop", "StopFailure", "UserPromptSubmit", "PreInvocation"} {
 		s := newTold(t)
 		cmd, _ := s.rt.store.Find(s.id)
-		cmd.AgentType = apigen.AgentTypeKimi.String()
+		cmd.AgentType = apigen.AgentTypeAgy.String()
 		s.rt.store.Put(cmd)
 		s.prompt("other work")
 		s.hook("Notification", `"notification_type":"permission_prompt"`)

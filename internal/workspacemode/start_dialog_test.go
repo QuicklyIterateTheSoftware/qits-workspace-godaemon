@@ -23,7 +23,6 @@ var harnessStarts = map[string]struct {
 }{
 	"Claude Code":          {apigen.AgentTypeClaude, "SessionStart", `"source":"startup"`},
 	"Claude Code, resumed": {apigen.AgentTypeClaude, "SessionStart", `"source":"resume"`},
-	"Kimi":                 {apigen.AgentTypeKimi, "SessionStart", `"source":"startup"`},
 	"Antigravity":          {apigen.AgentTypeAgy, "PreInvocation", `"lastUserInput":"hello"`},
 }
 

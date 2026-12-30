@@ -1,7 +1,6 @@
 {
   "agents": [
     "CLAUDE",
-    "KIMI",
     "AGY"
   ],
   "defaultAgent": "CLAUDE",

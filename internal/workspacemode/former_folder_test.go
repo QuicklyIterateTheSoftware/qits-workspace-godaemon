@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 )
 
 const formerSession = "00000000-0000-4000-8000-000000000042"
@@ -196,21 +195,6 @@ func TestWhoTakesNothingOver(t *testing.T) {
 	folders, err := os.ReadDir(x.file(""))
 	if err != nil || len(folders) != 1 {
 		t.Errorf("folders were made: %v, %v", folders, err)
-	}
-}
-
-// Kimi ends at once when it is told to resume a session of another directory.
-func TestAKimiSessionOfTheFormerPathIsNotResumed(t *testing.T) {
-	x := newMovedAgents(t)
-	kimi := codingagents.NewKimiCodeAgent()
-	for directory, session := range map[string]string{"/workspace/base": "session_former", x.fx.base: "session_now"} {
-		writeTestFile(t, filepath.Join(x.fx.claudeMount, ".kimi-code", kimi.TranscriptPath(directory, session)), "{}\n")
-	}
-	if x.rt.SessionFilesExist(apigen.AgentTypeKimi, x.fx.base, "session_former") {
-		t.Error("a session of the former path would be resumed")
-	}
-	if !x.rt.SessionFilesExist(apigen.AgentTypeKimi, x.fx.base, "session_now") {
-		t.Error("a session of this path would not be resumed")
 	}
 }
 

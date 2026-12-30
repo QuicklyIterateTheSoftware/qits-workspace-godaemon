@@ -261,14 +261,8 @@ func TranscriptExists(claudeMount string, agentType apigen.AgentType, sessionID 
 		)
 		return isRegularFile(candidate)
 	}
-	kimi := agentType == apigen.AgentTypeKimi
-	sub := "projects"
 	name := sessionID + ".jsonl"
-	if kimi {
-		sub = "sessions"
-		name = sessionID
-	}
-	root := filepath.Join(configDirFor(claudeMount, agentType), sub)
+	root := filepath.Join(configDirFor(claudeMount, agentType), "projects")
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
 		return false
@@ -292,15 +286,9 @@ func TranscriptExists(claudeMount string, agentType apigen.AgentType, sessionID 
 			}
 			return nil
 		}
-		if filepath.Base(path) == name {
-			if kimi && d.IsDir() {
-				found = true
-				return filepath.SkipAll
-			}
-			if !kimi && !d.IsDir() {
-				found = true
-				return filepath.SkipAll
-			}
+		if filepath.Base(path) == name && !d.IsDir() {
+			found = true
+			return filepath.SkipAll
 		}
 		return nil
 	})

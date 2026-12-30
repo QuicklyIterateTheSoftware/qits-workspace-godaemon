@@ -3,7 +3,6 @@ package codingagents
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -165,106 +164,6 @@ func TestClaudeCodeAgentAdditionalBranches(t *testing.T) {
 	}
 }
 
-func TestKimiCodeAgentAdditionalBranches(t *testing.T) {
-	a := NewKimiCodeAgent().
-		Model("k2").
-		Autocompact("100k").
-		FlatOutput().
-		PlainTextOutput().
-		InitialContext("start ctx").
-		Resume("session_abc123").
-		Environment("FOO", "bar").
-		WorkLinks(false, nil, "").
-		DisabledPlugins(nil).
-		SessionReporting("http://127.0.0.1:9000/hook").
-		ActivityTracking(false).
-		McpServer("plain", HTTPMcp("http://example/mcp"))
-
-	startSpec, err := a.Start()
-	if err != nil {
-		t.Fatalf("kimi Start failed: %v", err)
-	}
-	for _, want := range []string{"-S session_abc123", "-m 'k2'", "'start ctx'", "config.toml"} {
-		if !strings.Contains(startSpec.Script, want) {
-			t.Fatalf("missing %q in kimi Start script: %s", want, startSpec.Script)
-		}
-	}
-	runSpec, err := a.Run("prompt")
-	if err != nil || !strings.Contains(runSpec.Script, "kimi -p 'prompt' -m 'k2'") {
-		t.Fatalf("unexpected kimi Run spec: %+v err=%v", runSpec, err)
-	}
-	// Stream-json default on Run (when PlainTextOutput is false).
-	k2 := NewKimiCodeAgent()
-	rj, err := k2.Run("p")
-	if err != nil || !strings.Contains(rj.Script, "--output-format stream-json") {
-		t.Fatalf("expected stream-json in Run: %+v err=%v", rj, err)
-	}
-
-	// Fork rejected on Start, Run, Chat.
-	fk := NewKimiCodeAgent().Resume("session_a").Fork("session_b")
-	if _, err := fk.Start(); err == nil {
-		t.Fatal("expected kimi fork error on Start")
-	}
-	if _, err := fk.Run("p"); err == nil {
-		t.Fatal("expected kimi fork error on Run")
-	}
-	if _, err := fk.Chat(); err == nil {
-		t.Fatal("expected kimi fork error on Chat")
-	}
-
-	// Quote in sessionReportingURL fails on Start and Run.
-	badHook := NewKimiCodeAgent().SessionReporting("http://bad'url")
-	if _, err := badHook.Start(); err == nil {
-		t.Fatal("expected quote error on Start")
-	}
-	if _, err := badHook.Run("p"); err == nil {
-		t.Fatal("expected quote error on Run")
-	}
-
-	// Capabilities error/timeout/non-zero/bad-json branches.
-	if caps := NewKimiCodeAgent().Capabilities(&errorRunner{err: os.ErrNotExist}, "", nil); !caps.ProbeFailed {
-		t.Fatalf("expected kimi probe failure on exec error")
-	}
-	if caps := NewKimiCodeAgent().Capabilities(&fakeRunner{fn: func([]string, string, map[string]string) ProcessResult {
-		return ProcessResult{TimedOut: true}
-	}}, "", nil); !caps.ProbeFailed || !strings.Contains(caps.ProbeDetail, "did not answer") {
-		t.Fatalf("expected kimi timeout probe failure: %+v", caps)
-	}
-	if caps := NewKimiCodeAgent().Capabilities(&fakeRunner{fn: func([]string, string, map[string]string) ProcessResult {
-		return ProcessResult{ExitCode: 3}
-	}}, "", nil); !caps.ProbeFailed {
-		t.Fatalf("expected kimi exit probe failure: %+v", caps)
-	}
-	if caps := NewKimiCodeAgent().Capabilities(&fakeRunner{fn: func(cmd []string, _ string, _ map[string]string) ProcessResult {
-		if cmd[1] == "provider" {
-			return ProcessResult{ExitCode: 0, Stdout: `{"wrong":true}`}
-		}
-		return ProcessResult{ExitCode: 0, Stdout: "1.0.0"}
-	}}, "", nil); !caps.ProbeFailed || caps.ModelsEnumerated {
-		t.Fatalf("expected kimi bad shape probe failure: %+v", caps)
-	}
-
-	// ParseKimiModelAliases edge cases + StripServerPrefix keepUnprefixed + root cwd key.
-	if _, ok := ParseKimiModelAliases("not-json"); ok {
-		t.Fatal("expected false for bad json")
-	}
-	if _, ok := ParseKimiModelAliases(`{"models":[]}`); ok {
-		t.Fatal("expected false for non-object models")
-	}
-	if got := StripServerPrefix("ext", []string{"mcp__ext__a", "b"}, true); !slices.Equal(got, []string{"a", "b"}) {
-		t.Fatalf("unexpected StripServerPrefix: %v", got)
-	}
-	if k := kimiWorkDirKey("/"); !strings.HasPrefix(k, "wd__") {
-		t.Fatalf("unexpected root kimiWorkDirKey: %q", k)
-	}
-	if tp := NewKimiCodeAgent().TranscriptPath("/workspace", "session_1"); !strings.Contains(tp, "wire.jsonl") {
-		t.Fatalf("unexpected TranscriptPath: %q", tp)
-	}
-	if sd := NewKimiCodeAgent().SubagentsDir("/workspace", "session_1"); !strings.HasSuffix(sd, filepath.Join("session_1", "agents")) {
-		t.Fatalf("unexpected SubagentsDir: %q", sd)
-	}
-}
-
 func TestAgentAuthStatusAdditionalBranches(t *testing.T) {
 	ws := t.TempDir()
 	mount := t.TempDir()
@@ -274,18 +173,12 @@ func TestAgentAuthStatusAdditionalBranches(t *testing.T) {
 	if ok, err := authNil.IsLoggedIn(apigen.AgentTypeClaude); err != nil || ok {
 		t.Fatalf("expected false with nil runner, got %v %v", ok, err)
 	}
-	if ok, err := authNil.IsLoggedIn(apigen.AgentTypeKimi); err != nil || ok {
-		t.Fatalf("expected false with nil runner, got %v %v", ok, err)
-	}
 	if ok, err := authNil.IsLoggedIn(apigen.AgentType{}); err != nil || ok {
 		t.Fatalf("expected false for unknown harness, got %v %v", ok, err)
 	}
 	authErr := NewAgentAuthStatus(&errorRunner{err: os.ErrPermission}, mount, ws)
 	if ok, _ := authErr.IsLoggedIn(apigen.AgentTypeClaude); ok {
 		t.Fatal("expected false on claude exec error")
-	}
-	if ok, _ := authErr.IsLoggedIn(apigen.AgentTypeKimi); ok {
-		t.Fatal("expected false on kimi exec error")
 	}
 	if !ParseClaudeLoggedIn(0, "ok") {
 		t.Fatal("expected exit code fallback true")
@@ -307,13 +200,13 @@ func TestAgentAuthStatusAdditionalBranches(t *testing.T) {
 func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 	mount := t.TempDir()
 
-	// Non-Claude defaults rejected everywhere.
-	kimiSvc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeKimi})
-	if _, err := kimiSvc.ListInstalled(); err == nil {
-		t.Fatal("expected error for kimi ListInstalled")
+	// Without a harness there are no plugins.
+	none := NewAgentPluginService(&fakeRunner{}, mount, mount, nil)
+	if _, err := none.ListInstalled(); err == nil {
+		t.Fatal("expected error for ListInstalled without a harness")
 	}
-	if _, err := kimiSvc.Install("gopls-lsp"); err == nil {
-		t.Fatal("expected error for kimi Install")
+	if _, err := none.Install("gopls-lsp"); err == nil {
+		t.Fatal("expected error for Install without a harness")
 	}
 
 	svc := NewAgentPluginService(&fakeRunner{}, mount, mount, fakeDefaults{agentType: apigen.AgentTypeClaude})
@@ -341,12 +234,12 @@ func TestAgentPluginServiceAdditionalBranches(t *testing.T) {
 
 func TestJSONOrderedHelpers(t *testing.T) {
 	var nilObj *orderedObject
-	if nilObj.has("a") || nilObj.keys() != nil || nilObj.clone() != nil || nilObj.len() != 0 {
+	if nilObj.has("a") || nilObj.clone() != nil || nilObj.len() != 0 {
 		t.Fatal("nil orderedObject methods returned unexpected values")
 	}
 	obj := newOrderedObject().set("b", 1).set("nested", newOrderedObject().set("x", true)).set("b", 2)
-	if !obj.has("b") || obj.len() != 2 || !slices.Equal(obj.keys(), []string{"b", "nested"}) {
-		t.Fatalf("unexpected orderedObject state: %v", obj.keys())
+	if !obj.has("b") || obj.len() != 2 || obj.encode() != `{"b":2,"nested":{"x":true}}` {
+		t.Fatalf("unexpected orderedObject state: %s", obj.encode())
 	}
 	cp := obj.clone()
 	cp.set("b", 99)

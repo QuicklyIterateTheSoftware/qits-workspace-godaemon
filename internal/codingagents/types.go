@@ -20,7 +20,7 @@ import (
 
 // AllAgentTypes returns the supported harnesses in declaration order.
 func AllAgentTypes() []apigen.AgentType {
-	return []apigen.AgentType{apigen.AgentTypeClaude, apigen.AgentTypeKimi, apigen.AgentTypeAgy}
+	return []apigen.AgentType{apigen.AgentTypeClaude, apigen.AgentTypeAgy}
 }
 
 // ParseAgentType parses a harness name case-insensitively and trimmed.
@@ -28,13 +28,17 @@ func ParseAgentType(raw string) (apigen.AgentType, bool) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
 	case apigen.AgentTypeClaude.String():
 		return apigen.AgentTypeClaude, true
-	case apigen.AgentTypeKimi.String():
-		return apigen.AgentTypeKimi, true
 	case apigen.AgentTypeAgy.String():
 		return apigen.AgentTypeAgy, true
 	default:
 		return apigen.AgentType{}, false
 	}
+}
+
+// IsRetiredHarness reports whether raw names Kimi, which this daemon ran until qits-5828. A surface, an
+// agent.json and a command from before can still name it, and must not stop anything.
+func IsRetiredHarness(raw string) bool {
+	return strings.EqualFold(strings.TrimSpace(raw), "KIMI")
 }
 
 // UsesHomeMount reports whether the harness reads its credentials and config
@@ -45,11 +49,6 @@ func UsesHomeMount(t apigen.AgentType) bool {
 
 // SupportsEffort reports whether the harness accepts a reasoning effort level.
 func SupportsEffort(t apigen.AgentType) bool {
-	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
-}
-
-// UsesUUIDSessions reports whether the harness identifies sessions by UUID.
-func UsesUUIDSessions(t apigen.AgentType) bool {
 	return t == apigen.AgentTypeClaude || t == apigen.AgentTypeAgy
 }
 
@@ -331,6 +330,9 @@ type AgentConfigurationDocument struct {
 	Version     int
 	GeneratedAt string
 	Surfaces    map[string]AgentSurfaceConfiguration
+	// RetiredHarness are the surfaces that name a harness of IsRetiredHarness, in the document's order. They
+	// run as CLAUDE, without the model and the effort that were meant for the other one.
+	RetiredHarness []string
 }
 
 // ReadAgentConfigurationDocument reads and parses the document at path.
@@ -390,6 +392,7 @@ func ParseAgentConfigurationDocument(raw, origin string) (*AgentConfigurationDoc
 	}
 
 	surfaces := make(map[string]AgentSurfaceConfiguration, len(entries))
+	var retired []string
 	for i, entryRaw := range entries {
 		at := fmt.Sprintf("surfaces[%d]", i)
 		var entry map[string]json.RawMessage
@@ -414,6 +417,10 @@ func ParseAgentConfigurationDocument(raw, origin string) (*AgentConfigurationDoc
 		if _, dup := surfaces[surface.Surface]; dup {
 			return nil, invalidConfig(origin, at+".surface", "is configured twice: "+surface.Surface)
 		}
+		if IsRetiredHarness(jsonString(configObj, "harness")) {
+			surface.Harness, surface.Model, surface.Effort = apigen.AgentTypeClaude, "", ""
+			retired = append(retired, surface.Surface)
+		}
 		surfaces[surface.Surface] = surface
 	}
 
@@ -422,9 +429,10 @@ func ParseAgentConfigurationDocument(raw, origin string) (*AgentConfigurationDoc
 		_ = json.Unmarshal(genRaw, &generatedAt)
 	}
 	return &AgentConfigurationDocument{
-		Version:     version,
-		GeneratedAt: generatedAt,
-		Surfaces:    surfaces,
+		Version:        version,
+		GeneratedAt:    generatedAt,
+		Surfaces:       surfaces,
+		RetiredHarness: retired,
 	}, nil
 }
 
@@ -439,7 +447,7 @@ func parseSurface(
 	}
 	harnessRaw := jsonString(entry, "harness")
 	harness, ok := ParseAgentType(harnessRaw)
-	if !ok {
+	if !ok && !IsRetiredHarness(harnessRaw) {
 		return AgentSurfaceConfiguration{}, invalidConfig(origin, at+".harness", "is not a known harness: "+harnessRaw)
 	}
 	permRaw := jsonString(entry, "permissionMode")
@@ -1173,8 +1181,6 @@ var (
 	ClaudeModels = []string{"opus", "sonnet", "haiku", "fable"}
 	// ClaudeEffortLevels is the shipped fallback for --effort levels.
 	ClaudeEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
-	// KimiModels is intentionally empty (models come from container config.toml).
-	KimiModels = []string{}
 	// AgyModels is the shipped fallback model set for Antigravity CLI.
 	AgyModels = []string{
 		"gemini-4-neon",
@@ -1206,7 +1212,7 @@ func Available(byDefault apigen.AgentType, imageVersion, reportedBy string, repo
 
 // ShippedHarnessCapabilities returns the usable fallback report for a failed probe.
 func ShippedHarnessCapabilities(harness apigen.AgentType, why string) HarnessCapabilities {
-	models := slices.Clone(KimiModels)
+	models := []string{}
 	levels := []string{}
 	switch harness {
 	case apigen.AgentTypeClaude:
@@ -1281,14 +1287,10 @@ func escapeCwd(cwd string) string {
 }
 
 // configDirFor returns the harness's config directory under claudeMount:
-// .claude (CLAUDE), .kimi-code (KIMI), or .gemini/antigravity-cli (AGY).
+// .claude (CLAUDE) or .gemini/antigravity-cli (AGY).
 func configDirFor(claudeMount string, agentType apigen.AgentType) string {
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		return filepath.Clean(filepath.Join(claudeMount, ".kimi-code"))
-	case apigen.AgentTypeAgy:
+	if agentType == apigen.AgentTypeAgy {
 		return filepath.Clean(filepath.Join(claudeMount, ".gemini", "antigravity-cli"))
-	default:
-		return filepath.Clean(filepath.Join(claudeMount, ".claude"))
 	}
+	return filepath.Clean(filepath.Join(claudeMount, ".claude"))
 }

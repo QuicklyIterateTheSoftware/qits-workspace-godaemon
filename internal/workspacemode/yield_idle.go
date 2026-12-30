@@ -100,8 +100,8 @@ func (r *AgentRuntime) stopAtRest(agent *runtimeAgent, cmd commands.Command, ses
 	return apigen.AgentNotAtRestReason{}
 }
 
-// sessionWaits tells whether the agent runs another session than the asked one. Kimi and Antigravity
-// have none until a hook names it.
+// sessionWaits tells whether the agent runs another session than the asked one. Antigravity
+// has none until a hook names it.
 func sessionWaits(agent *runtimeAgent, asked string) (waits apigen.AgentNotAtRestReason) {
 	switch agent.sessionID {
 	case "":

@@ -410,25 +410,24 @@ func TestANewSessionBesideALaunchIsRefused(t *testing.T) {
 	}
 }
 
-// Kimi and Antigravity name their session in a hook, and until then the agent has none.
-func TestANewSessionOfOtherHarnesses(t *testing.T) {
-	for _, harness := range []apigen.AgentType{apigen.AgentTypeKimi, apigen.AgentTypeAgy} {
-		s := resting(t)
-		old := s.session()
-		s.yields()
-		s.rt.mu.Lock()
-		s.rt.agents["one"].harness = harness
-		s.rt.mu.Unlock()
-		started := s.again(newSession)
-		if stored, _ := s.rt.readMetadata("one"); started.Resumed || started.SessionID != nil || stored.SessionID != nil || strings.Contains(s.pty.script, old) {
-			t.Fatalf("%s: %+v, stored %v", harness, started, stored.SessionID)
-		}
-		s.rt.Tag(AgentActivity{CommandID: S(s.id), SessionID: S(old), State: S(StateIdle), HookEvent: S("Stop")})
-		s.rt.Tag(AgentActivity{CommandID: S(started.CommandID), SessionID: S("fresh"), State: S(StateIdle), HookEvent: S("SessionStart")})
-		if s.session() != "fresh" {
-			t.Fatalf("%s: %s", harness, s.session())
-		}
+// Antigravity names its session in a hook, and until then the agent has none.
+func TestANewSessionOfAntigravity(t *testing.T) {
+	s := resting(t)
+	old := s.session()
+	s.yields()
+	s.rt.mu.Lock()
+	s.rt.agents["one"].harness = apigen.AgentTypeAgy
+	s.rt.mu.Unlock()
+	started := s.again(newSession)
+	if stored, _ := s.rt.readMetadata("one"); started.Resumed || started.SessionID != nil || stored.SessionID != nil || strings.Contains(s.pty.script, old) {
+		t.Fatalf("%+v, stored %v", started, stored.SessionID)
 	}
+	s.rt.Tag(AgentActivity{CommandID: S(s.id), SessionID: S(old), State: S(StateIdle), HookEvent: S("Stop")})
+	s.rt.Tag(AgentActivity{CommandID: S(started.CommandID), SessionID: S("fresh"), State: S(StateIdle), HookEvent: S("SessionStart")})
+	if s.session() != "fresh" {
+		t.Fatal(s.session())
+	}
+
 }
 
 // --- the doors ---

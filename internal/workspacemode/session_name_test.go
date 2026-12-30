@@ -202,11 +202,9 @@ func TestAStartOfARunningAgentRenamesIt(t *testing.T) {
 func TestWhatHasNoNameToSet(t *testing.T) {
 	rt, fake, _ := adhocRuntime(t)
 	t.Cleanup(rt.Close)
-	kimi := adhocStart("kimi")
-	kimi.Harness = apigen.AgentTypeKimi
 	chat := adhocStart("chat")
 	chat.Mode = apigen.AgentLaunchModeChat
-	for _, req := range []AgentStartRequest{kimi, chat, adhocStart("ended")} {
+	for _, req := range []AgentStartRequest{chat, adhocStart("ended")} {
 		started, err := rt.Start(req)
 		if err != nil {
 			t.Fatal(err)

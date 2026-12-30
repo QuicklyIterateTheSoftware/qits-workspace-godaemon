@@ -20,15 +20,9 @@ const (
 
 	// uuidPatternStr matches canonical UUID strings only.
 	uuidPatternStr = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
-
-	// kimiSessionPatternStr matches Kimi session_<slug> ids.
-	kimiSessionPatternStr = `^session_[A-Za-z0-9_-]{1,128}$`
 )
 
-var (
-	uuidRegex        = regexp.MustCompile(uuidPatternStr)
-	kimiSessionRegex = regexp.MustCompile(kimiSessionPatternStr)
-)
+var uuidRegex = regexp.MustCompile(uuidPatternStr)
 
 // CodingAgent is a pluggable coding-agent harness configured fluently and
 // rendered into a LaunchSpec without spawning a process.
@@ -53,6 +47,7 @@ type CodingAgent interface {
 	ActivityTracking(on bool) CodingAgent
 	WorkLinks(enabled bool, projectSlugs []string, domain string) CodingAgent
 	DisabledPlugins(plugins []string) CodingAgent
+	DenyPrompts() CodingAgent
 
 	TranscriptPath(cwd, sessionID string) string
 	SubagentsDir(cwd, sessionID string) string
@@ -68,8 +63,6 @@ func NewCodingAgent(agentType apigen.AgentType) (CodingAgent, error) {
 	switch agentType {
 	case apigen.AgentTypeClaude:
 		return NewClaudeCodeAgent(), nil
-	case apigen.AgentTypeKimi:
-		return NewKimiCodeAgent(), nil
 	case apigen.AgentTypeAgy:
 		return NewAgyCodeAgent(), nil
 	default:
@@ -84,7 +77,7 @@ type mcpServerEntry struct {
 }
 
 // baseCodingAgent holds the harness-agnostic configuration shared by
-// ClaudeCodeAgent and KimiCodeAgent.
+// ClaudeCodeAgent and AgyCodeAgent.
 type baseCodingAgent struct {
 	mcpServers           []mcpServerEntry
 	allowedTools         []string
@@ -179,8 +172,4 @@ func (b *baseCodingAgent) validateSessionConfig(validID func(string) bool) error
 
 func isValidUUID(value string) bool {
 	return uuidRegex.MatchString(value)
-}
-
-func isValidKimiSessionID(value string) bool {
-	return kimiSessionRegex.MatchString(value)
 }

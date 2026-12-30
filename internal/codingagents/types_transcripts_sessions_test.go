@@ -14,8 +14,8 @@ import (
 )
 
 func TestTypesEnumsAndHelpers(t *testing.T) {
-	if _, ok := ParseAgentType("kimi"); !ok {
-		t.Fatal("expected kimi parsed")
+	if got, ok := ParseAgentType(" claude "); !ok || got != apigen.AgentTypeClaude {
+		t.Fatal("expected claude parsed")
 	}
 	if _, ok := ParseAgentType("unknown"); ok {
 		t.Fatal("expected unknown rejected")
@@ -275,8 +275,8 @@ func TestSessionsStoreQueryAndTranscriptExists(t *testing.T) {
 
 	// TranscriptConfigDir + TranscriptExists.
 	mount := t.TempDir()
-	if !strings.HasSuffix(TranscriptConfigDir(mount, apigen.AgentTypeKimi), ".kimi-code") {
-		t.Fatal("expected .kimi-code dir")
+	if !strings.HasSuffix(TranscriptConfigDir(mount, apigen.AgentTypeClaude), ".claude") {
+		t.Fatal("expected .claude dir")
 	}
 	if TranscriptExists("", apigen.AgentTypeClaude, "s1") || TranscriptExists(mount, apigen.AgentTypeClaude, "s1") {
 		t.Fatal("expected false for missing transcripts")
@@ -293,11 +293,6 @@ func TestSessionsStoreQueryAndTranscriptExists(t *testing.T) {
 	_ = os.WriteFile(deepFile, []byte("{}\n"), 0o644)
 	if TranscriptExists(mount, apigen.AgentTypeClaude, "deep") {
 		t.Fatal("expected deep file ignored")
-	}
-	kimiDir := filepath.Join(mount, ".kimi-code", "sessions", "wd_ws", "session_k")
-	_ = os.MkdirAll(kimiDir, 0o755)
-	if !TranscriptExists(mount, apigen.AgentTypeKimi, "session_k") {
-		t.Fatal("expected kimi transcript dir found")
 	}
 }
 
@@ -325,32 +320,32 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 		t.Fatal("expected not tailing")
 	}
 
-	// Kimi transcript + sidechain import, fallback lookup, and tail truncation/replacement.
-	cmdID := "cmd-kimi-1"
-	sid := "session_kimi_1"
-	cmd := commands.NewRunningCommand(cmdID, apigen.CommandKindChat, "main", "a", "", "Kimi", "", false, "KIMI", "epic.chat", "", time.Now().UTC())
+	// Transcript + sidechain import, fallback lookup, and tail truncation/replacement.
+	cmdID := "cmd-1"
+	sid := "00000000-0000-4000-8000-000000000001"
+	cmd := commands.NewRunningCommand(cmdID, apigen.CommandKindChat, "main", "a", "", "C", "", false, "CLAUDE", "epic.chat", "", time.Now().UTC())
 	cmd = cmd.WithSession(commands.AgentSessionRef{SessionID: sid, Source: apigen.AgentSessionSourcePinned, RecordedAt: time.Now().UTC()})
 	store.Put(cmd)
 
-	// Put transcript under a non-canonical workdir so findKimiTranscript runs.
-	kimiCfg := filepath.Join(mount, ".kimi-code")
-	wireFile := filepath.Join(kimiCfg, "sessions", "wd_other", sid, "agents", "main", "wire.jsonl")
+	// Put transcript under a non-canonical workdir so findByFilename runs.
+	claudeCfg := filepath.Join(mount, ".claude")
+	wireFile := filepath.Join(claudeCfg, "projects", "-other", sid+".jsonl")
 	_ = os.MkdirAll(filepath.Dir(wireFile), 0o755)
-	_ = os.WriteFile(wireFile, []byte(`{"role":"user","content":"hi kimi"}`+"\n"+`{"role":"assistant","content":[{"type":"text","text":"hello"}]}`+"\n"), 0o644)
+	_ = os.WriteFile(wireFile, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"+`{"type":"assistant","message":{"content":[{"type":"text","text":"hello"}]}}`+"\n"), 0o644)
 
 	// StartTail before Start loop / while running + idempotent StartTail.
-	tail.StartTail(cmdID, apigen.AgentTypeKimi)
-	tail.StartTail(cmdID, apigen.AgentTypeKimi)
+	tail.StartTail(cmdID, apigen.AgentTypeClaude)
+	tail.StartTail(cmdID, apigen.AgentTypeClaude)
 	if !tail.Tailing(cmdID) {
 		t.Fatal("expected tailing")
 	}
 	tail.PollNow(cmdID)
 	if got := logSvc.TranscriptLines(cmdID); len(got) != 2 {
-		t.Fatalf("expected 2 kimi lines tailed, got %d", len(got))
+		t.Fatalf("expected 2 lines tailed, got %d", len(got))
 	}
 
 	// Truncate file to trigger re-import from byte 0.
-	_ = os.WriteFile(wireFile, []byte(`{"role":"user","content":"after"}`+"\n"), 0o644)
+	_ = os.WriteFile(wireFile, []byte(`{"type":"user","message":{"content":"after"}}`+"\n"), 0o644)
 	tail.PollNow(cmdID)
 	if got := logSvc.TranscriptLines(cmdID); len(got) != 1 || !strings.Contains(got[0].Content, "after") {
 		t.Fatalf("expected re-import after truncation, got %v", got)
@@ -359,19 +354,19 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	// Exercise missing file re-locate.
 	_ = os.Remove(wireFile)
 	tail.PollNow(cmdID)
-	_ = os.WriteFile(wireFile, []byte(`{"role":"user","content":"recreated"}`+"\n"), 0o644)
+	_ = os.WriteFile(wireFile, []byte(`{"type":"user","message":{"content":"recreated"}}`+"\n"), 0o644)
 	if n := tail.StopAndDrain(cmdID); n != 1 {
 		t.Fatalf("expected 1 line drained after recreate, got %d", n)
 	}
 
-	// Canonical kimi path + sidechain import + ChatSweep/OnChatExit.
-	agent, _ := NewCodingAgent(apigen.AgentTypeKimi)
-	canonWire := filepath.Join(kimiCfg, agent.TranscriptPath(ContainerCwd, sid))
+	// Canonical path + sidechain import + ChatSweep/OnChatExit.
+	agent, _ := NewCodingAgent(apigen.AgentTypeClaude)
+	canonWire := filepath.Join(claudeCfg, agent.TranscriptPath(ContainerCwd, sid))
 	_ = os.MkdirAll(filepath.Dir(canonWire), 0o755)
-	_ = os.WriteFile(canonWire, []byte(`{"role":"user","content":"canon"}`+"\n"), 0o644)
-	subWire := filepath.Join(kimiCfg, agent.SubagentsDir(ContainerCwd, sid), "sub1", "wire.jsonl")
+	_ = os.WriteFile(canonWire, []byte(`{"type":"user","message":{"content":"canon"}}`+"\n"), 0o644)
+	subWire := filepath.Join(claudeCfg, agent.SubagentsDir(ContainerCwd, sid), "agent-sub1.jsonl")
 	_ = os.MkdirAll(filepath.Dir(subWire), 0o755)
-	_ = os.WriteFile(subWire, []byte(`{"role":"assistant","content":"sub reply"}`+"\n"), 0o644)
+	_ = os.WriteFile(subWire, []byte(`{"type":"assistant","message":{"content":"sub reply"}}`+"\n"), 0o644)
 
 	tsSvc.OnChatExit(cmdID, 1)
 	if changed == 0 || len(logSvc.TranscriptLines(cmdID)) < 3 {
@@ -388,11 +383,10 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 	if h := tsSvc.harnessOf("unknown"); h != apigen.AgentTypeClaude {
 		t.Fatalf("expected default claude harness, got %v", h)
 	}
-	tsSvc.Sweep("unknown", kimiCfg)
+	tsSvc.Sweep("unknown", claudeCfg)
 	tsSvc.Sweep(cmdID, filepath.Join(mount, "missing"))
 
 	// findByFilename for Claude fallback & meta truncation.
-	claudeCfg := filepath.Join(mount, ".claude")
 	fb := filepath.Join(claudeCfg, "projects", "other-proj", "fb-id.jsonl")
 	_ = os.MkdirAll(filepath.Dir(fb), 0o755)
 	_ = os.WriteFile(fb, []byte(`{"type":"user","message":{"content":"hi"}}`+"\n"), 0o644)
@@ -425,13 +419,6 @@ func TestTranscriptServiceAndTailAdditionalBranches(t *testing.T) {
 		{`{"type":"user","isMeta":true,"message":{"content":"hi"}}`, apigen.AgentTypeClaude, false},
 		{`{"type":"user","message":{}}`, apigen.AgentTypeClaude, false},
 		{`{"type":"user","message":{"content":[{"type":"tool_result"}]}}`, apigen.AgentTypeClaude, false},
-		{`{"metadata":{},"role":"user","content":"hi"}`, apigen.AgentTypeKimi, false},
-		{`{"config":{},"role":"user","content":"hi"}`, apigen.AgentTypeKimi, false},
-		{`{"session":{},"role":"user","content":"hi"}`, apigen.AgentTypeKimi, false},
-		{`{"role":"tool","content":"hi"}`, apigen.AgentTypeKimi, false},
-		{`{"role":"user"}`, apigen.AgentTypeKimi, false},
-		{`{"role":"assistant","content":[{"type":"text","text":"ok"}]}`, apigen.AgentTypeKimi, true},
-		{`{"role":"assistant","content":[{"type":"text","text":"  "}]}`, apigen.AgentTypeKimi, false},
 	} {
 		if got := isConversationTurn(tc.line, tc.at); got != tc.want {
 			t.Errorf("isConversationTurn(%s, %s) = %v, want %v", tc.line, tc.at, got, tc.want)
@@ -531,5 +518,57 @@ func TestSweepOfALargeSessionKeepsTheConversation(t *testing.T) {
 	svc.OnCommandExit("c")
 	if got := sequences(); !slices.Equal(got, live) {
 		t.Fatalf("kept %d lines: %v", len(got), got)
+	}
+}
+
+// What a daemon from before qits-5828 recorded of Kimi is read and changed by nothing.
+func TestAKimiCommandKeepsItsLog(t *testing.T) {
+	mount, session, now := t.TempDir(), "session_k1", time.Now().UTC()
+	put(t, filepath.Join(mount, ".claude", "settings.json"), "{}")
+	wire := filepath.Join(mount, ".kimi-code", "sessions", "wd_workspace_1", session, "agents", "main", "wire.jsonl")
+	put(t, wire, `{"role":"user","content":"hi"}`+"\n")
+	store := commands.NewCommandStore()
+	logs := commands.NewCommandLogService(store, nil)
+	svc := NewAgentTranscriptService(store, logs, NewAgentSessionStore(0), mount, nil)
+	store.Put(commands.NewRunningCommand("k", apigen.CommandKindChat, "main", "a", "", "Kimi Code", "exec kimi acp", false, "KIMI", "epic.chat",
+		`{"harness":"KIMI"}`, now).WithSession(commands.AgentSessionRef{SessionID: session, Source: apigen.AgentSessionSourceReported, TranscriptPath: wire, RecordedAt: now}))
+	logs.ImportLines([]commands.PendingLogLine{{CommandID: "k", Sequence: TranscriptSeqBase, Channel: apigen.LogChannelTranscript, Content: "hi", Timestamp: now}})
+
+	tail := NewAgentTranscriptTailService(svc, logs, 0)
+	tail.StartTail("k", apigen.AgentTypeClaude)
+	tail.PollNow("k")
+	svc.OnChatExit("k", tail.StopAndDrain("k"))
+	svc.OnCommandExit("k")
+	if got := logs.TranscriptLines("k"); len(got) != 1 || got[0].Content != "hi" {
+		t.Fatalf("its log is now %v", got)
+	}
+	if tree := NewAgentSessionQueryService(store, NewAgentSessionStore(0)).SessionTree(); len(tree) != 1 || tree[0].SessionID != session {
+		t.Fatalf("its session is not listed: %+v", tree)
+	}
+	listed, err := json.Marshal(commands.ToListCommandsResponse(store.ListByLaunchedAtDesc(), "w"))
+	if err != nil || !strings.Contains(string(listed), `"agentLaunchRecord":{"harness":"KIMI"}`) {
+		t.Fatalf("listed as %s (%v)", listed, err)
+	}
+}
+
+// qits-projects still takes KIMI for a surface, and an error here would end the daemon at its start.
+func TestAKimiSurfaceRunsAsClaude(t *testing.T) {
+	doc, err := ParseAgentConfigurationDocument(`{"version": 2, "surfaces": [
+		{"configuration": {"surface": "epic.chat", "harness": " kimi ", "model": "k2", "effort": "high", "permissionMode": "PROMPT", "systemPrompt": "Be short."}},
+		{"surface": "epic.agent", "harness": "CLAUDE", "model": "opus", "permissionMode": "PROMPT"}]}`, "test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := doc.Surfaces["epic.chat"]
+	if got.Harness != apigen.AgentTypeClaude || got.Model != "" || got.Effort != "" || got.SystemPrompt != "Be short." {
+		t.Errorf("%+v", got)
+	}
+	if doc.Surfaces["epic.agent"].Model != "opus" || !slices.Equal(doc.RetiredHarness, []string{"epic.chat"}) {
+		t.Errorf("%+v", doc)
+	}
+	s := NewAgentLaunchService(nil, nil, nil, nil, fakeDefaults{configs: NewAgentSurfaceConfigurations(doc)}, nil, nil, "", 19002, "")
+	r, err := s.RenderedChat(AgentMcpScopeProject, apigen.AgentSurfaceEpicChat, PinnedSession{CommandID: "c"}, apigen.AgentTypeClaude, nil, "")
+	if err != nil || !strings.HasPrefix(r.Spec.Script, "exec claude") || r.Record.Model != "" {
+		t.Errorf("runs %q with %q (%v)", r.Spec.Script, r.Record.Model, err)
 	}
 }

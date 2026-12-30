@@ -386,34 +386,31 @@ func TestAMissedMessageIsTypedAgainEveryTenMinutes(t *testing.T) {
 	s.submitted(want...)
 }
 
-// Their hooks take no text, so later messages must not wait for ever.
-func TestAnotherHarnessCountsAMissedMessageAsTaken(t *testing.T) {
-	for _, harness := range []apigen.AgentType{apigen.AgentTypeKimi, apigen.AgentTypeAgy} {
-		t.Run(harness.String(), func(t *testing.T) {
-			s := newMissSession(t)
-			s.rt.mu.Lock()
-			cmd, _ := s.rt.store.Find(s.id)
-			cmd.AgentType = harness.String()
-			cmd.AgentLaunchRecord = `{"activityTracking":true}`
-			s.rt.store.Put(cmd)
-			s.rt.agents["one"].harness = harness
-			s.rt.mu.Unlock()
-			for range maxMessageTypings {
-				s.say("m1", "notice", isTyped, "")
-				s.idles()
-				time.Sleep(3 * s.rt.messagePatience)
-			}
-			if strings.Contains(s.log.String(), "level=WARN") {
-				t.Fatal(s.log.String())
-			}
-			s.say("m1", "notice", isTaken, "")
-			if log := s.log.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "messageId=m1") {
-				t.Fatal(log)
-			}
-			s.say("m2", "next", isTyped, "")
-			s.submitted("notice", "notice", "notice", "next")
-		})
+// Its hooks take no text, so later messages must not wait for ever.
+func TestAntigravityCountsAMissedMessageAsTaken(t *testing.T) {
+	s := newMissSession(t)
+	s.rt.mu.Lock()
+	cmd, _ := s.rt.store.Find(s.id)
+	cmd.AgentType = apigen.AgentTypeAgy.String()
+	cmd.AgentLaunchRecord = `{"activityTracking":true}`
+	s.rt.store.Put(cmd)
+	s.rt.agents["one"].harness = apigen.AgentTypeAgy
+	s.rt.mu.Unlock()
+	for range maxMessageTypings {
+		s.say("m1", "notice", isTyped, "")
+		s.idles()
+		time.Sleep(3 * s.rt.messagePatience)
 	}
+	if strings.Contains(s.log.String(), "level=WARN") {
+		t.Fatal(s.log.String())
+	}
+	s.say("m1", "notice", isTaken, "")
+	if log := s.log.String(); !strings.Contains(log, "level=WARN") || !strings.Contains(log, "messageId=m1") {
+		t.Fatal(log)
+	}
+	s.say("m2", "next", isTyped, "")
+	s.submitted("notice", "notice", "notice", "next")
+
 }
 
 // Nobody is at a work agent's terminal: it stays TYPED after three typings, which raises MESSAGE_UNHEARD.

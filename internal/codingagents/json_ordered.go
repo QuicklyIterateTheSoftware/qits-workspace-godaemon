@@ -55,17 +55,6 @@ func (o *orderedObject) has(key string) bool {
 	return ok
 }
 
-func (o *orderedObject) keys() []string {
-	if o == nil {
-		return nil
-	}
-	out := make([]string, len(o.entries))
-	for i, e := range o.entries {
-		out[i] = e.key
-	}
-	return out
-}
-
 func (o *orderedObject) clone() *orderedObject {
 	if o == nil {
 		return nil

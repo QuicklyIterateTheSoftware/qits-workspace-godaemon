@@ -70,7 +70,7 @@ func TestAGoalInTheHarnessQueueIsNotTypedAgain(t *testing.T) {
 
 func TestWhichHarnessGetsAGoalCommand(t *testing.T) {
 	for harness, want := range map[apigen.AgentType]string{
-		apigen.AgentTypeClaude: "/goal text", apigen.AgentTypeAgy: "/goal text", apigen.AgentTypeKimi: "text",
+		apigen.AgentTypeClaude: "/goal text", apigen.AgentTypeAgy: "/goal text",
 	} {
 		cmd := commands.Command{AgentType: harness.String()}
 		if got := lineOf(&agentMessage{text: "text", goal: true}, cmd); got != want {

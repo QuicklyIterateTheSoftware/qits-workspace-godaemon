@@ -566,36 +566,24 @@ func TestAdhocAgentRetriesHeldTurnAfterInterruptIdle(t *testing.T) {
 	t.Fatalf("expected held turn to be typed after interrupt idle, got lines %q", e.pty.lines())
 }
 
-// AC 9: Antigravity, Kimi, and CHAT harnesses are unaffected by the post-interrupt watcher.
+// AC 9: Antigravity and CHAT harnesses are unaffected by the post-interrupt watcher.
 func TestNonClaudeAndChatHarnessesUnaffectedByInterruptIdle(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		req  AgentStartRequest
-	}{
-		{name: "Antigravity", req: AgentStartRequest{Harness: apigen.AgentTypeAgy}},
-		{name: "Kimi", req: AgentStartRequest{Harness: apigen.AgentTypeKimi}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newInterruptEnv(t, tc.req)
-			e.emitOSC("\x1b]0;◐ Working\x07")
-			e.waitTitle("◐ Working")
-			if tc.req.Harness == apigen.AgentTypeAgy {
-				e.hooks.Handle("PreInvocation", mustRawMap(t, `{"hookEventName":"PreInvocation","conversationId":"conv-1"}`), e.id)
-			} else {
-				e.prompt("first")
-			}
+	t.Run("Antigravity", func(t *testing.T) {
+		e := newInterruptEnv(t, AgentStartRequest{Harness: apigen.AgentTypeAgy})
+		e.emitOSC("\x1b]0;◐ Working\x07")
+		e.waitTitle("◐ Working")
+		e.hooks.Handle("PreInvocation", mustRawMap(t, `{"hookEventName":"PreInvocation","conversationId":"conv-1"}`), e.id)
 
-			if out, err := e.rt.Interrupt("one"); err != nil || out != InterruptOutcomeInterrupted {
-				t.Fatalf("Interrupt: %v %v", out, err)
-			}
-			e.emitOSC("\x1b]0;✳ Idle\x07")
-			time.Sleep(200 * time.Millisecond)
+		if out, err := e.rt.Interrupt("one"); err != nil || out != InterruptOutcomeInterrupted {
+			t.Fatalf("Interrupt: %v %v", out, err)
+		}
+		e.emitOSC("\x1b]0;✳ Idle\x07")
+		time.Sleep(200 * time.Millisecond)
 
-			if got := e.interruptFrames(); len(got) != 0 {
-				t.Fatalf("expected no Interrupt IDLE frame for %s, got %+v", tc.name, got)
-			}
-		})
-	}
+		if got := e.interruptFrames(); len(got) != 0 {
+			t.Fatalf("expected no Interrupt IDLE frame for Antigravity, got %+v", got)
+		}
+	})
 
 	t.Run("CHAT", func(t *testing.T) {
 		e := newInterruptEnv(t, AgentStartRequest{Mode: apigen.AgentLaunchModeChat})

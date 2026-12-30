@@ -600,7 +600,7 @@ func TestWhatIsNotGivenAgain(t *testing.T) {
 		s.typed("m1", "p1", "notice")
 		s.rt.mu.Lock()
 		cmd, _ := s.rt.store.Find(s.id)
-		cmd.AgentType = "KIMI"
+		cmd.AgentType = "AGY"
 		s.rt.store.Put(cmd)
 		s.rt.mu.Unlock()
 		s.gets("p2")

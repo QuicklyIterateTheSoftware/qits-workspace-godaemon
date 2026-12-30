@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 )
 
@@ -64,17 +63,6 @@ func (r *AgentRuntime) takeOverFormerFolder(agent *runtimeAgent) {
 				"reason", daemonlog.Because(err, daemonlog.IOFailed), "agentId", agent.agentID, "sessionId", agent.sessionID, "err", err)
 		}
 	}
-}
-
-// keptAtFormerBase tells whether a Kimi session belongs to the former path. Kimi refuses to resume it
-// anywhere else, and its state names absolute paths, so it is not taken over.
-func (r *AgentRuntime) keptAtFormerBase(directory, session string) bool {
-	if r.formerBase == "" || directory != r.worktrees.Base() {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(r.claudeMount, ".kimi-code",
-		codingagents.NewKimiCodeAgent().SubagentsDir(r.formerBase, session)))
-	return err == nil && info.IsDir()
 }
 
 // link gives a session of the directory from the same files in the directory to. Hard links, since a

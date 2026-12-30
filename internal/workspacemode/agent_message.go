@@ -427,10 +427,9 @@ func (r *AgentRuntime) heardLocked(agent *runtimeAgent, commandID string, activi
 	if m.commandID != commandID && (m.commandID != "" || !m.giving) {
 		return
 	}
-	// How another harness words its hook is not known, so there any prompt after the typing counts.
+	// Antigravity's hook can come without the prompt, so there any one after the typing counts.
 	entered := m.typings > 0 || m.giving
-	if (entered && agent.harness == apigen.AgentTypeKimi) ||
-		(entered && agent.harness == apigen.AgentTypeAgy && activity.Prompt == "") ||
+	if (entered && agent.harness == apigen.AgentTypeAgy && activity.Prompt == "") ||
 		transcript.ContainsText(activity.Prompt, m.text) {
 		r.takenLocked(agent, m, time.UnixMilli(activity.At))
 		agent.keepTaken(m, commandID, activity.PromptID)

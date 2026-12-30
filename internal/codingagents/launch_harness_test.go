@@ -20,7 +20,6 @@ func TestASurfacesModelIsForItsOwnHarnessAlone(t *testing.T) {
 	for harness, want := range map[apigen.AgentType][2]string{
 		apigen.AgentTypeClaude: {"opus", "high"},
 		apigen.AgentTypeAgy:    {"", ""},
-		apigen.AgentTypeKimi:   {"", ""},
 	} {
 		r, err := s.RenderedInteractive(AgentMcpScopeProject, apigen.AgentSurfaceProjectAgent, "Go.", PinnedSession{CommandID: "c"}, harness, nil, "")
 		if err != nil {

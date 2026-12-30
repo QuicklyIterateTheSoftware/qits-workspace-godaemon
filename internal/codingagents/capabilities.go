@@ -93,8 +93,5 @@ func (s *HarnessCapabilityService) probeEnvironment(harness apigen.AgentType) ma
 	if UsesHomeMount(harness) {
 		return map[string]string{"HOME": s.claudeMount}
 	}
-	if harness == apigen.AgentTypeKimi {
-		return map[string]string{"KIMI_CODE_HOME": s.claudeMount + "/.kimi-code"}
-	}
 	return nil
 }

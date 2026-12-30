@@ -386,8 +386,8 @@ func (h *HookWebhook) handle(hookEvent string, body map[string]json.RawMessage, 
 		verdict = h.agyStopVerdictLocked(commandID)
 		h.backgroundByCommand[commandID] = struct{}{}
 	} else if failed || (isStop && !claude) {
-		// Other harnesses (Antigravity, Kimi) list no background_tasks/session_crons on Stop; when it fires
-		// without agyBackground their execution loop has ended and the prompt awaits input.
+		// Antigravity lists no background_tasks/session_crons on Stop; when it fires
+		// without agyBackground its execution loop has ended and the prompt awaits input.
 		verdict.awaitingNow = boolPtr(true)
 		delete(h.backgroundByCommand, commandID)
 	} else if isStop {

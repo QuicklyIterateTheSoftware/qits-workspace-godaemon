@@ -194,63 +194,6 @@ func TestClaudeCodeAgentSingleSettingsMcpIndirectionAndEgressProxy(t *testing.T)
 	}
 }
 
-func TestKimiCodeAgentSymlinkFarmHooksAndSecretFreeMCP(t *testing.T) {
-	agent := NewKimiCodeAgent().
-		Effort("high").
-		AppendSystemPrompt("ignored").
-		RemoteControl("ignored").
-		SessionReporting("http://127.0.0.1:8888/hooks/claude-code?commandId=cmd-k").
-		ActivityTracking(true).
-		McpServer("qits", HTTPMcpWithHeaders("http://mcp/qits", map[string]string{
-			"Authorization": "Bearer kimi-secret-xyz",
-		})).
-		AllowedTools([]string{"mcp__qits__work_details", "mcp__other__ignored"}).
-		SkipPermissions()
-
-	if notes := agent.RenderNotes(); len(notes) != 3 {
-		t.Fatalf("expected 3 render notes for unsupported features, got %v", notes)
-	}
-
-	spec, err := agent.Start()
-	if err != nil {
-		t.Fatalf("Start failed: %v", err)
-	}
-	if strings.Contains(spec.Script, "kimi-secret-xyz") {
-		t.Fatalf("Kimi secret leaked into script: %s", spec.Script)
-	}
-	if spec.Environment["QITS_MCP_HEADER_0"] != "Bearer kimi-secret-xyz" {
-		t.Fatalf("expected QITS_MCP_HEADER_0 in env, got %#v", spec.Environment)
-	}
-	for _, want := range []string{
-		"mktemp -d /tmp/qits-kimi-XXXXXX",
-		"trap 'rm -rf \"$KIMI_CODE_HOME\"' EXIT",
-		"qits_mcp_json()",
-		`qits_mcp_json "$QITS_MCP_HEADER_0"`,
-		"unset QITS_MCP_HEADER_0",
-		"umask 077",
-		`"enabledTools":["work_details"]`,
-		"[[hooks]]",
-		`event = "SessionStart"`,
-		`event = "UserPromptSubmit"`,
-		"kimi --yolo",
-	} {
-		if !strings.Contains(spec.Script, want) {
-			t.Fatalf("missing %q in kimi script:\n%s", want, spec.Script)
-		}
-	}
-	if strings.Contains(spec.Script, "\nexec kimi") {
-		t.Fatalf("interactive kimi must not exec (breaks EXIT trap): %s", spec.Script)
-	}
-
-	chatSpec, err := agent.Chat()
-	if err != nil {
-		t.Fatalf("Chat failed: %v", err)
-	}
-	if chatSpec.Script != "exec kimi acp" {
-		t.Fatalf("unexpected chat script: %q", chatSpec.Script)
-	}
-}
-
 func TestRemoteControlLogReadAndCompact(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "s.remote.log")
@@ -378,10 +321,6 @@ func TestAgentAuthStatusAndEgressPlaceholder(t *testing.T) {
 	ok, err := auth.IsLoggedIn(apigen.AgentTypeClaude)
 	if err != nil || !ok {
 		t.Fatalf("expected claude logged in, got ok=%v err=%v", ok, err)
-	}
-	ok, err = auth.IsLoggedIn(apigen.AgentTypeKimi)
-	if err != nil || ok {
-		t.Fatalf("expected kimi logged out, got ok=%v err=%v", ok, err)
 	}
 
 	credDir := filepath.Join(mount, ".claude")

@@ -564,7 +564,7 @@ func TestAnInterruptThatChangesNothing(t *testing.T) {
 		s.persons("p1", "mine")
 		s.rt.mu.Lock()
 		cmd, _ := s.rt.store.Find(s.id)
-		cmd.AgentType = apigen.AgentTypeKimi.String()
+		cmd.AgentType = apigen.AgentTypeAgy.String()
 		s.rt.store.Put(cmd)
 		s.rt.mu.Unlock()
 		s.interrupts()

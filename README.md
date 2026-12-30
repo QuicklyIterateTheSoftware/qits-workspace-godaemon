@@ -162,8 +162,7 @@ workspace the base clone is `/workspace/base` (`/workspace` for the desk), and t
     former folder's name added, and so does the second `MEMORY.md`, to which the first gets a link in its first
     line. A file that cannot be read is logged and left out. `qits-taken-over<former folder>.md` in the
     memory folder says that it was done, on the project's other machines too.
-  - An agent below `/workspace/agents` keeps its path. Antigravity names nothing by path. Kimi refuses a
-    session of another directory, so its agent starts a new one.
+  - An agent below `/workspace/agents` keeps its path. Antigravity names nothing by path.
 
 ## A checkout that was cut off
 
@@ -314,7 +313,6 @@ The platform has one delivery desk, that of the project `qits`, and it serves ev
   - Claude Code keeps a session under the directory it ran in. Before each launch the session is hard-linked from
     wherever it is to the directory of this start, so it goes on in either.
   - Its memory is that of the project's folder. What the session remembered in the workspace's own folder stays there.
-  - A Kimi session cannot move, so Kimi always starts in the workspace's own checkout.
   - A harness that runs keeps its directory. `agent.json` holds the project's slug, for the file and view routes
     after a restart of the daemon.
 
@@ -409,7 +407,6 @@ qits-workspaces calls two doors, one after the other:
    - What is not known counts as not at rest. `BACKGROUND_WORK` goes by the lists of the last `Stop`, so a shell
      counts for as long as it is listed, also after the grace time after which the agent is shown as waiting. After
      a `StopFailure`, or a turn that an Esc ended, nothing tells what runs; the next `Stop` does.
-   - Kimi never tells of its background work, so its harness is stopped before its first turn only.
    - A turn that ended, or a text that was typed, less than 3 seconds ago is `WORKING`: a queued prompt starts
      right after a `Stop`, and the hook of a typed one comes a moment after its Enter.
    - A key that may have opened a menu is `DIALOG` until the next turn ends, or until the person says that the
@@ -419,7 +416,11 @@ qits-workspaces calls two doors, one after the other:
    are, and so does the memory. A harness that runs is left alone, and its session is answered.
 
 Only the hooks of an agent's present command set its session, so a late one of the old harness does not bring the
-old session back. Kimi and Antigravity name a new session with their first hook; until then the agent has none.
+old session back. Antigravity names a new session with its first hook; until then the agent has none.
+
+**Kimi is gone** (qits-5828), and what still names it stops nothing. A surface set to `KIMI` runs as `CLAUDE` without
+its model and effort, an agent whose `agent.json` has it starts as the default harness with a new session, both with a
+warning. A request that names it is a `400`. Nothing below `.kimi-code` on the shared volume is read or changed.
 
 ## Platform messages and open dialogs
 
@@ -453,7 +454,6 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
   in the person's input, and at its own interrupt. Beside a subagent's dialog the key belongs to that one.
 - A dialog that opens between a text and its Enter gets no Enter. The text left in the input line is erased
   before the next one is typed.
-- Kimi tells of a dialog by its `Notification` only. It ends with the turn there.
 - Antigravity has no hook for a dialog, only `PreToolUse` and `PostToolUse` (`agy_dialogs.go`, qits-5303). A
   call that may open one holds a message until the call has ended: a question, a permission request and an MCP
   tool, and every call of a session that does not skip permissions. A subagent's hooks count for its own
@@ -481,7 +481,6 @@ The hooks tell of the dialogs (`internal/workspacemode/person_turns.go`). For ev
 - A harness may show a sign-in or trust dialog at its start, and no hook tells of that. So nothing is typed
   before the first hook of the harness, however long that takes (qits-5269).
   - Claude Code runs no hook while the folder is not trusted, so its `SessionStart` comes after that dialog.
-  - Kimi sends `SessionStart` once it has a session, which it does not get without a sign-in.
   - Antigravity sends its first hook with its first turn. The `SessionStart` that the daemon makes up for it
     2 seconds after the first output (`watchAgyReady`) changes only the state that is shown.
   - So for an Antigravity terminal that was opened without a first prompt, its input line on the screen counts
@@ -500,7 +499,7 @@ While the harness starts, a turn without an id is held (`held: true`); after 60 
 (`QITS_WORKSPACE_DAEMON_AGENT_READY_TIMEOUT`) further ones are refused with a `503`.
 
 **A goal** (qits-5415). `POST …/turn` with `goal: true` and a `messageId` types the text behind `/goal ` into a
-running Claude Code or Antigravity terminal. Kimi, a chat and a harness that has to be started get the text as an
+running Claude Code or Antigravity terminal. A chat and a harness that has to be started get the text as an
 ordinary message. Seen with Claude Code 2.1.356: the prompt hook reports `/goal <text>`, but `Goal set: <text>` for a
 goal that is typed in the middle of a turn, and the session file has the text between `<command-args>` tags. So a goal
 counts as taken by its text without the command. Antigravity 1.6.4 joins a goal and a message that both wait for the
@@ -533,7 +532,7 @@ daemon atomically transitions the command to `IDLE` (`hookEvent: "Interrupt"`, `
 `backgroundWork: false`), ships the interrupted transcript entries, and marks the prompt ready while keeping
 `background: true` (so `YieldIdle` still refuses with `BACKGROUND_WORK`) and leaving `DraftTracker` untouched so person
 drafts stay protected. Duplicate interrupts during the settle window keep the pre-interrupt title sequence and emit at
-most one `IDLE` frame; Antigravity, Kimi, and `CHAT` harnesses are unchanged.
+most one `IDLE` frame; Antigravity and `CHAT` harnesses are unchanged.
 
 A person works in an ad-hoc agent's terminal, so text is typed there only while Claude Code is idle at an empty
 prompt (qits-4756), and then without another call. Running background work does not hold it, but:
@@ -558,7 +557,7 @@ the main conversation all the same.
 - Without any turn, an ad-hoc agent's message is typed three times, and then again every 10 minutes.
 - What typing may have left in an ad-hoc agent's input line is erased before the next text. No `/rename` is typed only
   for that.
-- The hooks of Kimi and Antigravity are not known to take text. There an ad-hoc agent's message counts as `TAKEN` when
+- The hooks of Antigravity are not known to take text. There an ad-hoc agent's message counts as `TAKEN` when
   the third typing was not taken either, with a warning in the log.
 - Work, desk and standing agents get the handover too. They stay at three typings, and qits-workspaces raises
   `MESSAGE_UNHEARD`.
@@ -594,7 +593,7 @@ The message stays `TAKEN` for qits-workspaces, and later ones do not wait for it
 - Everything in one answer has 10,000 characters at most. What does not fit goes with a later prompt, and of a longer
   message the prompt gets the session file and the `uuid` of the entry where the text is.
 - Without a `prompt_id` in the hook, or without a session file, `TAKEN` is final. So it is for a goal, which stays in
-  spite of the Esc, and for Kimi and Antigravity.
+  spite of the Esc, and for Antigravity.
 - `internal/workspacemode/real_claude_test.go` drives the real Claude Code with a stand-in for the model, in single
   courses and in random ones by seed. The release gate does not run it (build tag `realclaude`); its head says how to
   start it. Run it when a new Claude Code is pinned, or when this rule changes.
@@ -614,7 +613,7 @@ puts the prompt back into the input line too. For a work agent's Claude Code the
 - **The Esc goes alone**: not into a text that is being typed (it waits 3 seconds at most), at least 1.5 seconds after the last
   Esc or Ctrl-C, and with 300 ms before the next text or key. A second Esc after half a second clears the input line or opens
   the Rewind menu, and a text glued to an Esc is lost.
-- An Esc of the person, ad-hoc agents, Kimi and Antigravity: as before.
+- An Esc of the person, ad-hoc agents and Antigravity: as before.
 
 **The person can hold every message** (qits-5759, `internal/workspacemode/notification_block.go`): `blockNotifications`
 on the socket of an ad-hoc agent's terminal.

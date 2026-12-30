@@ -39,8 +39,7 @@ func (p ProcessPipes) Stdout() io.ReadCloser { return p.StdoutPipe }
 func (p ProcessPipes) Stderr() io.ReadCloser { return p.StderrPipe }
 
 // ChatProtocol is the pluggable transport half of a live chat session.
-// StreamJsonChatProtocol implements Claude's stream-json pipe protocol;
-// internal/codingagents/acp implements Kimi's ACP JSON-RPC protocol.
+// StreamJsonChatProtocol implements Claude's stream-json pipe protocol.
 type ChatProtocol interface {
 	// Start begins pumping process output into wire asynchronously and invokes
 	// onEnd exactly once when the output stream closes.

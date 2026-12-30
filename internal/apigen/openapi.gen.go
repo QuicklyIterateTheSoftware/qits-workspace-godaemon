@@ -419,9 +419,7 @@ type AgentLaunchRecord struct {
 	Harness AgentType    `json:"harness"`
 	// The model passed, or **empty** for the harness's own default.
 	Model string `json:"model"`
-	// The effort level passed, or empty. Empty on a Kimi session even when one was configured —
-	// Kimi has no effort concept, and `notes` says so rather than the record claiming a flag that
-	// was never rendered.
+	// The effort level passed, or **empty** for the harness's own default.
 	Effort         string                          `json:"effort"`
 	PermissionMode AgentLaunchRecordPermissionMode `json:"permissionMode"`
 	// Whether the surface's remote-control knob was on.
@@ -439,8 +437,8 @@ type AgentLaunchRecord struct {
 	// born without a configuration document — the difference between "configured this way" and
 	// "nobody had configured it", which a reader cannot otherwise tell.
 	Configured bool `json:"configured"`
-	// What the harness could not render of what it was configured with (a Kimi effort level, a
-	// Kimi system prompt), and anything else the launch wants a reader to know.
+	// What the harness could not render of what it was configured with (a retired MCP server),
+	// and anything else the launch wants a reader to know.
 	Notes []string `json:"notes"`
 }
 
@@ -540,7 +538,6 @@ type AgentType struct{ isAgentType string }
 // The values of AgentType. There are no others: the zero AgentType is no value, and is not written.
 var (
 	AgentTypeClaude = AgentType{"CLAUDE"}
-	AgentTypeKimi   = AgentType{"KIMI"}
 	AgentTypeAgy    = AgentType{"AGY"}
 )
 
@@ -549,8 +546,6 @@ func ParseAgentType(s string) (AgentType, error) {
 	switch s {
 	case "CLAUDE":
 		return AgentTypeClaude, nil
-	case "KIMI":
-		return AgentTypeKimi, nil
 	case "AGY":
 		return AgentTypeAgy, nil
 	}
@@ -1189,14 +1184,13 @@ type AvailableAgents struct {
 }
 
 // HarnessCapabilities: What one harness in this image can be configured with. The two answer
-// very differently, which is the whole reason this is a report rather than a list: Claude has
+// differently, which is the whole reason this is a report rather than a list: Claude has
 // `--effort` with levels its `--help` enumerates and **no command that lists models**, so its
-// models are the shipped aliases and `modelsEnumerated` is always false; Kimi has a
-// machine-readable model catalogue and **no effort concept at all**, so `effortSupported` is
-// false and the editor shows no effort control rather than a disabled one carrying Claude's
-// values. The report says which values it **enumerated**, not which are legal — a launch
-// renders whatever string the configuration holds, so a full model id the harness never
-// listed still works.
+// models are the shipped aliases and `modelsEnumerated` is always false; Antigravity has a
+// command that lists them. With `effortSupported` false the editor shows no effort control.
+// The report says which values it **enumerated**, not which are legal — a launch renders
+// whatever string the configuration holds, so a full model id the harness never listed still
+// works.
 type HarnessCapabilities struct {
 	Harness AgentType `json:"harness"`
 	// What the binary reported as its version; empty when it could not be read.
@@ -1294,8 +1288,8 @@ type AgentWorktreeStarted struct {
 	Launched bool `json:"launched"`
 	// True when the harness was started on the stored session.
 	Resumed bool `json:"resumed"`
-	// The session the harness runs: the resumed one, or a new one. Null for a fresh Kimi or
-	// Antigravity session until its first hook or init event reports it.
+	// The session the harness runs: the resumed one, or a new one. Null for a fresh Antigravity
+	// session until its first hook or init event reports it.
 	SessionID *string `json:"sessionId"`
 	// Only when the request had an `instructionId`. `TYPED`: the launch prompt has it. `HELD`: a
 	// harness was already running (`launched: false`), so say it with `POST …/turn` and the
@@ -1319,8 +1313,8 @@ type AgentWorktree struct {
 	HarnessRunning bool   `json:"harnessRunning"`
 	// The harness's last command, while this process knows it.
 	CommandID *string `json:"commandId"`
-	// The agent's current session — kept current from the harness's hooks, so a Kimi session or
-	// an in-session `/resume` is reflected.
+	// The agent's current session — kept current from the harness's hooks, so an Antigravity
+	// session or an in-session `/resume` is reflected.
 	SessionID *string `json:"sessionId"`
 	// One entry per repository whose worktree is on a branch: the wrapper first, then each
 	// submodule the agent branched in; then the same for each other project in which it has a
@@ -1506,11 +1500,10 @@ type AgentYieldIdle = json.RawMessage
 // AgentNotAtRestReason: Why the harness was not stopped. `WORKING`: a turn runs, or may begin
 // any moment, as the last one ended or a text was typed only seconds ago. `BACKGROUND_WORK`:
 // the last `Stop` listed a shell, a subagent, a monitor or a schedule, however old it is, or
-// nothing tells what runs; Kimi never tells after its first turn. `DIALOG`: a dialog is open,
-// or a key of the person may have opened a menu. `DRAFT`: a person has unsent text in the
-// terminal. `STARTING`: no hook of the harness has come yet, or its session is not known.
-// `LINE_BUSY`: another text is being typed. `OTHER_SESSION`: it runs another session than
-// `sessionId`.
+// nothing tells what runs. `DIALOG`: a dialog is open, or a key of the person may have opened
+// a menu. `DRAFT`: a person has unsent text in the terminal. `STARTING`: no hook of the
+// harness has come yet, or its session is not known. `LINE_BUSY`: another text is being
+// typed. `OTHER_SESSION`: it runs another session than `sessionId`.
 type AgentNotAtRestReason struct{ isAgentNotAtRestReason string }
 
 // The values of AgentNotAtRestReason. There are no others: the zero AgentNotAtRestReason is no value, and is not written.
@@ -1570,10 +1563,10 @@ type AgentNotAtRest struct {
 	// Why the harness was not stopped. `WORKING`: a turn runs, or may begin any moment, as the
 	// last one ended or a text was typed only seconds ago. `BACKGROUND_WORK`: the last `Stop`
 	// listed a shell, a subagent, a monitor or a schedule, however old it is, or nothing tells
-	// what runs; Kimi never tells after its first turn. `DIALOG`: a dialog is open, or a key of
-	// the person may have opened a menu. `DRAFT`: a person has unsent text in the terminal.
-	// `STARTING`: no hook of the harness has come yet, or its session is not known. `LINE_BUSY`:
-	// another text is being typed. `OTHER_SESSION`: it runs another session than `sessionId`.
+	// what runs. `DIALOG`: a dialog is open, or a key of the person may have opened a menu.
+	// `DRAFT`: a person has unsent text in the terminal. `STARTING`: no hook of the harness has
+	// come yet, or its session is not known. `LINE_BUSY`: another text is being typed.
+	// `OTHER_SESSION`: it runs another session than `sessionId`.
 	Reason AgentNotAtRestReason `json:"reason"`
 }
 

@@ -115,6 +115,10 @@ func NewRuntime(cfg Config, opts ...RuntimeOptions) (*Runtime, error) {
 		}
 		surfaces = loaded
 		logger.Info("agent configuration document materialized", "path", target)
+		if retired := loaded.Document().RetiredHarness; len(retired) > 0 {
+			logger.Warn("surfaces are set to KIMI, which is gone; they run as CLAUDE without their model and effort",
+				"reason", daemonlog.ConfigInvalid, "count", len(retired), "configKeys", retired)
+		}
 	} else {
 		logger.Info("no agent configuration document injected; using shipped defaults")
 	}

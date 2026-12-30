@@ -364,8 +364,8 @@ func (s *CommandLifecycleService) fireChanged() {
 // --- CommandService (1:1 port of Java) -----------------------------------------
 
 var (
-	uuidSessionPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	kimiSessionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	uuidSessionPattern  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	otherSessionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
 // CommandService is the high-level entry point the daemon's HTTP API sits on.
@@ -592,7 +592,7 @@ func (s *CommandService) Log(commandID string, q LogQuery) (LogPage, error) {
 
 // ReportAgentSession validates sessionID and records the SessionStart hook report.
 func (s *CommandService) ReportAgentSession(commandID, sessionID, transcriptPath string) (Command, error) {
-	if !uuidSessionPattern.MatchString(sessionID) && !kimiSessionPattern.MatchString(sessionID) {
+	if !uuidSessionPattern.MatchString(sessionID) && !otherSessionPattern.MatchString(sessionID) {
 		return Command{}, NewInvalidCommandRequestError("Invalid session id: " + sessionID)
 	}
 	return s.lifecycle.RecordAgentSessionReport(commandID, sessionID, transcriptPath)

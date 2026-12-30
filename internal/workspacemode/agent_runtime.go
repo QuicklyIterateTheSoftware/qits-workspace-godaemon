@@ -547,6 +547,15 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 		r.agents[req.AgentID] = agent
 	}
 	stored, hasStored := r.readMetadata(req.AgentID)
+	if codingagents.IsRetiredHarness(V(stored.Harness)) {
+		// No other harness can read its session, whoever names it.
+		r.logger.Warn("an agent's stored harness is KIMI, which is gone; it starts as another one with a new session",
+			"reason", daemonlog.InvalidInput, "agentId", req.AgentID)
+		if req.SessionID == V(stored.SessionID) {
+			req.SessionID = ""
+		}
+		stored.Harness, stored.SessionID = nil, nil
+	}
 	if !ok {
 		agent.lastTaken, agent.lastTakenAt = stored.LastTaken, stored.LastTakenAt
 		agent.carriedName, agent.lastGoal = stored.SessionName, stored.LastGoal
@@ -1236,35 +1245,6 @@ func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, se
 	if harness == apigen.AgentTypeAgy {
 		return codingagents.TranscriptExists(r.claudeMount, apigen.AgentTypeAgy, session)
 	}
-	if harness == apigen.AgentTypeKimi {
-		if r.keptAtFormerBase(directory, session) {
-			return false
-		}
-		sessionsDir := filepath.Join(r.claudeMount, ".kimi-code", "sessions")
-		info, err := os.Stat(sessionsDir)
-		if err != nil || !info.IsDir() {
-			return false
-		}
-		found := false
-		_ = filepath.WalkDir(sessionsDir, func(path string, d os.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			rel, _ := filepath.Rel(sessionsDir, path)
-			if rel != "." && strings.Count(rel, string(filepath.Separator)) >= 2 {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() && d.Name() == session {
-				found = true
-				return filepath.SkipAll
-			}
-			return nil
-		})
-		return found
-	}
 	mainPath, ok := r.sessionFiles.MainFile(directory, session)
 	if !ok {
 		return false
@@ -1656,9 +1636,9 @@ type heldTurns struct {
 
 // TerminalTurnGate holds typed turns for an interactive harness until it has started, then types them
 // in order on a background goroutine. Its first hook tells that, and without one they wait on: Claude
-// Code and Kimi send their SessionStart once the sign-in and trust dialogs of a start are over, and an
-// Enter could answer one. Antigravity sends its first hook with its first turn, so there its input line
-// on the screen tells it too (awaitAgyPrompt).
+// Code sends its SessionStart once the sign-in and trust dialogs of a start are over, and an Enter could
+// answer one. Antigravity sends its first hook with its first turn, so there its input line on the screen
+// tells it too (awaitAgyPrompt).
 type TerminalTurnGate struct {
 	typist  func(commandID, text string) commands.GuardedInput
 	timeout time.Duration

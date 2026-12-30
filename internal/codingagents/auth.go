@@ -58,8 +58,6 @@ func (s *AgentAuthStatus) Check(agentType apigen.AgentType) (signedIn bool, deta
 	switch agentType {
 	case apigen.AgentTypeClaude:
 		signedIn = s.probeClaude()
-	case apigen.AgentTypeKimi:
-		signedIn = s.probeKimi()
 	case apigen.AgentTypeAgy:
 		signedIn, why = s.probeAgy(why)
 	}
@@ -84,27 +82,6 @@ func (s *AgentAuthStatus) probeClaude() bool {
 		return false
 	}
 	return ParseClaudeLoggedIn(res.ExitCode, res.Output())
-}
-
-func (s *AgentAuthStatus) probeKimi() bool {
-	if s.processes == nil {
-		return false
-	}
-	kimiHome := filepath.Join(s.claudeMount, ".kimi-code")
-	res, err := s.processes.Exec(
-		[]string{
-			"bash",
-			"-c",
-			`test -f "$KIMI_CODE_HOME/credentials" || test -f "$KIMI_CODE_HOME/credentials/kimi-code.json"`,
-		},
-		s.workspaceRoot,
-		map[string]string{"KIMI_CODE_HOME": kimiHome},
-		authProbeTimeout,
-	)
-	if err != nil || res.TimedOut {
-		return false
-	}
-	return res.ExitCode == 0
 }
 
 // probeAgy reads Antigravity's token file, and then asks agy itself: agy starts also with a login that no longer works, and

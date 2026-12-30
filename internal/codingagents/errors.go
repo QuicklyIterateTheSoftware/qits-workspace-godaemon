@@ -1,5 +1,5 @@
 // Package codingagents is a 1:1 port of qits-coding-agents: harness rendering
-// (ClaudeCodeAgent, KimiCodeAgent), launch orchestration (AgentLaunchService),
+// (ClaudeCodeAgent, AgyCodeAgent), launch orchestration (AgentLaunchService),
 // capability/auth/plugin probing, transcript import/tailing, prompt refinement,
 // Remote Control log handling, and terminal turn gating.
 package codingagents
@@ -33,8 +33,6 @@ func agentLabel(harness apigen.AgentType) string {
 	switch harness {
 	case apigen.AgentTypeClaude:
 		return "Claude Code"
-	case apigen.AgentTypeKimi:
-		return "Kimi Code"
 	case apigen.AgentTypeAgy:
 		return "Antigravity"
 	default:

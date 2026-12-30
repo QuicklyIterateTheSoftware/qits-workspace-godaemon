@@ -231,7 +231,6 @@ func TestOnlyAPromptOfTheMainConversationIsAnswered(t *testing.T) {
 func TestOtherSessionsGetNoTitle(t *testing.T) {
 	for name, change := range map[string]func(*AgentStartRequest){
 		"antigravity": func(r *AgentStartRequest) { r.Harness = apigen.AgentTypeAgy },
-		"kimi":        func(r *AgentStartRequest) { r.Harness = apigen.AgentTypeKimi },
 		"chat":        func(r *AgentStartRequest) { r.Mode = apigen.AgentLaunchModeChat },
 		"worker":      func(r *AgentStartRequest) { r.Adhoc, r.Standing = false, true },
 	} {

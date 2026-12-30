@@ -241,13 +241,13 @@ func TestAPersonAtAntigravitysInputLine(t *testing.T) {
 
 // Another harness with the same screen waits for its hook.
 func TestOnlyAntigravitysScreenIsRead(t *testing.T) {
-	s := newStartDialog(t, AgentStartRequest{Harness: apigen.AgentTypeKimi})
+	s := newStartDialog(t, AgentStartRequest{Harness: apigen.AgentTypeClaude})
 	s.rt.onAgyReady = func(string, string) {}
 	if _, err := s.rt.Yield("one"); err != nil {
 		t.Fatal(err)
 	}
 	s.pty.first = agyTestBanner + agyTestInput + `exec cat; `
-	started, err := s.rt.Start(AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Harness: apigen.AgentTypeKimi,
+	started, err := s.rt.Start(AgentStartRequest{AgentID: "one", WorkID: "qits-1", WrapperBranch: "ticket/qits-1", Harness: apigen.AgentTypeClaude,
 		Surface: apigen.AgentSurfaceWorkspaceChat, Mode: apigen.AgentLaunchModeInteractive})
 	if err != nil {
 		t.Fatal(err)

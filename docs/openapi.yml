@@ -487,8 +487,12 @@ paths:
         a Claude session whose files are missing is not started fresh: the start answers `409`
         `SessionMissing` and launches nothing. The host puts the files back with `POST
         …/session-files` and starts again, without `restorable`, which resumes the session if the
-        restore completed and starts a new one if it did not. A Kimi session is never refused: its
-        files are not restored.
+        restore completed and starts a new one if it did not. An Antigravity session is never
+        refused: its files are not restored.
+
+        **An agent that ran Kimi** (qits-5828). The daemon no longer has that harness, so `harness:
+        KIMI` is a `400` like any unknown one. An agent whose stored harness is Kimi starts as the
+        harness asked for, else as the default one, with a new session.
 
         **The credential.** `env` is laid over the harness process's environment and reaches
         nothing else: never a file, never git config. The daemon keeps it in memory to push the
@@ -700,7 +704,7 @@ paths:
         and emits an `IDLE` `AgentActivity` frame (`hookEvent: "Interrupt"`, `awaitingInput: true`,
         `backgroundWork: false`) once the turn has ended. If a queued prompt, spinner, new hook, or
         open dialog keeps the turn going, the agent stays `BUSY`; person drafts and `YieldIdle`'s
-        `BACKGROUND_WORK` guard are left intact. Antigravity, Kimi, and `CHAT` harnesses are
+        `BACKGROUND_WORK` guard are left intact. Antigravity and `CHAT` harnesses are
         unchanged.
 
         Refused with `409` rather than attempted for every shape this cannot reach:
@@ -892,7 +896,7 @@ paths:
         agent's gets it typed. Only the newest name waits. Nothing is
         typed when the session has the name already. A name starts no harness, is no message, and is
         used by the agent's next launch too. The daemon does not keep it over its own restart: say it
-        again after a reconnect. A Kimi session and a chat keep the name they have.
+        again after a reconnect. A chat keeps the name it has.
       parameters:
         - $ref: '#/components/parameters/WorkspaceId'
         - $ref: "#/components/parameters/AgentId"
@@ -1821,10 +1825,7 @@ components:
           description: The model passed, or **empty** for the harness's own default.
         effort:
           type: string
-          description: |
-            The effort level passed, or empty. Empty on a Kimi session even when one was
-            configured — Kimi has no effort concept, and `notes` says so rather than the record
-            claiming a flag that was never rendered.
+          description: The effort level passed, or **empty** for the harness's own default.
         permissionMode:
           type: string
           enum: [SKIP_PERMISSIONS, PROMPT]
@@ -1867,8 +1868,8 @@ components:
           type: array
           items: {type: string}
           description: |
-            What the harness could not render of what it was configured with (a Kimi effort level,
-            a Kimi system prompt), and anything else the launch wants a reader to know.
+            What the harness could not render of what it was configured with (a retired MCP server),
+            and anything else the launch wants a reader to know.
     AgentSessionRef:
       type: object
       required: [sessionId, source, recordedAt]
@@ -1932,7 +1933,7 @@ components:
     # --- coding agents -----------------------------------------------------------------------
     AgentType:
       type: string
-      enum: [CLAUDE, KIMI, AGY]
+      enum: [CLAUDE, AGY]
     AgentLaunchMode:
       type: string
       description: |
@@ -2399,12 +2400,11 @@ components:
     HarnessCapabilities:
       type: object
       description: |
-        What one harness in this image can be configured with. The two answer very differently,
+        What one harness in this image can be configured with. The two answer differently,
         which is the whole reason this is a report rather than a list: Claude has `--effort` with
         levels its `--help` enumerates and **no command that lists models**, so its models are the
-        shipped aliases and `modelsEnumerated` is always false; Kimi has a machine-readable model
-        catalogue and **no effort concept at all**, so `effortSupported` is false and the editor
-        shows no effort control rather than a disabled one carrying Claude's values.
+        shipped aliases and `modelsEnumerated` is always false; Antigravity has a command that lists
+        them. With `effortSupported` false the editor shows no effort control.
 
         The report says which values it **enumerated**, not which are legal — a launch renders
         whatever string the configuration holds, so a full model id the harness never listed still
@@ -2567,8 +2567,8 @@ components:
             The slug of the project in whose checkout a `standing` agent starts, instead of the
             workspace's own (qits-5430): a refinement session of another project's item. Only the
             platform project's read-only workspace has such checkouts. Without one, or with a value that is
-            no slug, the agent starts in the workspace's own, with a warning. So does a Kimi agent, which
-            could not resume its session elsewhere, and one sent without `harness`, both without a warning.
+            no slug, the agent starts in the workspace's own, with a warning. So does one sent without
+            `harness` whose harness is not known yet, without a warning.
             Any other agent ignores it.
         adhoc:
           type: boolean
@@ -2682,8 +2682,8 @@ components:
         sessionId:
           type: [string, "null"]
           description: |
-            The session the harness runs: the resumed one, or a new one. Null for a fresh Kimi
-            or Antigravity session until its first hook or init event reports it.
+            The session the harness runs: the resumed one, or a new one. Null for a fresh
+            Antigravity session until its first hook or init event reports it.
         instructionState:
           $ref: "#/components/schemas/AgentMessageState"
           description: |
@@ -2719,8 +2719,8 @@ components:
         sessionId:
           type: [string, "null"]
           description: |
-            The agent's current session — kept current from the harness's hooks, so a Kimi session
-            or an in-session `/resume` is reflected.
+            The agent's current session — kept current from the harness's hooks, so an
+            Antigravity session or an in-session `/resume` is reflected.
         branches:
           type: array
           items: {$ref: "#/components/schemas/AgentBranch"}
@@ -2910,9 +2910,8 @@ components:
           description: |
             Why the harness was not stopped. `WORKING`: a turn runs, or may begin any moment, as the last
             one ended or a text was typed only seconds ago. `BACKGROUND_WORK`: the last `Stop` listed a
-            shell, a subagent, a monitor or a schedule, however old it is, or nothing tells what runs; Kimi
-            never tells after its first turn. `DIALOG`: a dialog is open, or a key of the person may have
-            opened a menu. `DRAFT`: a person has unsent text in the terminal. `STARTING`: no hook of the
+            shell, a subagent, a monitor or a schedule, however old it is, or nothing tells what
+            runs. `DIALOG`: a dialog is open, or a key of the person may have opened a menu. `DRAFT`: a person has unsent text in the terminal. `STARTING`: no hook of the
             harness has come yet, or its session is not known. `LINE_BUSY`: another text is being typed.
             `OTHER_SESSION`: it runs another session than `sessionId`.
     AgentRemoved:
@@ -3036,8 +3035,8 @@ x-websockets:
           description: |
             The only frame the server acts on. Anything else is ignored, as on the terminal.
       serverToClient: |
-        One JSON object per line — the harness's own `stream-json` events, passed through (Kimi's
-        ACP events and Antigravity's stream-json events are normalized to the same envelope first),
+        One JSON object per line — the harness's own `stream-json` events, passed through
+        (Antigravity's stream-json events are normalized to the same envelope first),
         plus qits' own synthetic lines.
 
         **Render the user's own turn from the server's echo, never optimistically.** The daemon

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -213,20 +212,11 @@ func TestARunningRoomKeepsItsDirectory(t *testing.T) {
 	x.startsIn(x.room("nodes", ""), nodes)
 }
 
-// Kimi ends at once when it is told to resume a session of another directory, and the project's checkout
-// may be missing at the next start.
-func TestAKimiRoomStaysInTheOwnCheckout(t *testing.T) {
+func TestAnAntigravityRoomStartsInTheCheckoutOfItsProject(t *testing.T) {
 	x := newRooms(t)
 	x.checkOut("nodes")
-	if got := x.rt.standingDirectoryLocked(&runtimeAgent{agentID: "kimi", harness: apigen.AgentTypeKimi}, "nodes"); got != x.fx.base {
-		t.Errorf("Kimi starts in %s", got)
-	}
 	if got := x.rt.standingDirectoryLocked(&runtimeAgent{agentID: "agy", harness: apigen.AgentTypeAgy}, "nodes"); got != filepath.Join(x.others, "nodes") {
 		t.Errorf("Antigravity starts in %s", got)
-	}
-	writeTestFile(t, filepath.Join(x.fx.claudeMount, ".kimi-code", codingagents.NewKimiCodeAgent().TranscriptPath(x.fx.base, "session_now")), "{}\n")
-	if !x.rt.SessionFilesExist(apigen.AgentTypeKimi, x.fx.base, "session_now") {
-		t.Error("its session would not be resumed")
 	}
 }
 

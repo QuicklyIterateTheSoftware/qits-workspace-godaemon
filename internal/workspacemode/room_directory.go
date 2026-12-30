@@ -32,9 +32,8 @@ func (r *AgentRuntime) standingDirectoryLocked(agent *runtimeAgent, project stri
 		return agent.directory
 	}
 	agent.project = ""
-	// Kimi resumes a session in no other directory, and the project's checkout may be missing at a later
-	// start: its sessions stay in the one that is always there. So do those of a harness not known yet.
-	if project == "" || agent.harness.IsZero() || agent.harness == apigen.AgentTypeKimi {
+	// The sessions of a harness not known yet stay in the checkout that is always there.
+	if project == "" || agent.harness.IsZero() {
 		return r.worktrees.Base()
 	}
 	dir, there := r.projectCheckout(project)

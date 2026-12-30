@@ -372,14 +372,15 @@ func TestAnInstructionIsAMessage(t *testing.T) {
 		t.Fatalf("%+v %v %s", again, err, fake.lastScript)
 	}
 
-	// A chat has it once it is written. A Kimi terminal without activity hooks tells nothing.
+	// A chat has it once it is written. A terminal without activity hooks tells nothing.
 	chat := AgentStartRequest{AgentID: "two", WorkID: "qits-2", WrapperBranch: "ticket/qits-2", Instruction: "do it", InstructionID: "m2"}
 	if started, err := rt.Start(chat); err != nil || started.InstructionState != apigen.AgentMessageStateTaken.String() {
 		t.Fatalf("%+v %v", started, err)
 	}
-	kimi := chat
-	kimi.AgentID, kimi.Mode, kimi.Harness, kimi.WrapperBranch = "three", apigen.AgentLaunchModeInteractive, apigen.AgentTypeKimi, "ticket/qits-3"
-	if started, err := rt.Start(kimi); err != nil || started.InstructionState != apigen.AgentMessageStateTaken.String() {
+	silent := chat
+	silent.AgentID, silent.Mode, silent.Harness, silent.WrapperBranch = "three", apigen.AgentLaunchModeInteractive, apigen.AgentTypeAgy, "ticket/qits-3"
+	silent.AgyTermsAccepted = true
+	if started, err := rt.Start(silent); err != nil || started.InstructionState != apigen.AgentMessageStateTaken.String() {
 		t.Fatalf("%+v %v", started, err)
 	}
 }

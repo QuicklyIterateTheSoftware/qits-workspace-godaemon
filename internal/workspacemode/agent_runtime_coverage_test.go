@@ -756,29 +756,6 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 		t.Fatal("expected false for unsafe session")
 	}
 
-	// Kimi sessions dir missing, then present.
-	if rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-1") {
-		t.Fatal("expected false for missing kimi sessions dir")
-	}
-	kimiDir := filepath.Join(fx.claudeMount, ".kimi-code", "sessions", "group-a", "kimi-1")
-	if err := os.MkdirAll(kimiDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-1") {
-		t.Fatal("expected true for existing kimi session dir")
-	}
-	if rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-missing") {
-		t.Fatal("expected false for missing kimi session")
-	}
-	// Deep directory should be skipped without matching.
-	deepDir := filepath.Join(fx.claudeMount, ".kimi-code", "sessions", "group-a", "sub", "kimi-deep")
-	if err := os.MkdirAll(deepDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if rt.SessionFilesExist(apigen.AgentTypeKimi, fx.base, "kimi-deep") {
-		t.Fatal("expected false for deep kimi dir")
-	}
-
 	// Claude session file present vs absent.
 	if rt.SessionFilesExist(apigen.AgentTypeClaude, fx.base, "00000000-0000-4000-8000-000000000010") {
 		t.Fatal("expected false for missing claude session")
@@ -788,8 +765,8 @@ func TestCovARSessionFilesExistPluginsAndMetadata(t *testing.T) {
 		t.Fatal("expected true for existing claude session")
 	}
 	// restoreWanted edge cases.
-	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeKimi, sessionID: "k1", directory: fx.base}) {
-		t.Fatal("expected restoreWanted=false for kimi")
+	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeAgy, sessionID: "k1", directory: fx.base}) {
+		t.Fatal("expected restoreWanted=false for antigravity")
 	}
 	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeClaude, sessionID: "", directory: fx.base}) {
 		t.Fatal("expected restoreWanted=false for empty session")
@@ -986,7 +963,7 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 	if facts2["repository"] != "named-repo" || facts2["epic"] != "ep-1" {
 		t.Fatalf("unexpected AmbientFactsOf(epic): %v", facts2)
 	}
-	dt := "KIMI"
+	dt := "AGY"
 	at := false
 	rm := "sonnet-test"
 	d := &DaemonAgentDefaults{
@@ -1015,11 +992,15 @@ func TestCovARScopedCommandsDefaultsMCPMaterializeAndRunCommand(t *testing.T) {
 			nil,
 		),
 	}
-	if d.DefaultAgentType() != apigen.AgentTypeKimi || d.ActivityTrackingEnabled() || d.RefinementModel() != "sonnet-test" {
+	if d.DefaultAgentType() != apigen.AgentTypeAgy || d.ActivityTrackingEnabled() || d.RefinementModel() != "sonnet-test" {
 		t.Fatalf("unexpected declared defaults")
 	}
-	if d.Resolve(apigen.AgentType{}) != apigen.AgentTypeKimi || d.Resolve(apigen.AgentTypeClaude) != apigen.AgentTypeClaude {
+	if d.Resolve(apigen.AgentType{}) != apigen.AgentTypeAgy || d.Resolve(apigen.AgentTypeClaude) != apigen.AgentTypeClaude {
 		t.Fatalf("unexpected Resolve")
+	}
+	dt = "KIMI" // a repository's file can still name it (qits-5828)
+	if d.DefaultAgentType() != apigen.AgentTypeClaude {
+		t.Fatalf("the default is %s", d.DefaultAgentType())
 	}
 	if d.SurfaceConfigurations() == nil || d.AmbientFacts()["project"] != "proj-a" {
 		t.Fatalf("unexpected SurfaceConfigurations/AmbientFacts")

@@ -17,7 +17,6 @@ func TestARefinementUsesAFastModelUnlessOneIsConfigured(t *testing.T) {
 		"Antigravity":             {apigen.AgentTypeAgy, "", "--model 'gemini-helium' --effort 'low'", ""},
 		"Antigravity, blank":      {apigen.AgentTypeAgy, "  ", "--model 'gemini-helium' --effort 'low'", ""},
 		"Antigravity, configured": {apigen.AgentTypeAgy, "gemini-4-neon-high", "--model 'gemini-4-neon-high'", "--effort"},
-		"Kimi":                    {apigen.AgentTypeKimi, "", "", "--model"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var script string

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents/acp"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 )
 
@@ -166,6 +165,8 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 	harness := apigen.AgentTypeClaude
 	if parsed, ok := ParseAgentType(cmd.AgentType); ok {
 		harness = parsed
+	} else if IsRetiredHarness(cmd.AgentType) {
+		return // nothing here reads its transcript, so what the log has of it stays
 	}
 	agent, err := NewCodingAgent(harness)
 	if err != nil {
@@ -219,7 +220,7 @@ func (s *AgentTranscriptService) Sweep(commandID, configDir string) {
 			subStats = s.importAgySidechains(buf, transcript, commandID, session.SessionID)
 		} else {
 			subDir := filepath.Join(configDir, agent.SubagentsDir(ContainerCwd, session.SessionID))
-			subStats = s.importSidechains(buf, subDir, commandID, session.SessionID, harness)
+			subStats = s.importClaudeSidechains(buf, subDir, commandID, session.SessionID)
 		}
 		buf.skipping = false
 		if firstVisit {
@@ -261,8 +262,6 @@ func (s *AgentTranscriptService) ResolveTranscript(configDir string, agent Codin
 	switch session.AgentType {
 	case apigen.AgentTypeClaude:
 		return findByFilename(filepath.Join(configDir, "projects"), session.SessionID+".jsonl")
-	case apigen.AgentTypeKimi:
-		return findKimiTranscript(filepath.Join(configDir, "sessions"), session.SessionID)
 	default:
 		return ""
 	}
@@ -301,64 +300,20 @@ func findByFilename(projectsDir, filename string) string {
 	return found
 }
 
-func findKimiTranscript(sessionsDir, sessionID string) string {
-	info, err := os.Stat(sessionsDir)
-	if err != nil || !info.IsDir() {
-		return ""
-	}
-	var found string
-	_ = filepath.WalkDir(sessionsDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || found != "" {
-			return nil
-		}
-		rel, relErr := filepath.Rel(sessionsDir, path)
-		if relErr != nil {
-			return nil
-		}
-		depth := 0
-		if rel != "." {
-			depth = strings.Count(rel, string(filepath.Separator)) + 1
-		}
-		if depth > 2 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() && filepath.Base(path) == sessionID {
-			candidate := filepath.Join(path, "agents", "main", "wire.jsonl")
-			if isRegularFile(candidate) {
-				found = candidate
-				return filepath.SkipAll
-			}
-		}
-		return nil
-	})
-	return found
-}
-
 type transcriptNormalizer interface {
 	OnWireLine(rawLine string) []string
 	Reset()
 }
 
 func newTranscriptNormalizer(agentType apigen.AgentType, sessionID, sidechainAgentID string) transcriptNormalizer {
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		n := acp.NewKimiEventNormalizer(sessionID)
-		if sidechainAgentID != "" {
-			n.AsSidechain(sidechainAgentID)
-		}
-		return n
-	case apigen.AgentTypeAgy:
-		n := NewAgyTranscriptNormalizer(sessionID)
-		if sidechainAgentID != "" {
-			n.AsSidechain(sidechainAgentID)
-		}
-		return n
-	default:
+	if agentType != apigen.AgentTypeAgy {
 		return nil
 	}
+	n := NewAgyTranscriptNormalizer(sessionID)
+	if sidechainAgentID != "" {
+		n.AsSidechain(sidechainAgentID)
+	}
+	return n
 }
 
 func (s *AgentTranscriptService) importJSONL(
@@ -404,29 +359,9 @@ type sidechainMeta struct {
 	toolUseID   string
 }
 
-func (s *AgentTranscriptService) importSidechains(
-	buf *importBuffer,
-	subagentsDir, commandID, sessionID string,
-	agentType apigen.AgentType,
-) []SessionStat {
-	info, err := os.Stat(subagentsDir)
-	if err != nil || !info.IsDir() {
-		return nil
-	}
-	switch agentType {
-	case apigen.AgentTypeClaude:
-		return s.importClaudeSidechains(buf, subagentsDir, commandID, sessionID, agentType)
-	case apigen.AgentTypeKimi:
-		return s.importKimiSidechains(buf, subagentsDir, commandID, sessionID, agentType)
-	default:
-		return nil
-	}
-}
-
 func (s *AgentTranscriptService) importClaudeSidechains(
 	buf *importBuffer,
 	subagentsDir, commandID, sessionID string,
-	agentType apigen.AgentType,
 ) []SessionStat {
 	entries, err := os.ReadDir(subagentsDir)
 	if err != nil {
@@ -451,44 +386,8 @@ func (s *AgentTranscriptService) importClaudeSidechains(
 		buf.skipping = !fits[sidechain]
 		meta := readSidechainMeta(subagentsDir, agentID)
 		buf.add(agentMetaLine(agentID, meta), time.Now().UTC())
-		col := &statCollector{agentType: agentType}
+		col := &statCollector{agentType: apigen.AgentTypeClaude}
 		s.importJSONL(buf, sidechain, col, nil)
-		stats = append(stats, col.toStat(commandID, sessionID, agentID, meta))
-	}
-	return stats
-}
-
-func (s *AgentTranscriptService) importKimiSidechains(
-	buf *importBuffer,
-	subagentsDir, commandID, sessionID string,
-	agentType apigen.AgentType,
-) []SessionStat {
-	entries, err := os.ReadDir(subagentsDir)
-	if err != nil {
-		return nil
-	}
-	var dirs []string
-	for _, e := range entries {
-		if e.IsDir() && e.Name() != "main" {
-			if isRegularFile(filepath.Join(subagentsDir, e.Name(), "wire.jsonl")) {
-				dirs = append(dirs, e.Name())
-			}
-		}
-	}
-	sort.Strings(dirs)
-	paths := make([]string, len(dirs))
-	for i, dir := range dirs {
-		paths[i] = filepath.Join(subagentsDir, dir, "wire.jsonl")
-	}
-	fits := buf.newestThatFit(paths)
-	var stats []SessionStat
-	for i, agentID := range dirs {
-		wire := paths[i]
-		buf.skipping = !fits[wire]
-		meta := sidechainMeta{}
-		buf.add(agentMetaLine(agentID, meta), time.Now().UTC())
-		col := &statCollector{agentType: agentType}
-		s.importJSONL(buf, wire, col, newTranscriptNormalizer(agentType, sessionID, agentID))
 		stats = append(stats, col.toStat(commandID, sessionID, agentID, meta))
 	}
 	return stats
@@ -571,8 +470,6 @@ func isConversationTurn(rawLine string, agentType apigen.AgentType) bool {
 	switch agentType {
 	case apigen.AgentTypeClaude:
 		return isEnvelopeConversationTurn(node)
-	case apigen.AgentTypeKimi:
-		return isKimiRawConversationTurn(node)
 	case apigen.AgentTypeAgy:
 		return isAgyConversationTurn(node)
 	default:
@@ -608,42 +505,6 @@ func isEnvelopeConversationTurn(node map[string]json.RawMessage) bool {
 	if err := json.Unmarshal(msg.Content, &blocks); err == nil {
 		for _, b := range blocks {
 			if b.Type == "text" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isKimiRawConversationTurn(node map[string]json.RawMessage) bool {
-	if _, has := node["metadata"]; has {
-		return false
-	}
-	if _, has := node["config"]; has {
-		return false
-	}
-	if _, has := node["session"]; has {
-		return false
-	}
-	role := jsonString(node, "role")
-	if role != "user" && role != "assistant" {
-		return false
-	}
-	contentRaw, ok := node["content"]
-	if !ok || len(contentRaw) == 0 {
-		return false
-	}
-	var asStr string
-	if err := json.Unmarshal(contentRaw, &asStr); err == nil {
-		return strings.TrimSpace(asStr) != ""
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(contentRaw, &blocks); err == nil {
-		for _, b := range blocks {
-			if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
 				return true
 			}
 		}

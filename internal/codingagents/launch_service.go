@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
-	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents/acp"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/secrets"
 )
@@ -371,7 +370,7 @@ func (s *AgentLaunchService) Launch(req AgentLaunchRequest) (commands.Command, e
 	return s.LaunchChat(req)
 }
 
-// LaunchChat launches a pipe-backed chat command (Claude stream-json or Kimi ACP).
+// LaunchChat launches a pipe-backed chat command (stream-json).
 func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Command, error) {
 	surface, err := req.RequiredSurface()
 	if err != nil {
@@ -398,15 +397,9 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	cfg := s.configurationFor(surface)
 	cfg.RemoteControl = cfg.RemoteControl || pinned.PersonLed
 	var factory commands.ChatProtocolFactory
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		acpCfg := s.BuildAcpSessionConfig(req.Scope, surface, pinned, false, req.Environment)
-		factory = func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
-			return acp.NewAcpChatProtocol(proc, acpCfg)
-		}
-	case apigen.AgentTypeAgy:
+	if agentType == apigen.AgentTypeAgy {
 		factory = s.agyChatProtocol(pinned)
-	default:
+	} else {
 		factory = s.claudeChatProtocol(pinned, surface, cfg, entityKey)
 	}
 
@@ -454,15 +447,9 @@ func (s *AgentLaunchService) LaunchAutonomous(name string) (commands.Command, er
 	}
 	cfg := s.configurationFor(apigen.AgentSurfaceEpicAutonomous)
 	var factory commands.ChatProtocolFactory
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		acpCfg := s.BuildAcpSessionConfig(AgentMcpScopeRepository, apigen.AgentSurfaceEpicAutonomous, pinned, true, nil)
-		factory = func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
-			return acp.NewAcpChatProtocol(proc, acpCfg)
-		}
-	case apigen.AgentTypeAgy:
+	if agentType == apigen.AgentTypeAgy {
 		factory = s.agyChatProtocol(pinned)
-	default:
+	} else {
 		factory = s.claudeChatProtocol(pinned, apigen.AgentSurfaceEpicAutonomous, cfg, containerEntityKey)
 	}
 
@@ -600,10 +587,7 @@ func (s *AgentLaunchService) LaunchLogin(agentType apigen.AgentType) (commands.C
 	}
 	spec := s.RenderLogin(agentType)
 	name := "Claude sign-in"
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		name = "Kimi sign-in"
-	case apigen.AgentTypeAgy:
+	if agentType == apigen.AgentTypeAgy {
 		name = "Antigravity sign-in"
 	}
 	return s.commands.LaunchAgent(
@@ -621,21 +605,13 @@ func (s *AgentLaunchService) LaunchLogin(agentType apigen.AgentType) (commands.C
 // RenderLogin renders the login terminal LaunchSpec with credential-volume env overlay.
 func (s *AgentLaunchService) RenderLogin(agentType apigen.AgentType) LaunchSpec {
 	env := make(map[string]string)
-	if strings.TrimSpace(s.claudeMount) != "" {
-		if UsesHomeMount(agentType) {
-			env["HOME"] = s.claudeMount
-		} else if agentType == apigen.AgentTypeKimi {
-			env["KIMI_CODE_HOME"] = s.claudeMount + "/.kimi-code"
-		}
+	if strings.TrimSpace(s.claudeMount) != "" && UsesHomeMount(agentType) {
+		env["HOME"] = s.claudeMount
 	}
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		return LaunchSpec{Script: "exec kimi login", Interactive: true, Environment: env}
-	case apigen.AgentTypeAgy:
+	if agentType == apigen.AgentTypeAgy {
 		return LaunchSpec{Script: "exec agy login", Interactive: true, Environment: env}
-	default:
-		return LaunchSpec{Script: "exec claude" + NoAttributionFlag(), Interactive: true, Environment: env}
 	}
+	return LaunchSpec{Script: "exec claude" + NoAttributionFlag(), Interactive: true, Environment: env}
 }
 
 // PinSession generates a command ID and initial AgentSessionRef (or validates resume/fork).
@@ -657,8 +633,8 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 			},
 		}, nil
 	}
-	if err := validateSessionIDForHarness(resumeSessionID, "session id", agentType); err != nil {
-		return PinnedSession{}, err
+	if !isValidUUID(resumeSessionID) {
+		return PinnedSession{}, commands.NewInvalidCommandRequestError("Invalid session id: " + resumeSessionID)
 	}
 	if !s.commands.OwnsSession(resumeSessionID) && !TranscriptExists(s.claudeMount, agentType, resumeSessionID) {
 		return PinnedSession{}, commands.NewInvalidCommandRequestError(
@@ -686,56 +662,6 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 			RecordedAt: time.Now().UTC(),
 		},
 	}, nil
-}
-
-// BuildAcpSessionConfig constructs the ACP session config for a Kimi chat launch.
-func (s *AgentLaunchService) BuildAcpSessionConfig(
-	scope AgentMcpScope,
-	surface apigen.AgentSurface,
-	pinned PinnedSession,
-	readOnly bool,
-	env map[string]string,
-) acp.AcpSessionConfig {
-	cfg := s.configurationFor(surface)
-	attached := s.resolveAttached(scope, cfg, readOnly, env)
-	var servers []acp.AcpMcpServer
-	for _, srv := range attached.Servers {
-		if srv.Key == QitsMCPKey && len(srv.Headers) == 0 {
-			continue
-		}
-		servers = append(servers, acp.NewAcpMcpServer(
-			srv.Key,
-			srv.URL,
-			StripServerPrefix(srv.Key, srv.AllowedTools, false),
-			srv.Headers,
-		))
-	}
-	ext, _ := validateExternalServers(cfg, attached.Servers)
-	for _, srv := range ext {
-		var hdrs map[string]string
-		if srv.HasCredential() {
-			hdrs = map[string]string{srv.HeaderName: srv.HeaderValue}
-		}
-		servers = append(servers, acp.NewAcpMcpServer(
-			srv.Key,
-			srv.URL,
-			StripServerPrefix(srv.Key, srv.AllowedTools, true),
-			hdrs,
-		))
-	}
-	resumeID := ""
-	if pinned.Ref != nil && pinned.Ref.Source == apigen.AgentSessionSourceResumed {
-		resumeID = pinned.Ref.SessionID
-	}
-	cmdID := pinned.CommandID
-	return acp.AcpSessionConfig{
-		Cwd:             ContainerCwd,
-		McpServers:      servers,
-		ResumeSessionID: resumeID,
-		OnSessionID: func(id string) {
-			_ = s.commands.ReportAgentSession(cmdID, id, "")
-		},
-	}
 }
 
 // RenderChat renders the chat LaunchSpec without spawning.
@@ -904,8 +830,8 @@ func (s *AgentLaunchService) configureAgent(
 	if cfg.PermissionMode == apigen.AgentLaunchRecordPermissionModeSkipPermissions {
 		agent.SkipPermissions()
 	}
-	if quiet, ok := agent.(interface{ DenyPrompts() CodingAgent }); ok && pinned.DenyPrompts { // not Kimi
-		quiet.DenyPrompts()
+	if pinned.DenyPrompts {
+		agent.DenyPrompts()
 	}
 	if strings.TrimSpace(cfg.Model) != "" {
 		agent.Model(cfg.Model)
@@ -1137,19 +1063,6 @@ func (s *AgentLaunchService) configurationFor(surface apigen.AgentSurface) Agent
 		surface, s.defaults.DefaultAgentType(), s.defaults.ActivityTrackingEnabled())
 }
 
-func (s *AgentLaunchService) resolveAttached(
-	scope AgentMcpScope,
-	cfg AgentSurfaceConfiguration,
-	unattended bool,
-	env map[string]string,
-) AttachedServers {
-	res, err := s.attachedServersChecked(scope, cfg, unattended, env)
-	if err != nil {
-		return AttachedServers{}
-	}
-	return res
-}
-
 func (s *AgentLaunchService) attachedServersChecked(
 	scope AgentMcpScope,
 	cfg AgentSurfaceConfiguration,
@@ -1317,19 +1230,6 @@ func normalizeEntityKey(key string) string {
 	return key
 }
 
-func validateSessionIDForHarness(value, label string, agentType apigen.AgentType) error {
-	if !UsesUUIDSessions(agentType) {
-		if !isValidKimiSessionID(value) {
-			return commands.NewInvalidCommandRequestError("Invalid " + label + ": " + value)
-		}
-		return nil
-	}
-	if !isValidUUID(value) {
-		return commands.NewInvalidCommandRequestError("Invalid " + label + ": " + value)
-	}
-	return nil
-}
-
 func collectRedactions(attached []ScopedMcp, ext []AgentExternalMcpServer) []string {
 	seen := make(map[string]struct{})
 	var out []string
@@ -1353,21 +1253,12 @@ func collectRedactions(attached []ScopedMcp, ext []AgentExternalMcpServer) []str
 }
 
 func harnessDisplayName(agentType apigen.AgentType, interactive bool) string {
-	switch agentType {
-	case apigen.AgentTypeKimi:
-		if interactive {
-			return "Kimi Code terminal"
-		}
-		return "Kimi Code"
-	case apigen.AgentTypeAgy:
-		if interactive {
-			return "Antigravity terminal"
-		}
-		return "Antigravity"
-	default:
-		if interactive {
-			return "Claude Code terminal"
-		}
-		return "Claude Code"
+	name := "Claude Code"
+	if agentType == apigen.AgentTypeAgy {
+		name = "Antigravity"
 	}
+	if interactive {
+		name += " terminal"
+	}
+	return name
 }
