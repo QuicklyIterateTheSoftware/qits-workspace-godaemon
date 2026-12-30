@@ -69,6 +69,13 @@ func TestASignInIsHandedOver(t *testing.T) {
 			} else {
 				known = append(known, "AGY_CLI_DISABLE_AUTO_UPDATE", "SHELL")
 			}
+			own := "CLAUDE_CONFIG_DIR=" + home + "/.claude"
+			if harness == harnessAgy {
+				own = "AGY_CLI_DISABLE_AUTO_UPDATE=true"
+			}
+			if !strings.Contains("\x00"+tr.left("variables"), "\x00"+own+"\x00") {
+				t.Error("the CLI does not see its own variable")
+			}
 			for entry := range strings.SplitSeq(strings.Trim(tr.left("variables"), "\x00"), "\x00") {
 				name, value, _ := strings.Cut(entry, "=")
 				if !slices.Contains(known, name) || strings.Contains(value, "marker-") || strings.Contains(value, "/claude-home") {
@@ -90,6 +97,8 @@ func TestAFailureSaysWhyWithoutASecret(t *testing.T) {
 			"a shortened code":     {`echo "bad ${code:0:14}... given"; exit 1`, "bad [removed]... given"},
 			"the address":          {`echo "visit $address again"; exit 1`, "visit [removed] again"},
 			"the state":            {`echo "state ${code##*#} is old"; exit 1`, "state [removed] is old"},
+			"the challenge":        {`c=${address#*code_challenge=}; echo "proof ${c%%&*} is old"; exit 1`, "proof [removed] is old"},
+			"a part of the token":  {`echo "Bearer ` + testToken[:18] + ` refused"; exit 1`, "Bearer [removed] refused"},
 			"the login":            {`login` + talks + `echo "token $access refused"; exit 1`, "token [removed] refused"},
 			"a login on two lines": {`login` + talks + `printf 'token\n%s\n%s refused\n' "${access:0:13}" "${access:13}"; exit 1`, "[removed] refused"},
 			"an unknown token":     {`echo "token sk-ant-oat01-AbCdEfGhIjKlMn refused"; exit 1`, "token [removed] refused"},

@@ -47,7 +47,7 @@ func readLogin(harness, home string) Login {
 	if harness == harnessAgy {
 		path, parse = filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), ParseAgyCredential
 	}
-	// Not blocking, as the path could be a pipe.
+	// Not blocking, as the path could be a pipe: that is empty then, so it holds no JSON.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Login{Kind: KindMissing}
@@ -56,9 +56,6 @@ func readLogin(harness, home string) Login {
 		return Login{Kind: KindUnreadable}
 	}
 	defer func() { _ = file.Close() }()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
-		return Login{Kind: KindUnreadable}
-	}
 	content, err := io.ReadAll(io.LimitReader(file, loginFileMax+1))
 	if err != nil || len(content) > loginFileMax {
 		return Login{Kind: KindUnreadable}

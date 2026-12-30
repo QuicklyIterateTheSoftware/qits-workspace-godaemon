@@ -103,6 +103,7 @@ func TestDetail(t *testing.T) {
 		"x " + strings.Repeat("ä ", 400): "x " + strings.TrimSpace(strings.Repeat("ä ", 149)),
 		"no s3cret-value-with-length":    "no [removed]",
 		"no s3cret-\x1b[1mvalue here":    "no [removed] here",
+		"no\ns3cre\nt-va is bad":         "[removed] is bad", // wrapped, and each piece is short
 		"no S3CR":                        "no S3CR",
 		"the pin is ab1!":                "the pin is [removed]",
 		"see HTTPS://x.example?a=b now":  "see [removed] now",
