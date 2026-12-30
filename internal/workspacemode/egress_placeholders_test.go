@@ -398,6 +398,31 @@ func TestALoginThatAppearsMeanwhileStays(t *testing.T) {
 	}
 }
 
+// The placeholder is written already, and the unified login was not there when clearUnified looked.
+func TestAUnifiedLoginThatAppearsAfterTheHealStays(t *testing.T) {
+	for name, before := range map[string]string{"none before": "", "a damaged before": `{"token":{"access_token":"` + ph + `"}}`} {
+		t.Run(name, func(t *testing.T) {
+			v := newEgressVolume(t)
+			if before != "" {
+				v.put(v.agy(""), before)
+			}
+			landed := false
+			v.p.beforeSwap = func(path string) {
+				if path == v.agy("-unified") {
+					landed = true
+					v.put(path, realAgy)
+				}
+			}
+			v.p.SignedOut(apigen.AgentTypeAgy)
+			if !landed {
+				t.Fatal("no sign-in landed")
+			}
+			v.holds(v.agy(""), runnersAgy, 0o600)
+			v.holds(v.agy("-unified"), realAgy, 0o600)
+		})
+	}
+}
+
 func TestDaemonsThatWriteAtTheSameMomentLeaveAWholeFile(t *testing.T) {
 	for _, damaged := range []bool{false, true} {
 		v := newEgressVolume(t)

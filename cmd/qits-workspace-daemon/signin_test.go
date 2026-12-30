@@ -23,6 +23,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/startup"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
 // asDaemon in the environment makes this test binary the daemon, for what only a process of its own shows: signals, exit
@@ -64,6 +65,7 @@ func signInDaemon(t *testing.T, variables map[string]string, end func(*exec.Cmd,
 		}
 	}
 	cmd.Env = append(cmd.Env, asDaemon+"=1", "PATH="+dir+":"+os.Getenv("PATH"), envMode+"="+modeSignIn,
+		workspacemode.EnvClaudeMount+"="+testHome,
 		signinmode.EnvHarness+"=claude", signinmode.EnvToken+"=marker-of-the-token",
 		signinmode.EnvURL+"=ws"+strings.TrimPrefix(server.URL, "http")+"/marker-of-the-id")
 	for name, value := range variables {

@@ -23,10 +23,45 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/startup"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry/receiver"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/withtelemetry"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/workspacemode"
 )
 
 // testProgram makes the test binary one of the programs that the tests start.
 const testProgram = "QITS_TEST_PROGRAM"
+
+// testHome is the home of every test here, and callersHome the one from before, for the go command.
+var testHome, callersHome string
+
+// leaveTheRealHome keeps the tests off the credential volume: in an agent's container the environment names the real one
+// and qits-egress, so a daemon that a test runs would work on the logins of all agents of the node (qits-5828).
+func leaveTheRealHome() (tidy func(), err error) {
+	dir, err := os.MkdirTemp("", "qits-workspace-daemon-test-")
+	if err != nil {
+		return nil, err
+	}
+	testHome, callersHome = dir, os.Getenv("HOME")
+	for name, value := range map[string]string{workspacemode.EnvEgressProxy: "", workspacemode.EnvClaudeMount: dir,
+		"HOME": dir, "CLAUDE_CONFIG_DIR": filepath.Join(dir, ".claude")} {
+		if err := os.Setenv(name, value); err != nil {
+			return nil, err
+		}
+	}
+	return func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// It looks at the variables only, so that it is harmless without leaveTheRealHome.
+func TestTheTestsLeaveTheRealHome(t *testing.T) {
+	cfg := workspacemode.LoadConfigFromEnv()
+	if cfg.EgressProxy != "" {
+		t.Error("the tests reach qits-egress")
+	}
+	for name, dir := range map[string]string{workspacemode.EnvClaudeMount: cfg.ClaudeMount, "HOME": os.Getenv("HOME"),
+		"CLAUDE_CONFIG_DIR": os.Getenv("CLAUDE_CONFIG_DIR")} {
+		if testHome == "" || (dir != testHome && filepath.Dir(dir) != testHome) {
+			t.Errorf("%s is %q", name, dir)
+		}
+	}
+}
 
 // TestMain makes the test binary the command, or a program, as it is called.
 func TestMain(m *testing.M) {
@@ -41,7 +76,14 @@ func TestMain(m *testing.M) {
 	case "":
 		startRoot = "/nonexistent" // qits-5438: no line of start times, whose numbers differ from run to run
 		os.Unsetenv(startup.Variable)
-		os.Exit(m.Run())
+		tidy, err := leaveTheRealHome()
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		code := m.Run()
+		tidy()
+		os.Exit(code)
 	case "service": // telemetry as our Go services have it
 		ctx := context.Background()
 		stop, err := telemetry.Setup(ctx, telemetry.Options{Tokens: serviceToken{}})
@@ -132,7 +174,9 @@ func listening(t *testing.T) (ports []int) {
 func TestRealProgramsArrive(t *testing.T) {
 	r := receiver.New(t, nil)
 	program := filepath.Join(t.TempDir(), "program")
-	if out, err := exec.Command("go", "build", "-o", program, "./testdata/program").CombinedOutput(); err != nil {
+	build := exec.Command("go", "build", "-o", program, "./testdata/program")
+	build.Env = append(os.Environ(), "HOME="+callersHome) // its caches
+	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	self, _ := os.Executable()

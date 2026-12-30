@@ -61,7 +61,8 @@ type EgressPlaceholders struct {
 	client    *http.Client
 	now       func() time.Time
 	logger    *slog.Logger
-	// beforeSwap runs between the read of a file and its last check, for the tests of what others write meanwhile.
+	// beforeSwap runs between the read of a file and its last check or its removal, for the tests of what others write
+	// meanwhile.
 	beforeSwap func(path string)
 
 	mu          sync.Mutex
@@ -364,15 +365,23 @@ func (p *EgressPlaceholders) agyReadsUnified() bool {
 }
 
 // clearUnified takes the marker away, with which agy does not read the placeholder just written, and a unified file
-// that holds no login. The runner removes any unified file here; a real login stays.
+// that holds no login. The runner removes any unified file here; a real login stays. A unified file that was not there
+// is not removed either: one that is there by then is a sign-in that landed meanwhile.
 func (p *EgressPlaceholders) clearUnified(dir string) {
 	unified := filepath.Join(dir, agyUnifiedTokenFile)
-	if notEmpty(unified) {
-		if kind := agyFileOf(readShared(unified)).kind; kind != loginWhole && kind != loginDamaged {
-			return
+	remove := []string{filepath.Join(dir, agyUnifiedSessionFile)}
+	if onVolume(unified) {
+		if notEmpty(unified) {
+			if kind := agyFileOf(readShared(unified)).kind; kind != loginWhole && kind != loginDamaged {
+				return
+			}
 		}
+		remove = []string{unified, remove[0]}
 	}
-	for _, path := range []string{unified, filepath.Join(dir, agyUnifiedSessionFile)} {
+	if p.beforeSwap != nil {
+		p.beforeSwap(unified)
+	}
+	for _, path := range remove {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			p.logger.Warn("a file of agy's unified sign-in could not be removed",
 				"reason", daemonlog.IOFailed, "harness", apigen.AgentTypeAgy, "path", path, "err", err)
