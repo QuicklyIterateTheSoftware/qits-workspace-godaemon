@@ -40,6 +40,8 @@ type RuntimeOptions struct {
 	AgentsDir    string
 	CgroupDir    string
 	Processes    codingagents.ProcessRunner
+	// EgressTransport carries the questions to qits-egress; the default transport when nil.
+	EgressTransport http.RoundTripper
 	// CheckoutBinary is the qits CLI the release checkout is followed with; qits when blank.
 	CheckoutBinary string
 	// OtherProjectsDir is where the checkouts of the other projects go; OtherProjectsDir when blank.
@@ -629,6 +631,8 @@ func (r *Runtime) wireAgents(
 	tail.Start()
 
 	authStatus := codingagents.NewAgentAuthStatus(processes, r.cfg.ClaudeMount, r.workspaceDir)
+	placeholders := NewEgressPlaceholders(r.cfg, processes, r.opts.EgressTransport, r.logger)
+	authStatus.AskFirst(placeholders.SignedOut)
 	harnessAuth := NewHarnessAuthOverlay(func() []codingagents.HarnessCapabilities {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
@@ -706,6 +710,7 @@ func (r *Runtime) wireAgents(
 	r.bgWG.Add(1)
 	go func() {
 		defer r.bgWG.Done()
+		placeholders.HealAll() // the probes read what it writes
 		caps := capSvc.ReportAll()
 		r.mu.Lock()
 		r.harnessCaps = caps
