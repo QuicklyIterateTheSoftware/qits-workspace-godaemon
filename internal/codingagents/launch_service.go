@@ -1039,6 +1039,11 @@ func (s *AgentLaunchService) initialPrompt(cfg AgentSurfaceConfiguration) string
 	return RenderPromptTemplate(cfg.InitialPrompt, facts)
 }
 
+// ResolveHarness returns the harness type that will be used for a launch with resumeSessionID and explicit.
+func (s *AgentLaunchService) ResolveHarness(resumeSessionID string, explicit apigen.AgentType) apigen.AgentType {
+	return s.resolveHarness(resumeSessionID, explicit)
+}
+
 func (s *AgentLaunchService) resolveHarness(resumeSessionID string, explicit apigen.AgentType) apigen.AgentType {
 	if resumeSessionID != "" {
 		if raw, ok := s.commands.AgentTypeForSession(resumeSessionID); ok {

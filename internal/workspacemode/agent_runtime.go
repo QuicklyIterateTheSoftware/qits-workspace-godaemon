@@ -279,6 +279,7 @@ type AgentRuntime struct {
 	formerBase      string
 	otherProjects   string // the directory of the other projects' checkouts, or blank
 	images          *AgentImages
+	audio           *AudioBridge
 	terminalTurns   *TerminalTurnGate
 	inFlight        func(commandID string) bool
 	busySeq         func(commandID string) (uint64, bool)
@@ -403,6 +404,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		formerBase:      cfg.FormerBase,
 		otherProjects:   cfg.OtherProjectsDir,
 		images:          NewAgentImages(cfg.ImagesDir),
+		audio:           NewAudioBridge(logger),
 		terminalTurns:   NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
 		inFlight:        inFlight,
 		busySeq:         cfg.BusySeq,
@@ -437,7 +439,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	return r
 }
 
-// Close shuts down the terminal turn gate timers and stops retrying held turns.
+// Close shuts down the terminal turn gate timers, audio bridges, and stops retrying held turns.
 func (r *AgentRuntime) Close() {
 	r.mu.Lock()
 	if !r.closed {
@@ -445,9 +447,36 @@ func (r *AgentRuntime) Close() {
 		close(r.closedCh)
 	}
 	r.mu.Unlock()
+	if r.audio != nil {
+		r.audio.Close()
+	}
 	if r.terminalTurns != nil {
 		r.terminalTurns.Close()
 	}
+}
+
+// Audio returns the per-agent audio bridge.
+func (r *AgentRuntime) Audio() *AudioBridge {
+	return r.audio
+}
+
+// AudioAddress returns the loopback ANTIGRAVITY_MIC address allocated for agentID, if any.
+func (r *AgentRuntime) AudioAddress(agentID string) (string, bool) {
+	if r.audio == nil {
+		return "", false
+	}
+	return r.audio.Addr(agentID)
+}
+
+// HasAgent reports whether agentID is currently known in memory or exists on disk.
+func (r *AgentRuntime) HasAgent(agentID string) bool {
+	if !ValidAgentID(agentID) {
+		return false
+	}
+	r.mu.Lock()
+	known := r.agents[agentID] != nil
+	r.mu.Unlock()
+	return known || r.requireExists(agentID) == nil
 }
 
 // Start creates the agent's worktree if missing and starts its harness unless already running.
@@ -1022,6 +1051,9 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 	if err := r.images.Remove(agentID); err != nil {
 		r.logger.Warn("could not remove the agent's pasted images", "reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
 	}
+	if r.audio != nil {
+		r.audio.Remove(agentID)
+	}
 	if err := codingagents.RemoveAgyAgentState(r.claudeMount, agentID); err != nil {
 		r.logger.Warn("could not remove the agent's Antigravity state", "reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
 	}
@@ -1376,6 +1408,9 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	launch := agent.launch
 	dir := agent.directory
 	agentID := agent.agentID
+	interactiveMode := agent.mode == apigen.AgentLaunchModeInteractive
+	harness := agent.harness
+	hasCustomMic := !isJavaBlank(agent.env[AntigravityMicEnvVar])
 	carried, last := nameAfterLaunch(agent, resume), agent.carriedName
 	if said != nil {
 		r.giveLocked(agent, said, "")
@@ -1383,6 +1418,15 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	}
 	agent.launches++
 	r.mu.Unlock()
+	if interactiveMode && !hasCustomMic && r.audio != nil && launch != nil &&
+		launch.ResolveHarness(resumeID, harness) == apigen.AgentTypeAgy {
+		if addr, err := r.audio.EnsureListener(agentID); err == nil && addr != "" {
+			req.Environment = map[string]string{AntigravityMicEnvVar: addr}
+		} else if err != nil {
+			r.logger.WarnContext(ctx, "could not allocate Antigravity audio bridge listener",
+				"reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
+		}
+	}
 	cmd, err := launch.Launch(req)
 	r.mu.Lock()
 	agent.launches--

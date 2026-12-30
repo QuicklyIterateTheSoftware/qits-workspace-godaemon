@@ -91,8 +91,8 @@ info:
 
     ## The websockets
 
-    OpenAPI does not model websockets, so the two live under `x-websockets` at the bottom of this
-    file, with the same level of detail. Read that section before building a client for either.
+    OpenAPI does not model websockets, so they live under `x-websockets` at the bottom of this
+    file, with the same level of detail. Read that section before building a client for any of them.
 servers:
   - url: /
     description: Daemon routes mounted with their container prefix (`/workspaces/container/{workspaceId}`).
@@ -2943,17 +2943,20 @@ components:
         error: {type: string}
 x-websockets:
   description: |
-    Two sockets, served on this same server beside the REST routes and reached through the same
+    Three sockets, served on this same server beside the REST routes and reached through the same
     proxy. **Not over the control socket, deliberately**: that protocol's command triple is
-    fire-and-collect — no stdin, no resize — so carrying an interactive terminal over it would mean
-    new message types and a capability bump for something this HTTP server already does.
+    fire-and-collect — no stdin, no resize — so carrying an interactive terminal or audio streams
+    over it would mean new message types and a capability bump for something this HTTP server
+    already does.
 
-    Both authenticate at the **handshake**, with the same `Authorization: Bearer` header. An
+    All authenticate at the **handshake**, with the same `Authorization: Bearer` header. An
     unauthenticated caller never gets a socket (`401` at the upgrade); a path that names no command
-    is rejected `404` there too, so a caller learns nothing about which commands exist.
+    or agent is rejected `404` there too, so a caller learns nothing about which commands or agents
+    exist.
 
-    Both are keyed by command id. **Key your client component by command id as well** — a relaunch
-    must recreate the terminal rather than reuse a socket bound to a dead process.
+    `terminal` and `chat` are keyed by command id. **Key your client component by command id as well** — a relaunch
+    must recreate the terminal rather than reuse a socket bound to a dead process. `audio` is keyed
+    by agent id and persists across command relaunches for the lifetime of the agent worktree.
 
     **Closing detaches; it never terminates.** That is what makes a command survive a browser
     refresh. To actually stop a process, call `POST /commands/{id}/terminate`.
@@ -3067,3 +3070,36 @@ x-websockets:
         Auto-reconnect on close after about 1.5 s. Queue messages sent while down and flush them on
         open; a send while closed triggers an immediate reconnect attempt. The full replay on
         attach is what makes this safe.
+    audio:
+      path: /audio/agent-worktrees/{agentId}
+      summary: Multiplexed raw TCP bridge for local Antigravity microphone and speaker streams.
+      onAttach: |
+        Replaces any previously attached audio bridge socket for `{agentId}` (the superseded socket
+        is closed with `1000`). While no bridge socket is attached, TCP dials from `agy` to its
+        loopback `ANTIGRAVITY_MIC` listener are closed immediately so voice commands fail fast
+        instead of hanging.
+      framing: |
+        Binary WebSocket messages only. Each frame has a 5-byte header followed by up to 32768 bytes
+        of payload: `[type: 1 byte][streamID: 4 bytes big-endian uint32][payload: 0..32768 bytes]`.
+        Up to 16 concurrent streams may be open per agent.
+      frames:
+        - type: "0x01 OPEN"
+          direction: serverToClient
+          description: |
+            Empty payload. Emitted when `agy` connects to the agent's loopback `ANTIGRAVITY_MIC`
+            listener; the client dials the workstation `agy mic-serve` TCP endpoint for `streamID`.
+        - type: "0x02 DATA"
+          direction: bidirectional
+          description: Raw TCP bytes for `streamID` (at most 32 KiB per frame).
+        - type: "0x03 CLOSE"
+          direction: bidirectional
+          description: Clean EOF / half-close (`CloseWrite`) for `streamID`.
+        - type: "0x04 RESET"
+          direction: bidirectional
+          description: |
+            Optional UTF-8 error reason. Immediate abort or local dial failure; the peer closes the
+            TCP socket for `streamID` immediately.
+      reconnect: |
+        When the bridge WebSocket disconnects, all in-flight TCP streams for the agent are closed
+        immediately. Clients reconnect with backoff on transient drops and stop silently on HTTP 404
+        (older daemon without audio bridge support).

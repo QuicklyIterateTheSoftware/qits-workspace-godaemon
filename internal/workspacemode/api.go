@@ -211,6 +211,11 @@ func (a *WorkspaceAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.HasPrefix(path, AudioBridgePathPrefix) {
+		a.handleAudioSocket(w, r, path)
+		return
+	}
+
 	if path == CommandsPath || strings.HasPrefix(path, CommandsPath+"/") {
 		a.handleCommand(w, r, path)
 		return
@@ -233,6 +238,24 @@ func (a *WorkspaceAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+}
+
+// --- /audio/agent-worktrees/{agentId} ---
+
+func (a *WorkspaceAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request, path string) {
+	a.mu.RLock()
+	agents := a.agents
+	a.mu.RUnlock()
+	if agents == nil {
+		httpapi.WriteError(w, http.StatusServiceUnavailable, "Agents are not available yet")
+		return
+	}
+	agentID := strings.TrimPrefix(path, AudioBridgePathPrefix)
+	if agentID == "" || strings.Contains(agentID, "/") || !agents.HasAgent(agentID) {
+		httpapi.WriteErrorCode(w, http.StatusNotFound, CodeNoSuchAgent, "No such agent")
+		return
+	}
+	agents.Audio().ServeWebSocket(w, r, agentID)
 }
 
 // --- /commands ---
