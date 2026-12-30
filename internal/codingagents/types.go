@@ -832,10 +832,14 @@ type AgentLaunchRequest struct {
 	Fork              bool
 	DeliverTaskPrompt bool
 	AgentType         apigen.AgentType
-	Environment       map[string]string
-	SessionKey        string
-	EntityID          string
-	EntityFacts       *EntityFacts
+	// Model overrides the surface or harness default model when non-empty.
+	Model string
+	// Effort overrides the surface or harness default reasoning effort when non-empty.
+	Effort      string
+	Environment map[string]string
+	SessionKey  string
+	EntityID    string
+	EntityFacts *EntityFacts
 	// SkipInitialPrompt leaves out the surface's configured first turn; InitialContext still counts.
 	SkipInitialPrompt bool
 	// TrackActivity installs the activity hooks even if the surface has them off.

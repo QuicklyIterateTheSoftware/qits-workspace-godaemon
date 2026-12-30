@@ -390,7 +390,7 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
 	pinned.DenyPrompts = req.DenyPrompts || agentType == apigen.AgentTypeClaude // qits-5903
 	entityKey := s.rememberEntity(req)
-	rendered, err := s.RenderedChat(req.Scope, surface, pinned, agentType, req.Environment, entityKey)
+	rendered, err := s.render(req.Scope, surface, pinned, agentType, false, false, "", req.Environment, entityKey, req.Model, req.Effort)
 	if err != nil {
 		return commands.Command{}, err
 	}
@@ -508,10 +508,10 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	// All that is said first is one launch prompt: text typed while the harness starts can be cut.
 	prompt := strings.Join(s.openingTurns(cfg, req), "\n\n")
 	entityKey := s.rememberEntity(req)
-	rendered, err := s.RenderedInteractive(req.Scope, surface, prompt, pinned, agentType, req.Environment, entityKey)
+	rendered, err := s.render(req.Scope, surface, pinned, agentType, true, false, prompt, req.Environment, entityKey, req.Model, req.Effort)
 	tooLong := err == nil && len(rendered.Spec.Script) > maxLaunchScript
 	if tooLong { // the harness would not start at all, so the prompt is typed
-		rendered, err = s.RenderedInteractive(req.Scope, surface, "", pinned, agentType, req.Environment, entityKey)
+		rendered, err = s.render(req.Scope, surface, pinned, agentType, true, false, "", req.Environment, entityKey, req.Model, req.Effort)
 	}
 	if err != nil {
 		return commands.Command{}, err
@@ -679,7 +679,7 @@ func (s *AgentLaunchService) RenderedChat(
 	env map[string]string,
 	entityKey string,
 ) (RenderedLaunch, error) {
-	return s.render(scope, surface, pinned, agentType, false, false, "", env, entityKey)
+	return s.render(scope, surface, pinned, agentType, false, false, "", env, entityKey, "", "")
 }
 
 // RenderAutonomousChat renders the autonomous chat LaunchSpec without spawning.
@@ -695,7 +695,7 @@ func (s *AgentLaunchService) RenderedAutonomousChat(
 	pinned PinnedSession,
 	agentType apigen.AgentType,
 ) (RenderedLaunch, error) {
-	return s.render(scope, surface, pinned, agentType, false, true, "", nil, containerEntityKey)
+	return s.render(scope, surface, pinned, agentType, false, true, "", nil, containerEntityKey, "", "")
 }
 
 // RenderInteractive renders the interactive LaunchSpec without spawning.
@@ -714,7 +714,7 @@ func (s *AgentLaunchService) RenderedInteractive(
 	env map[string]string,
 	entityKey string,
 ) (RenderedLaunch, error) {
-	return s.render(scope, surface, pinned, agentType, true, false, initialContext, env, entityKey)
+	return s.render(scope, surface, pinned, agentType, true, false, initialContext, env, entityKey, "", "")
 }
 
 func (s *AgentLaunchService) render(
@@ -726,11 +726,18 @@ func (s *AgentLaunchService) render(
 	initialContext string,
 	environment map[string]string,
 	entityKey string,
+	modelOverride, effortOverride string,
 ) (RenderedLaunch, error) {
 	cfg := s.configurationFor(surface)
 	if !cfg.Harness.IsZero() && cfg.Harness != agentType {
 		// They name what the surface's own harness has: this one runs its default (qits-5618).
 		cfg.Model, cfg.Effort = "", ""
+	}
+	if m := strings.TrimSpace(modelOverride); m != "" {
+		cfg.Model = m
+	}
+	if e := strings.TrimSpace(effortOverride); e != "" {
+		cfg.Effort = e
 	}
 	cfg.ActivityTracking = cfg.ActivityTracking || pinned.TrackActivity
 	// The person can go on with their agent from claude.ai and the phone, whatever its surface says.

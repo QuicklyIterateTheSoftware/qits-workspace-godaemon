@@ -52,7 +52,11 @@ type AgentStartRequest struct {
 	EntityID      string
 	WrapperBranch string
 	Harness       apigen.AgentType
-	SessionID     string
+	// Model overrides the surface or harness default model when non-empty.
+	Model string
+	// Effort overrides the surface or harness default reasoning effort when non-empty.
+	Effort    string
+	SessionID string
 	// NewSession starts an empty session, whatever the agent had (qits-5513). A harness that runs stays.
 	NewSession  bool
 	Env         map[string]string
@@ -193,6 +197,8 @@ type runtimeAgent struct {
 	entityID      string
 	wrapperBranch string
 	harness       apigen.AgentType
+	model         string
+	effort        string
 	sessionID     string
 	env           map[string]string
 	surface       apigen.AgentSurface
@@ -596,6 +602,8 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 			agent.harness = parsed
 		}
 	}
+	agent.model = strings.TrimSpace(req.Model)
+	agent.effort = strings.TrimSpace(req.Effort)
 	if req.NewSession && agent.launches > 0 { // that launch may be on the old session
 		return AgentStarted{}, newAgentWorktreeError(http.StatusServiceUnavailable, "The agent is being started right now. Start it again.")
 	}
@@ -1295,6 +1303,8 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		InitialContext:  opening,
 		ResumeSessionID: resumeID,
 		AgentType:       agent.harness,
+		Model:           agent.model,
+		Effort:          agent.effort,
 		// A person's agent starts on an empty prompt, whatever its surface is configured to say first.
 		SkipInitialPrompt: agent.adhoc,
 		// Its hooks tell when a platform turn may be typed.

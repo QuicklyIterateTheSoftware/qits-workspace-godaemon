@@ -1,6 +1,7 @@
 package codingagents
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,6 +28,162 @@ func TestASurfacesModelIsForItsOwnHarnessAlone(t *testing.T) {
 		}
 		if got := [2]string{r.Record.Model, r.Record.Effort}; got != want {
 			t.Errorf("%s runs %q, want %q", harness, got, want)
+		}
+	}
+}
+
+func TestLaunchRequestModelAndEffortOverrides(t *testing.T) {
+	doc, err := ParseAgentConfigurationDocument(`{"version": 2, "surfaces": [{"configuration":
+		{"surface": "project.agent", "harness": "CLAUDE", "model": "opus", "effort": "high", "permissionMode": "SKIP_PERMISSIONS"}}]}`, "test.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		configs    *AgentSurfaceConfigurations
+		harness    apigen.AgentType
+		model      string
+		effort     string
+		wantModel  string
+		wantEffort string
+	}{
+		{
+			name:       "claude explicit model and effort override surface",
+			configs:    NewAgentSurfaceConfigurations(doc),
+			harness:    apigen.AgentTypeClaude,
+			model:      "sonnet",
+			effort:     "medium",
+			wantModel:  "sonnet",
+			wantEffort: "medium",
+		},
+		{
+			name:       "claude effort override keeps surface model",
+			configs:    NewAgentSurfaceConfigurations(doc),
+			harness:    apigen.AgentTypeClaude,
+			effort:     "medium",
+			wantModel:  "opus",
+			wantEffort: "medium",
+		},
+		{
+			name:       "claude unset falls back to surface",
+			configs:    NewAgentSurfaceConfigurations(doc),
+			harness:    apigen.AgentTypeClaude,
+			wantModel:  "opus",
+			wantEffort: "high",
+		},
+		{
+			name:       "agy explicit model and effort",
+			configs:    NewAgentSurfaceConfigurations(doc),
+			harness:    apigen.AgentTypeAgy,
+			model:      "gemini-4-neon",
+			effort:     "medium",
+			wantModel:  "gemini-4-neon",
+			wantEffort: "medium",
+		},
+		{
+			name:       "agy effort override does not inherit claude surface model",
+			configs:    NewAgentSurfaceConfigurations(doc),
+			harness:    apigen.AgentTypeAgy,
+			effort:     "medium",
+			wantModel:  "",
+			wantEffort: "medium",
+		},
+		{
+			name:       "agy unset falls back to harness default",
+			configs:    NewAgentSurfaceConfigurations(doc),
+			harness:    apigen.AgentTypeAgy,
+			wantModel:  "",
+			wantEffort: "",
+		},
+		{
+			name:       "shipped claude effort only leaves model default",
+			configs:    ShippedSurfaceConfigurations(),
+			harness:    apigen.AgentTypeClaude,
+			effort:     "medium",
+			wantModel:  "",
+			wantEffort: "medium",
+		},
+		{
+			name:       "shipped claude unset leaves model and effort default",
+			configs:    ShippedSurfaceConfigurations(),
+			harness:    apigen.AgentTypeClaude,
+			wantModel:  "",
+			wantEffort: "",
+		},
+		{
+			name:       "shipped agy explicit model and effort",
+			configs:    ShippedSurfaceConfigurations(),
+			harness:    apigen.AgentTypeAgy,
+			model:      "gemini-4-neon",
+			effort:     "medium",
+			wantModel:  "gemini-4-neon",
+			wantEffort: "medium",
+		},
+		{
+			name:       "shipped agy unset leaves model and effort default",
+			configs:    ShippedSurfaceConfigurations(),
+			harness:    apigen.AgentTypeAgy,
+			wantModel:  "",
+			wantEffort: "",
+		},
+	}
+
+	for _, tc := range cases {
+		for _, mode := range []apigen.AgentLaunchMode{apigen.AgentLaunchModeChat, apigen.AgentLaunchModeInteractive} {
+			t.Run(tc.name+"/"+mode.String(), func(t *testing.T) {
+				cmds := newFakeAgentCommands()
+				svc := NewAgentLaunchService(cmds, nil, nil, nil, fakeDefaults{configs: tc.configs}, nil, nil, "", 19002, "")
+				_, err := svc.Launch(AgentLaunchRequest{
+					Scope:            AgentMcpScopeRepository,
+					Surface:          apigen.AgentSurfaceProjectAgent,
+					Mode:             mode,
+					AgentType:        tc.harness,
+					Model:            tc.model,
+					Effort:           tc.effort,
+					AgyTermsAccepted: true,
+				})
+				if err != nil {
+					t.Fatalf("Launch: %v", err)
+				}
+				var script, launchRecord string
+				if mode == apigen.AgentLaunchModeInteractive {
+					if len(cmds.launchedAgents) != 1 {
+						t.Fatalf("launchedAgents = %d, want 1", len(cmds.launchedAgents))
+					}
+					script = cmds.launchedAgents[0].script
+					launchRecord = cmds.launchedAgents[0].meta.LaunchRecord
+				} else {
+					if len(cmds.launchedChats) != 1 {
+						t.Fatalf("launchedChats = %d, want 1", len(cmds.launchedChats))
+					}
+					script = cmds.launchedChats[0].script
+					launchRecord = cmds.launchedChats[0].meta.LaunchRecord
+				}
+				var rec struct {
+					Model  string `json:"model"`
+					Effort string `json:"effort"`
+				}
+				if err := json.Unmarshal([]byte(launchRecord), &rec); err != nil {
+					t.Fatalf("unmarshal LaunchRecord: %v", err)
+				}
+				if rec.Model != tc.wantModel || rec.Effort != tc.wantEffort {
+					t.Errorf("record = (%q, %q), want (%q, %q)", rec.Model, rec.Effort, tc.wantModel, tc.wantEffort)
+				}
+				if tc.wantModel == "" {
+					if strings.Contains(script, "--model ") {
+						t.Errorf("expected no --model flag, got script: %s", script)
+					}
+				} else if want := "--model '" + tc.wantModel + "'"; !strings.Contains(script, want) {
+					t.Errorf("expected %q in script: %s", want, script)
+				}
+				if tc.wantEffort == "" {
+					if strings.Contains(script, "--effort ") {
+						t.Errorf("expected no --effort flag, got script: %s", script)
+					}
+				} else if want := "--effort '" + tc.wantEffort + "'"; !strings.Contains(script, want) {
+					t.Errorf("expected %q in script: %s", want, script)
+				}
+			})
 		}
 	}
 }

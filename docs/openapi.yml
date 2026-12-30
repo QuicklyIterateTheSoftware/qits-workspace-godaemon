@@ -2594,6 +2594,12 @@ components:
         harness:
           $ref: "#/components/schemas/AgentType"
           description: Omit to take the resolved default, or on a resume the session's own.
+        model:
+          type: [string, "null"]
+          description: Optional model override for this agent's harness; omit or null to use the surface or harness default.
+        effort:
+          type: [string, "null"]
+          description: Optional reasoning effort override for this agent's harness; omit or null to use the surface or harness default.
         sessionId:
           type: string
           description: |

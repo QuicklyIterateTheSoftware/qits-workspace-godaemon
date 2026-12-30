@@ -577,6 +577,14 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 	if !ok {
 		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("instructionId must be a string")
 	}
+	model, ok := objNullableString(obj, "model")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("model must be a string")
+	}
+	effort, ok := objNullableString(obj, "effort")
+	if !ok {
+		return AgentStartRequest{}, commands.NewInvalidCommandRequestError("effort must be a string")
+	}
 
 	return AgentStartRequest{
 		AgentID:       agentID,
@@ -584,6 +592,8 @@ func parseStartRequest(obj map[string]json.RawMessage) (AgentStartRequest, error
 		EntityID:      entityID,
 		WrapperBranch: wrapperBranch,
 		Harness:       harness,
+		Model:         strings.TrimSpace(V(model)),
+		Effort:        strings.TrimSpace(V(effort)),
 		SessionID:     sessionID,
 		NewSession:    newSession,
 		Env:           env,
