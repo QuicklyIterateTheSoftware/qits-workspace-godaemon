@@ -59,8 +59,12 @@ func (v *egressVolume) RoundTrip(r *http.Request) (*http.Response, error) {
 	if v.fail != nil {
 		return nil, v.fail
 	}
-	header := http.Header{"Location": {"https://elsewhere.example.org/"}}
-	return &http.Response{StatusCode: v.status, Header: header, Body: io.NopCloser(strings.NewReader(v.answers[filepath.Base(r.URL.Path)]))}, nil
+	status, name := v.status, filepath.Base(r.URL.Path)
+	if r.URL.Host == "elsewhere.example.org" { // where a redirect goes
+		status = 200
+	}
+	header := http.Header{"Location": {"https://elsewhere.example.org/" + name}}
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(v.answers[name]))}, nil
 }
 
 func (v *egressVolume) config() Config {
@@ -238,6 +242,14 @@ func TestALoginThatIsNoDamagedPlaceholderIsNeverTouched(t *testing.T) {
 				v.put(v.agy(suffix), content)
 			}
 			leavesAlone(t, v)
+			_, marked := files["-unified-session"]
+			want := 0
+			if marked && files["-unified"] != "" {
+				want = 2 // each of the two daemons says it once
+			}
+			if said := strings.Count(v.log.String(), "agy reads a unified login"); said != want {
+				t.Errorf("said %d times that agy reads another login: %s", said, v.log.String())
+			}
 		})
 	}
 }
@@ -288,8 +300,13 @@ func TestADamagedPlaceholderIsHealed(t *testing.T) {
 		t.Run("claude "+name, func(t *testing.T) {
 			v := newEgressVolume(t)
 			v.put(v.claude(), content)
+			former := filepath.Join(t.TempDir(), "former")
+			if err := os.Link(v.claude(), former); err != nil {
+				t.Fatal(err)
+			}
 			v.p.HealAll()
 			v.holds(v.claude(), runnersClaude, 0o600)
+			v.holds(former, content, 0o600) // a reader of the former file never sees half of the new one
 			leavesAlone(t, v)
 		})
 	}
@@ -362,7 +379,11 @@ func TestALoginThatAppearsMeanwhileStays(t *testing.T) {
 			}
 			path := filepath.Join(v.mount, c.path)
 			v.p.beforeSwap = func(string) { v.put(path, c.write) }
-			v.p.HealAll()
+			harness := apigen.AgentTypeClaude
+			if strings.HasPrefix(name, "agy") {
+				harness = apigen.AgentTypeAgy
+			}
+			v.p.SignedOut(harness)
 			if got, err := os.ReadFile(path); err != nil || string(got) != c.write {
 				t.Errorf("holds %q (%v)", got, err)
 			}
