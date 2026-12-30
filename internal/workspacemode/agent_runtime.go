@@ -1022,6 +1022,9 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 	if err := r.images.Remove(agentID); err != nil {
 		r.logger.Warn("could not remove the agent's pasted images", "reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
 	}
+	if err := codingagents.RemoveAgyAgentState(r.claudeMount, agentID); err != nil {
+		r.logger.Warn("could not remove the agent's Antigravity state", "reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
+	}
 	delete(r.agents, agentID)
 	for cmdID, ownerID := range r.commandAgents {
 		if ownerID == agentID {
@@ -1035,7 +1038,7 @@ func (r *AgentRuntime) archiveAgySession(agentID string, harness apigen.AgentTyp
 	if harness != apigen.AgentTypeAgy || sessionID == "" || r.claudeMount == "" {
 		return
 	}
-	if err := codingagents.ArchiveAgyConversation(r.claudeMount, sessionID, time.Now()); err != nil {
+	if err := codingagents.ArchiveAgyConversationForAgent(r.claudeMount, agentID, sessionID, time.Now()); err != nil {
 		r.logger.Warn("could not archive Antigravity conversation", "reason", daemonlog.IOFailed,
 			"agentId", agentID, "sessionId", sessionID, "err", err)
 	}
@@ -1285,11 +1288,17 @@ func (r *AgentRuntime) OnActivity(commandID, state string) {
 
 // SessionFilesExist reports whether session files exist on claudeMount for harness.
 func (r *AgentRuntime) SessionFilesExist(harness apigen.AgentType, directory, session string) bool {
+	return r.SessionFilesExistForAgent("", harness, directory, session)
+}
+
+// SessionFilesExistForAgent reports whether session files exist on claudeMount for harness,
+// checking the agent's isolated Antigravity state directory first when agentID is set.
+func (r *AgentRuntime) SessionFilesExistForAgent(agentID string, harness apigen.AgentType, directory, session string) bool {
 	if isJavaBlank(r.claudeMount) || !sessionFileSafePattern.MatchString(session) {
 		return false
 	}
 	if harness == apigen.AgentTypeAgy {
-		return codingagents.TranscriptExists(r.claudeMount, apigen.AgentTypeAgy, session)
+		return codingagents.TranscriptExistsForAgent(r.claudeMount, agentID, apigen.AgentTypeAgy, session)
 	}
 	mainPath, ok := r.sessionFiles.MainFile(directory, session)
 	if !ok {
@@ -1313,7 +1322,7 @@ func deniesPrompts(surface apigen.AgentSurface) bool {
 // releases r.mu meanwhile.
 func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, opening string, said *agentMessage) (AgentStarted, error) {
 	session := agent.sessionID
-	resume := session != "" && r.SessionFilesExist(agent.harness, agent.directory, session)
+	resume := session != "" && r.SessionFilesExistForAgent(agent.agentID, agent.harness, agent.directory, session)
 	if session != "" && !resume {
 		reason := daemonlog.NoHostCopy
 		if session == agent.restoreAsked {
@@ -1335,6 +1344,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 		resumeID = session
 	}
 	req := codingagents.AgentLaunchRequest{
+		AgentID:         agent.agentID,
 		Scope:           codingagents.AgentMcpScopeRepository,
 		Surface:         agent.surface,
 		Mode:            agent.mode,

@@ -21,7 +21,33 @@ func ArchiveAgyConversation(claudeMount, sessionID string, now time.Time) error 
 	if claudeMount == "" || !isSafeAgySessionID(sessionID) {
 		return nil
 	}
-	dir := filepath.Join(configDirFor(claudeMount, apigen.AgentTypeAgy), "annotations")
+	return archiveAgyAnnotation(configDirFor(claudeMount, apigen.AgentTypeAgy), sessionID, now)
+}
+
+// ArchiveAgyConversationForAgent marks an Antigravity conversation as archived in the
+// agent's isolated state directory (agents/<agentID>/annotations/<sessionID>.pbtxt),
+// and also updates the legacy shared annotations/<sessionID>.pbtxt when present.
+func ArchiveAgyConversationForAgent(claudeMount, agentID, sessionID string, now time.Time) error {
+	if claudeMount == "" || !isSafeAgySessionID(sessionID) {
+		return nil
+	}
+	stateDir := AgyAgentStateDir(claudeMount, agentID)
+	if stateDir == "" {
+		return archiveAgyAnnotation(configDirFor(claudeMount, apigen.AgentTypeAgy), sessionID, now)
+	}
+	if err := archiveAgyAnnotation(stateDir, sessionID, now); err != nil {
+		return err
+	}
+	legacyBase := configDirFor(claudeMount, apigen.AgentTypeAgy)
+	legacyPath := filepath.Join(legacyBase, "annotations", sessionID+".pbtxt")
+	if _, err := os.Stat(legacyPath); err == nil {
+		return archiveAgyAnnotation(legacyBase, sessionID, now)
+	}
+	return nil
+}
+
+func archiveAgyAnnotation(baseDir, sessionID string, now time.Time) error {
+	dir := filepath.Join(baseDir, "annotations")
 	path := filepath.Join(dir, sessionID+".pbtxt")
 
 	var existing string

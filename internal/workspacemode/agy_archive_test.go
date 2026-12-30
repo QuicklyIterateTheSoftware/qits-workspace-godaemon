@@ -13,6 +13,14 @@ func agyAnnotationPath(claudeMount, sessionID string) string {
 	return filepath.Join(claudeMount, ".gemini", "antigravity-cli", "annotations", sessionID+".pbtxt")
 }
 
+func agyAgentAnnotationPath(claudeMount, agentID, sessionID string) string {
+	return filepath.Join(claudeMount, ".gemini", "antigravity-cli", "agents", agentID, "annotations", sessionID+".pbtxt")
+}
+
+func agyAgentStatePath(claudeMount, agentID string) string {
+	return filepath.Join(claudeMount, ".gemini", "antigravity-cli", "agents", agentID)
+}
+
 func TestRemovingAnAntigravityAgentArchivesItsConversation(t *testing.T) {
 	rt, _, fx := adhocRuntime(t)
 	req := adhocStart("one")
@@ -24,12 +32,19 @@ func TestRemovingAnAntigravityAgentArchivesItsConversation(t *testing.T) {
 	const sid = "11111111-1111-4111-8111-111111111111"
 	rt.Tag(AgentActivity{CommandID: S(started.CommandID), SessionID: S(sid), State: S(StateIdle), HookEvent: S("Stop")})
 
-	// Seed an existing annotation file (as agy creates for titled conversations).
+	// Seed an existing legacy annotation file and an isolated per-agent state dir.
 	annPath := agyAnnotationPath(fx.claudeMount, sid)
 	if err := os.MkdirAll(filepath.Dir(annPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(annPath, []byte(`title:"fix bug"`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agentState := agyAgentStatePath(fx.claudeMount, "one")
+	if err := os.MkdirAll(filepath.Join(agentState, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentState, "conversations", sid+".pb"), []byte("conv"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -45,6 +60,9 @@ func TestRemovingAnAntigravityAgentArchivesItsConversation(t *testing.T) {
 	if !strings.Contains(got, `title:"fix bug"`) || !strings.Contains(got, "archived:true") || !strings.Contains(got, "archival_status_timestamp:") {
 		t.Fatalf("expected archived annotation preserving title, got:\n%s", got)
 	}
+	if _, err := os.Stat(agentState); !os.IsNotExist(err) {
+		t.Fatalf("expected per-agent AGY state dir removed on Remove, stat err=%v", err)
+	}
 }
 
 func TestRemovingAStoppedAntigravityAgentAfterRestartArchivesFromMetadata(t *testing.T) {
@@ -59,6 +77,19 @@ func TestRemovingAStoppedAntigravityAgentAfterRestartArchivesFromMetadata(t *tes
 	rt.Tag(AgentActivity{CommandID: S(started.CommandID), SessionID: S(sid), State: S(StateIdle), HookEvent: S("Stop")})
 	endCommand(t, fake.store, started.CommandID)
 
+	// Seed a legacy annotation file and an isolated per-agent state dir.
+	legacyAnn := agyAnnotationPath(fx.claudeMount, sid)
+	if err := os.MkdirAll(filepath.Dir(legacyAnn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyAnn, []byte(`title:"restarted"`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	agentState := agyAgentStatePath(fx.claudeMount, "one")
+	if err := os.MkdirAll(agentState, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	// Simulate daemon restart: in-memory map no longer holds the agent, only disk metadata remains.
 	delete(rt.agents, "one")
 
@@ -66,12 +97,15 @@ func TestRemovingAStoppedAntigravityAgentAfterRestartArchivesFromMetadata(t *tes
 		t.Fatalf("Remove after restart: refused=%+v err=%v", refused, err)
 	}
 
-	raw, err := os.ReadFile(agyAnnotationPath(fx.claudeMount, sid))
+	raw, err := os.ReadFile(legacyAnn)
 	if err != nil {
-		t.Fatalf("expected annotation file created on Remove: %v", err)
+		t.Fatalf("expected legacy annotation archived on Remove: %v", err)
 	}
 	if !strings.Contains(string(raw), "archived:true") {
 		t.Fatalf("expected archived:true in annotation, got:\n%s", string(raw))
+	}
+	if _, err := os.Stat(agentState); !os.IsNotExist(err) {
+		t.Fatalf("expected per-agent AGY state dir removed after restart, stat err=%v", err)
 	}
 }
 
@@ -91,18 +125,18 @@ func TestStartingANewSessionArchivesPreviousAntigravityConversationWhileYieldDoe
 		t.Fatalf("Yield: %v", err)
 	}
 	endCommand(t, fake.store, started.CommandID)
-	if _, err := os.Stat(agyAnnotationPath(fx.claudeMount, sid1)); !os.IsNotExist(err) {
+	if _, err := os.Stat(agyAgentAnnotationPath(fx.claudeMount, "one", sid1)); !os.IsNotExist(err) {
 		t.Fatalf("Yield must not archive AGY session, stat err=%v", err)
 	}
 
-	// Rotating the standing agent with NewSession archives sid1.
+	// Rotating the standing agent with NewSession archives sid1 in the agent's isolated dir.
 	freshReq := standingStart(apigen.AgentTypeAgy, "worker-1")
 	freshReq.NewSession = true
 	freshStarted, err := rt.Start(freshReq)
 	if err != nil {
 		t.Fatalf("Start(NewSession): %v", err)
 	}
-	raw, err := os.ReadFile(agyAnnotationPath(fx.claudeMount, sid1))
+	raw, err := os.ReadFile(agyAgentAnnotationPath(fx.claudeMount, "one", sid1))
 	if err != nil {
 		t.Fatalf("expected sid1 archived on NewSession: %v", err)
 	}
@@ -118,7 +152,7 @@ func TestStartingANewSessionArchivesPreviousAntigravityConversationWhileYieldDoe
 	if _, err := rt.Start(switchReq); err != nil {
 		t.Fatalf("Start(NewSession, CLAUDE): %v", err)
 	}
-	raw2, err := os.ReadFile(agyAnnotationPath(fx.claudeMount, sid2))
+	raw2, err := os.ReadFile(agyAgentAnnotationPath(fx.claudeMount, "one", sid2))
 	if err != nil {
 		t.Fatalf("expected sid2 archived when switching from AGY to CLAUDE with NewSession: %v", err)
 	}

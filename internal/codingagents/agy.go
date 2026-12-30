@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -24,8 +25,29 @@ const RemoteControlCommand = "/remote-control"
 // (interactive TTY, one-off headless print, and bidirectional stream-json chat).
 type AgyCodeAgent struct {
 	baseCodingAgent
+	agentID      string
 	mcpHeaderEnv map[string]string
 	denyPrompts  bool
+}
+
+// AgyAgentStateDir returns the isolated durable Antigravity state directory for agentID
+// under claudeMount (<claudeMount>/.gemini/antigravity-cli/agents/<agentID>).
+// Returns "" when claudeMount is blank or agentID is not a single safe path segment.
+func AgyAgentStateDir(claudeMount, agentID string) string {
+	id := strings.TrimSpace(agentID)
+	if strings.TrimSpace(claudeMount) == "" || !agyCommandID.MatchString(id) {
+		return ""
+	}
+	return filepath.Join(configDirFor(claudeMount, apigen.AgentTypeAgy), "agents", id)
+}
+
+// RemoveAgyAgentState removes the isolated per-agent Antigravity state directory for agentID.
+func RemoveAgyAgentState(claudeMount, agentID string) error {
+	dir := AgyAgentStateDir(claudeMount, agentID)
+	if dir == "" {
+		return nil
+	}
+	return os.RemoveAll(dir)
 }
 
 var _ CodingAgent = (*AgyCodeAgent)(nil)
@@ -122,9 +144,19 @@ func (a *AgyCodeAgent) DisabledPlugins(plugins []string) CodingAgent {
 	return a
 }
 
+// AgentID scopes this launch's durable Antigravity state (conversations, brain,
+// annotations, summaries DB, presence) under agents/<id> on the shared mount (qits-6028).
+func (a *AgyCodeAgent) AgentID(id string) *AgyCodeAgent {
+	a.agentID = strings.TrimSpace(id)
+	return a
+}
+
 func (a *AgyCodeAgent) validateAgySession() error {
 	if a.forkRequested {
 		return errors.New("Antigravity does not support fork")
+	}
+	if a.agentID != "" && !agyCommandID.MatchString(a.agentID) {
+		return fmt.Errorf("invalid agent id: %s", a.agentID)
 	}
 	return a.validateSessionConfig(isValidUUID)
 }
@@ -242,15 +274,61 @@ func (a *AgyCodeAgent) appendCommonFlags(cmd *strings.Builder) {
 }
 
 // appendPerLaunchHome creates a throwaway per-launch $HOME for the hooks and MCP
-// servers of this launch, symlinking $HOME/.gemini/antigravity-cli
-// back to the shared credential volume so OAuth tokens, brain transcripts, and
-// conversations remain shared while secrets and hooks stay scoped to this launch.
+// servers of this launch, isolating each agent's durable Antigravity state
+// (conversations, brain, annotations, summaries DB, presence) under
+// $QITS_AGY_HOME/.gemini/antigravity-cli/agents/<agentID> (or a throwaway dir
+// when agentID is empty) while symlinking only shared node-level assets (OAuth
+// tokens, bin/builtin/settings/media_cas, log, and shared cache entries) (qits-6028).
 func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder, interactive bool) error {
 	script.WriteString("QITS_AGY_HOME=\"$HOME\"\n")
+	script.WriteString("QITS_AGY_SHARED=\"$QITS_AGY_HOME/.gemini/antigravity-cli\"\n")
 	script.WriteString("export HOME=\"$(mktemp -d /tmp/qits-agy-XXXXXX)\"\n")
 	script.WriteString("trap 'rm -rf \"$HOME\"' EXIT\n")
-	script.WriteString("mkdir -p \"$QITS_AGY_HOME/.gemini/antigravity-cli\" \"$HOME/.gemini/config\"\n")
-	script.WriteString("ln -s \"$QITS_AGY_HOME/.gemini/antigravity-cli\" \"$HOME/.gemini/antigravity-cli\"\n")
+	script.WriteString("mkdir -p \"$QITS_AGY_SHARED/log\" \"$HOME/.gemini/config\"\n")
+	if a.agentID != "" {
+		script.WriteString("QITS_AGY_STATE=\"$QITS_AGY_SHARED/agents/" + a.agentID + "\"\n")
+		script.WriteString("( umask 077; mkdir -p \"$QITS_AGY_STATE/cache\" )\n")
+		script.WriteString("ln -s \"$QITS_AGY_STATE\" \"$HOME/.gemini/antigravity-cli\"\n")
+	} else {
+		script.WriteString("QITS_AGY_STATE=\"$HOME/.gemini/antigravity-cli\"\n")
+		script.WriteString("( umask 077; mkdir -p \"$QITS_AGY_STATE/cache\" )\n")
+	}
+	script.WriteString("ln -sfn \"$QITS_AGY_SHARED/log\" \"$QITS_AGY_STATE/log\"\n")
+	script.WriteString("for f in antigravity-oauth-token antigravity-oauth-token-unified antigravity-oauth-token-unified-session; do\n")
+	script.WriteString("  rm -f \"$QITS_AGY_STATE/$f\"\n")
+	script.WriteString("  if [ -e \"$QITS_AGY_SHARED/$f\" ]; then\n")
+	script.WriteString("    ln -s \"$QITS_AGY_SHARED/$f\" \"$QITS_AGY_STATE/$f\"\n")
+	script.WriteString("  fi\n")
+	script.WriteString("done\n")
+	script.WriteString("for f in bin builtin settings.json telemetry_force_disabled media_cas; do\n")
+	script.WriteString("  [ -L \"$QITS_AGY_STATE/$f\" ] && rm -f \"$QITS_AGY_STATE/$f\"\n")
+	script.WriteString("  if [ -e \"$QITS_AGY_SHARED/$f\" ]; then\n")
+	script.WriteString("    ln -s \"$QITS_AGY_SHARED/$f\" \"$QITS_AGY_STATE/$f\"\n")
+	script.WriteString("  fi\n")
+	script.WriteString("done\n")
+	script.WriteString("for f in onboarding.json marketplaces default_project_id.txt; do\n")
+	script.WriteString("  [ -L \"$QITS_AGY_STATE/cache/$f\" ] && rm -f \"$QITS_AGY_STATE/cache/$f\"\n")
+	script.WriteString("  if [ -e \"$QITS_AGY_SHARED/cache/$f\" ]; then\n")
+	script.WriteString("    ln -s \"$QITS_AGY_SHARED/cache/$f\" \"$QITS_AGY_STATE/cache/$f\"\n")
+	script.WriteString("  fi\n")
+	script.WriteString("done\n")
+	if a.agentID != "" && a.resumeSessionID != "" {
+		sid := a.resumeSessionID
+		script.WriteString("if [ ! -e \"$QITS_AGY_STATE/conversations/" + sid + ".pb\" ] && [ -f \"$QITS_AGY_SHARED/conversations/" + sid + ".pb\" ]; then\n")
+		script.WriteString("  ( umask 077\n")
+		script.WriteString("    mkdir -p \"$QITS_AGY_STATE/conversations\"\n")
+		script.WriteString("    cp -p \"$QITS_AGY_SHARED/conversations/" + sid + ".pb\" \"$QITS_AGY_STATE/conversations/" + sid + ".pb\"\n")
+		script.WriteString("    if [ -d \"$QITS_AGY_SHARED/brain/" + sid + "\" ] && [ ! -e \"$QITS_AGY_STATE/brain/" + sid + "\" ]; then\n")
+		script.WriteString("      mkdir -p \"$QITS_AGY_STATE/brain\"\n")
+		script.WriteString("      cp -a \"$QITS_AGY_SHARED/brain/" + sid + "\" \"$QITS_AGY_STATE/brain/" + sid + "\"\n")
+		script.WriteString("    fi\n")
+		script.WriteString("    if [ -f \"$QITS_AGY_SHARED/annotations/" + sid + ".pbtxt\" ] && [ ! -e \"$QITS_AGY_STATE/annotations/" + sid + ".pbtxt\" ]; then\n")
+		script.WriteString("      mkdir -p \"$QITS_AGY_STATE/annotations\"\n")
+		script.WriteString("      cp -p \"$QITS_AGY_SHARED/annotations/" + sid + ".pbtxt\" \"$QITS_AGY_STATE/annotations/" + sid + ".pbtxt\"\n")
+		script.WriteString("    fi\n")
+		script.WriteString("  )\n")
+		script.WriteString("fi\n")
+	}
 	script.WriteString("if [ -d \"$QITS_AGY_HOME/.gemini/config\" ]; then\n")
 	script.WriteString("  for e in \"$QITS_AGY_HOME/.gemini/config\"/*; do\n")
 	script.WriteString("    [ -e \"$e\" ] || continue\n")

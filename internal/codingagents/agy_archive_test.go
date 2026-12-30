@@ -255,3 +255,54 @@ while true; do sleep 0.05; done
 		t.Fatalf("expected per-launch $HOME %q to be cleaned up on exit, stat err=%v", perLaunchHome, err)
 	}
 }
+
+func TestArchiveAgyConversationForAgentAndRemoveState(t *testing.T) {
+	mount := t.TempDir()
+	const sid = "dddddddd-eeee-4fff-8000-111111111111"
+	now := time.Date(2026, 12, 30, 18, 0, 0, 0, time.UTC)
+
+	// Without a legacy annotation file, only the agent's isolated annotations dir is written.
+	if err := ArchiveAgyConversationForAgent(mount, "agent-a", sid, now); err != nil {
+		t.Fatalf("ArchiveAgyConversationForAgent: %v", err)
+	}
+	agentAnn := filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-a", "annotations", sid+".pbtxt")
+	if raw, err := os.ReadFile(agentAnn); err != nil || !strings.Contains(string(raw), "archived:true") {
+		t.Fatalf("expected agent annotation archived, got %q err=%v", string(raw), err)
+	}
+	legacyAnn := filepath.Join(mount, ".gemini", "antigravity-cli", "annotations", sid+".pbtxt")
+	if _, err := os.Stat(legacyAnn); !os.IsNotExist(err) {
+		t.Fatalf("expected no legacy annotation created when absent, stat err=%v", err)
+	}
+
+	// When a legacy annotation file already exists, it is also marked archived.
+	if err := os.MkdirAll(filepath.Dir(legacyAnn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyAnn, []byte(`title:"legacy"`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ArchiveAgyConversationForAgent(mount, "agent-a", sid, now); err != nil {
+		t.Fatalf("ArchiveAgyConversationForAgent with legacy: %v", err)
+	}
+	if raw, err := os.ReadFile(legacyAnn); err != nil || !strings.Contains(string(raw), "archived:true") || !strings.Contains(string(raw), `title:"legacy"`) {
+		t.Fatalf("expected legacy annotation archived with title preserved, got %q err=%v", string(raw), err)
+	}
+
+	// RemoveAgyAgentState deletes only agent-a's isolated dir, leaving other agents and shared files untouched.
+	otherAgentFile := filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-b", "conversations", "keep.pb")
+	if err := os.MkdirAll(filepath.Dir(otherAgentFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherAgentFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveAgyAgentState(mount, "agent-a"); err != nil {
+		t.Fatalf("RemoveAgyAgentState: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-a")); !os.IsNotExist(err) {
+		t.Fatalf("expected agent-a state dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(otherAgentFile); err != nil {
+		t.Fatalf("expected agent-b state intact, stat err=%v", err)
+	}
+}

@@ -247,10 +247,22 @@ func TranscriptConfigDir(claudeMount string, agentType apigen.AgentType) string 
 
 // TranscriptExists reports whether sessionID's transcript exists on the shared volume.
 func TranscriptExists(claudeMount string, agentType apigen.AgentType, sessionID string) bool {
+	return TranscriptExistsForAgent(claudeMount, "", agentType, sessionID)
+}
+
+// TranscriptExistsForAgent reports whether sessionID's transcript exists on the shared volume,
+// checking the isolated per-agent Antigravity directory first when agentID is set and falling
+// back to the legacy shared brain directory.
+func TranscriptExistsForAgent(claudeMount, agentID string, agentType apigen.AgentType, sessionID string) bool {
 	if strings.TrimSpace(claudeMount) == "" || sessionID == "" || agentType.IsZero() {
 		return false
 	}
 	if agentType == apigen.AgentTypeAgy {
+		if stateDir := AgyAgentStateDir(claudeMount, agentID); stateDir != "" {
+			if isRegularFile(filepath.Join(stateDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")) {
+				return true
+			}
+		}
 		candidate := filepath.Join(
 			configDirFor(claudeMount, apigen.AgentTypeAgy),
 			"brain",

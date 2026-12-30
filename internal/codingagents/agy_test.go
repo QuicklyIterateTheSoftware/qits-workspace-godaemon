@@ -1039,3 +1039,216 @@ func TestAgyChecksTheFilesItEdits(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyAgentIDValidation(t *testing.T) {
+	for _, bad := range []string{"../escape", "a/b", "has space", "-leading", "dot.name"} {
+		if _, err := NewAgyCodeAgent().AgentID(bad).Start(); err == nil {
+			t.Fatalf("expected invalid agent id %q to be rejected", bad)
+		}
+	}
+	if _, err := NewAgyCodeAgent().AgentID("01a2a3c0-6e62-7739-a1e2-db63a84706dc").Start(); err != nil {
+		t.Fatalf("expected valid UUID agent id to succeed: %v", err)
+	}
+}
+
+func TestAgyPerAgentStateIsolationAndSharedAssets(t *testing.T) {
+	sharedHome := t.TempDir()
+	sharedAgy := filepath.Join(sharedHome, ".gemini", "antigravity-cli")
+	writeFile := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(sharedAgy, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed shared node-level assets.
+	writeFile("antigravity-oauth-token", "legacy-token")
+	writeFile("bin/tool", "bin-tool")
+	writeFile("builtin/skill.md", "builtin-skill")
+	writeFile("settings.json", `{"theme":"dark"}`)
+	writeFile("telemetry_force_disabled", "1")
+	writeFile("media_cas/blob1", "blob-data")
+	writeFile("cache/onboarding.json", `{"onboardingComplete":true}`)
+	writeFile("cache/marketplaces/m1.json", `{}`)
+	writeFile("cache/default_project_id.txt", "proj-1")
+	// Seed shared legacy conversation state that MUST NOT leak into fresh per-agent dirs.
+	writeFile("conversations/other-conv.pb", "other-pb")
+	writeFile("conversation_summaries.db", "shared-db")
+	writeFile("cache/conversation_metadata.json", `{"other":true}`)
+
+	runPrelude := func(agentID, body string) string {
+		t.Helper()
+		spec, err := NewAgyCodeAgent().AgentID(agentID).SkipPermissions().Chat()
+		if err != nil {
+			t.Fatalf("Chat(%s): %v", agentID, err)
+		}
+		lines := strings.Split(spec.Script, "\n")
+		lines[len(lines)-1] = body
+		cmd := exec.Command("bash", "-c", strings.Join(lines, "\n"))
+		cmd.Env = append(os.Environ(), "HOME="+sharedHome)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("prelude(%s) failed: %v\n%s", agentID, err, out)
+		}
+		return string(out)
+	}
+
+	// Agent A writes its own conversation, brain, summaries DB, and Remote Control log.
+	runPrelude("agent-a", `
+		set -e
+		mkdir -p "$HOME/.gemini/antigravity-cli/conversations" "$HOME/.gemini/antigravity-cli/brain/sess-a"
+		printf 'conv-a' > "$HOME/.gemini/antigravity-cli/conversations/sess-a.pb"
+		printf 'brain-a' > "$HOME/.gemini/antigravity-cli/brain/sess-a/note.txt"
+		printf 'db-a' > "$HOME/.gemini/antigravity-cli/conversation_summaries.db"
+		printf 'meta-a' > "$HOME/.gemini/antigravity-cli/cache/conversation_metadata.json"
+		printf 'rc-log-a\n' > "$HOME/.gemini/antigravity-cli/log/cli-qits-cmd-a.log"
+	`)
+
+	// Agent B runs on the same sharedHome and inspects what it can see.
+	outB := runPrelude("agent-b", `
+		set -e
+		[ ! -e "$HOME/.gemini/antigravity-cli/conversations/sess-a.pb" ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/conversations/other-conv.pb" ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/brain/sess-a" ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/conversation_summaries.db" ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/cache/conversation_metadata.json" ]
+		printf 'tok=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")"
+		printf 'bin=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/bin/tool")"
+		printf 'builtin=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/builtin/skill.md")"
+		printf 'settings=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/settings.json")"
+		printf 'telemetry=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/telemetry_force_disabled")"
+		printf 'media=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/media_cas/blob1")"
+		printf 'onboard=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/cache/onboarding.json")"
+		printf 'proj=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/cache/default_project_id.txt")"
+		printf 'log=%s\n' "$(cat "$HOME/.gemini/antigravity-cli/log/cli-qits-cmd-a.log")"
+	`)
+	for _, want := range []string{
+		"tok=legacy-token",
+		"bin=bin-tool",
+		"builtin=builtin-skill",
+		`settings={"theme":"dark"}`,
+		"telemetry=1",
+		"media=blob-data",
+		`onboard={"onboardingComplete":true}`,
+		"proj=proj-1",
+		"log=rc-log-a",
+	} {
+		if !strings.Contains(outB, want) {
+			t.Fatalf("missing %q in agent-b output:\n%s", want, outB)
+		}
+	}
+
+	// Switching from legacy token to unified token removes the stale symlink on next launch.
+	if err := os.Remove(filepath.Join(sharedAgy, "antigravity-oauth-token")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile("antigravity-oauth-token-unified", "unified-token")
+	writeFile("antigravity-oauth-token-unified-session", "unified-session")
+	runPrelude("agent-a", `
+		set -e
+		[ ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]
+		[ ! -L "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ]
+		[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified")" = "unified-token" ]
+		[ "$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified-session")" = "unified-session" ]
+		# Agent A's own state persisted across relaunch.
+		[ "$(cat "$HOME/.gemini/antigravity-cli/conversations/sess-a.pb")" = "conv-a" ]
+	`)
+}
+
+func TestAgyLegacyResumeMigrationCopiesOnlyResumedSession(t *testing.T) {
+	sharedHome := t.TempDir()
+	sharedAgy := filepath.Join(sharedHome, ".gemini", "antigravity-cli")
+	const targetSID = "11111111-2222-4333-8444-555555555555"
+	const otherSID = "99999999-8888-4777-8666-555555555555"
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(sharedAgy, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile("conversations/"+targetSID+".pb", "target-pb-v1")
+	writeFile("brain/"+targetSID+"/.system_generated/logs/transcript.jsonl", "{\"t\":1}\n")
+	writeFile("annotations/"+targetSID+".pbtxt", `title:"desk"`)
+	writeFile("conversations/"+otherSID+".pb", "other-pb")
+	writeFile("brain/"+otherSID+"/.system_generated/logs/transcript.jsonl", "{\"other\":1}\n")
+	writeFile("annotations/"+otherSID+".pbtxt", `title:"other"`)
+
+	runResume := func(body string) {
+		t.Helper()
+		spec, err := NewAgyCodeAgent().AgentID("desk-agent").Resume(targetSID).SkipPermissions().Chat()
+		if err != nil {
+			t.Fatalf("Chat: %v", err)
+		}
+		lines := strings.Split(spec.Script, "\n")
+		lines[len(lines)-1] = body
+		cmd := exec.Command("bash", "-c", strings.Join(lines, "\n"))
+		cmd.Env = append(os.Environ(), "HOME="+sharedHome)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("resume prelude failed: %v\n%s", err, out)
+		}
+	}
+
+	// First resume migrates only targetSID and leaves legacy files intact.
+	runResume(`
+		set -e
+		[ "$(cat "$HOME/.gemini/antigravity-cli/conversations/` + targetSID + `.pb")" = "target-pb-v1" ]
+		[ "$(cat "$HOME/.gemini/antigravity-cli/brain/` + targetSID + `/.system_generated/logs/transcript.jsonl")" = '{"t":1}' ]
+		[ "$(cat "$HOME/.gemini/antigravity-cli/annotations/` + targetSID + `.pbtxt")" = 'title:"desk"' ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/conversations/` + otherSID + `.pb" ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/brain/` + otherSID + `" ]
+		[ ! -e "$HOME/.gemini/antigravity-cli/annotations/` + otherSID + `.pbtxt" ]
+		# Simulate agent advancing its isolated copy.
+		printf 'target-pb-v2' > "$HOME/.gemini/antigravity-cli/conversations/` + targetSID + `.pb"
+	`)
+
+	// Legacy files remain untouched (non-destructive for safe rollback).
+	legacyPB, err := os.ReadFile(filepath.Join(sharedAgy, "conversations", targetSID+".pb"))
+	if err != nil || string(legacyPB) != "target-pb-v1" {
+		t.Fatalf("legacy pb altered: %q err=%v", string(legacyPB), err)
+	}
+
+	// Second resume does NOT overwrite the already-migrated copy.
+	runResume(`
+		set -e
+		[ "$(cat "$HOME/.gemini/antigravity-cli/conversations/` + targetSID + `.pb")" = "target-pb-v2" ]
+	`)
+}
+
+func TestTranscriptExistsForAgentChecksIsolatedFirstThenLegacy(t *testing.T) {
+	mount := t.TempDir()
+	const isolatedSID = "11111111-1111-4111-8111-111111111111"
+	const legacySID = "22222222-2222-4222-8222-222222222222"
+
+	isoPath := filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-1", "brain", isolatedSID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(isoPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(isoPath, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	legacyPath := filepath.Join(mount, ".gemini", "antigravity-cli", "brain", legacySID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if !TranscriptExistsForAgent(mount, "agent-1", apigen.AgentTypeAgy, isolatedSID) {
+		t.Fatal("expected isolated transcript to be found for agent-1")
+	}
+	if TranscriptExistsForAgent(mount, "agent-2", apigen.AgentTypeAgy, isolatedSID) {
+		t.Fatal("agent-2 must not see agent-1's isolated transcript")
+	}
+	if !TranscriptExistsForAgent(mount, "agent-2", apigen.AgentTypeAgy, legacySID) {
+		t.Fatal("expected legacy fallback to find legacySID")
+	}
+}

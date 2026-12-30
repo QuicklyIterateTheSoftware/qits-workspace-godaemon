@@ -32,6 +32,24 @@ func TestSessionFilesExistForAgy(t *testing.T) {
 	if rt.restoreWanted(&runtimeAgent{harness: apigen.AgentTypeAgy, directory: "/workspace", sessionID: sid}) {
 		t.Fatal("expected restoreWanted false for AGY")
 	}
+
+	const isoSID = "4adc8836-3858-4148-8ec1-8172d76fd405"
+	isoPath := filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-1", "brain", isoSID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(isoPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(isoPath, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !rt.SessionFilesExistForAgent("agent-1", apigen.AgentTypeAgy, "/workspace", isoSID) {
+		t.Fatal("expected true for agent-1's isolated transcript")
+	}
+	if rt.SessionFilesExistForAgent("agent-2", apigen.AgentTypeAgy, "/workspace", isoSID) {
+		t.Fatal("expected false for agent-2 checking agent-1's isolated transcript")
+	}
+	if !rt.SessionFilesExistForAgent("agent-2", apigen.AgentTypeAgy, "/workspace", sid) {
+		t.Fatal("expected legacy fallback true for agent-2")
+	}
 }
 
 func TestSessionFilesStageAtomicRestoreAndOffsetMismatch(t *testing.T) {

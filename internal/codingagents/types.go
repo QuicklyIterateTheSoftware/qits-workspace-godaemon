@@ -824,6 +824,7 @@ func (r AgentLaunchRecord) ToJSON() string {
 
 // AgentLaunchRequest holds one agent launch request.
 type AgentLaunchRequest struct {
+	AgentID           string
 	Scope             AgentMcpScope
 	Surface           apigen.AgentSurface
 	Mode              apigen.AgentLaunchMode

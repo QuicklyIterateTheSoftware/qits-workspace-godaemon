@@ -90,6 +90,7 @@ type interactiveName struct {
 // PinnedSession holds a launch's pre-generated command id and optional initial session ref.
 type PinnedSession struct {
 	CommandID string
+	AgentID   string
 	Ref       *commands.AgentSessionRef
 	// TrackActivity, PersonLed and DenyPrompts are AgentLaunchRequest's, and PersonName is its name for the person.
 	TrackActivity, PersonLed, DenyPrompts bool
@@ -383,10 +384,11 @@ func (s *AgentLaunchService) LaunchChat(req AgentLaunchRequest) (commands.Comman
 	if err := s.requireSignedIn(agentType); err != nil {
 		return commands.Command{}, err
 	}
-	pinned, err := s.PinSession(req.ResumeSessionID, req.Fork, agentType)
+	pinned, err := s.pinSession(req.ResumeSessionID, req.Fork, agentType, req.AgentID)
 	if err != nil {
 		return commands.Command{}, err
 	}
+	pinned.AgentID = req.AgentID
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
 	pinned.DenyPrompts = req.DenyPrompts || agentType == apigen.AgentTypeClaude // qits-5903
 	entityKey := s.rememberEntity(req)
@@ -498,10 +500,11 @@ func (s *AgentLaunchService) LaunchInteractive(req AgentLaunchRequest) (commands
 	if err := s.agyFirstStart(agentType, req.AgyTermsAccepted, req.DenyPrompts); err != nil {
 		return commands.Command{}, err
 	}
-	pinned, err := s.PinSession(req.ResumeSessionID, req.Fork, agentType)
+	pinned, err := s.pinSession(req.ResumeSessionID, req.Fork, agentType, req.AgentID)
 	if err != nil {
 		return commands.Command{}, err
 	}
+	pinned.AgentID = req.AgentID
 	pinned.TrackActivity, pinned.PersonLed, pinned.PersonName = req.TrackActivity, req.PersonLed, req.PersonName
 	pinned.DenyPrompts = req.DenyPrompts || agentType == apigen.AgentTypeClaude // qits-5903
 	cfg := s.configurationFor(surface)
@@ -616,6 +619,10 @@ func (s *AgentLaunchService) RenderLogin(agentType apigen.AgentType) LaunchSpec 
 
 // PinSession generates a command ID and initial AgentSessionRef (or validates resume/fork).
 func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agentType apigen.AgentType) (PinnedSession, error) {
+	return s.pinSession(resumeSessionID, fork, agentType, "")
+}
+
+func (s *AgentLaunchService) pinSession(resumeSessionID string, fork bool, agentType apigen.AgentType, agentID string) (PinnedSession, error) {
 	commandID := uuid.NewString()
 	if resumeSessionID == "" {
 		if fork {
@@ -636,7 +643,7 @@ func (s *AgentLaunchService) PinSession(resumeSessionID string, fork bool, agent
 	if !isValidUUID(resumeSessionID) {
 		return PinnedSession{}, commands.NewInvalidCommandRequestError("Invalid session id: " + resumeSessionID)
 	}
-	if !s.commands.OwnsSession(resumeSessionID) && !TranscriptExists(s.claudeMount, agentType, resumeSessionID) {
+	if !s.commands.OwnsSession(resumeSessionID) && !TranscriptExistsForAgent(s.claudeMount, agentID, agentType, resumeSessionID) {
 		return PinnedSession{}, commands.NewInvalidCommandRequestError(
 			"Session " + resumeSessionID + " was not started in this container and cannot be resumed here")
 	}
@@ -745,6 +752,9 @@ func (s *AgentLaunchService) render(
 	agent, err := NewCodingAgent(agentType)
 	if err != nil {
 		return RenderedLaunch{}, err
+	}
+	if agy, ok := agent.(*AgyCodeAgent); ok && pinned.AgentID != "" {
+		agy.AgentID(pinned.AgentID)
 	}
 	for k, v := range environment {
 		if v != "" {
@@ -905,13 +915,18 @@ func (s *AgentLaunchService) buildLaunchRecord(
 
 func (s *AgentLaunchService) agyChatProtocol(pinned PinnedSession) commands.ChatProtocolFactory {
 	cmdID := pinned.CommandID
+	agentID := pinned.AgentID
 	mount := s.claudeMount
 	return func(proc commands.ChatProcess, _ string) commands.ChatProtocol {
 		return NewAgyStreamJsonChatProtocol(proc, cmdID, func(sessionID string) {
 			transcriptPath := ""
 			if strings.TrimSpace(mount) != "" {
+				baseDir := AgyAgentStateDir(mount, agentID)
+				if baseDir == "" {
+					baseDir = configDirFor(mount, apigen.AgentTypeAgy)
+				}
 				transcriptPath = filepath.Join(
-					configDirFor(mount, apigen.AgentTypeAgy),
+					baseDir,
 					NewAgyCodeAgent().TranscriptPath(ContainerCwd, sessionID),
 				)
 			}
