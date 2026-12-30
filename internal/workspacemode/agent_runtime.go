@@ -595,6 +595,16 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	} else if req.Adhoc {
 		agent.mode = apigen.AgentLaunchModeInteractive
 	}
+	prevHarness := agent.harness
+	if prevHarness.IsZero() && hasStored && stored.Harness != nil {
+		if parsed, ok := codingagents.ParseAgentType(*stored.Harness); ok {
+			prevHarness = parsed
+		}
+	}
+	prevSession := agent.sessionID
+	if prevSession == "" && hasStored && stored.SessionID != nil {
+		prevSession = *stored.SessionID
+	}
 	if !req.Harness.IsZero() {
 		agent.harness = req.Harness
 	} else if agent.harness.IsZero() && hasStored && stored.Harness != nil {
@@ -610,6 +620,7 @@ func (r *AgentRuntime) startLocked(ctx context.Context, req AgentStartRequest) (
 	if req.NewSession && r.runningLocked(agent) == nil {
 		// Forgotten here and on disk, before the launch: also when it fails, no later start resumes it. A
 		// late hook of the old command finds another one.
+		r.archiveAgySession(req.AgentID, prevHarness, prevSession)
 		agent.sessionID, agent.commandID = "", ""
 	} else if !isJavaBlank(req.SessionID) {
 		agent.sessionID = req.SessionID
@@ -976,12 +987,29 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 			return &check, nil
 		}
 	}
+	var agyHarness apigen.AgentType
+	var agySessionID string
 	if agent, ok := r.agents[agentID]; ok {
+		agyHarness = agent.harness
+		agySessionID = agent.sessionID
 		if cmd := r.runningLocked(agent); cmd != nil {
 			r.markStoppingLocked(cmd.ID, &KillWatchOwner{AgentID: agentID, StoppedBy: "remove"})
 			r.registry.Terminate(cmd.ID)
 		}
 	}
+	if agyHarness.IsZero() || agySessionID == "" {
+		if stored, ok := r.readMetadata(agentID); ok {
+			if agyHarness.IsZero() && stored.Harness != nil {
+				if parsed, ok := codingagents.ParseAgentType(*stored.Harness); ok {
+					agyHarness = parsed
+				}
+			}
+			if agySessionID == "" && stored.SessionID != nil {
+				agySessionID = *stored.SessionID
+			}
+		}
+	}
+	r.archiveAgySession(agentID, agyHarness, agySessionID)
 	if standing {
 		if err := r.worktrees.RemoveAgentDirOnly(agentID); err != nil {
 			return nil, err
@@ -1001,6 +1029,16 @@ func (r *AgentRuntime) Remove(agentID string, force bool, whole *bool) (*Cleanup
 		}
 	}
 	return nil, nil
+}
+
+func (r *AgentRuntime) archiveAgySession(agentID string, harness apigen.AgentType, sessionID string) {
+	if harness != apigen.AgentTypeAgy || sessionID == "" || r.claudeMount == "" {
+		return
+	}
+	if err := codingagents.ArchiveAgyConversation(r.claudeMount, sessionID, time.Now()); err != nil {
+		r.logger.Warn("could not archive Antigravity conversation", "reason", daemonlog.IOFailed,
+			"agentId", agentID, "sessionId", sessionID, "err", err)
+	}
 }
 
 // AddProjects makes the agent's worktrees in other projects too, and lists those of the asked ones that it has

@@ -264,7 +264,15 @@ func (a *AgyCodeAgent) appendPerLaunchHome(script *strings.Builder, interactive 
 		return err
 	}
 	a.appendDisabledPlugins(script)
-	return a.appendAgyHooksConfig(script, interactive)
+	if err := a.appendAgyHooksConfig(script, interactive); err != nil {
+		return err
+	}
+	// Catch SIGTERM in the wrapper shell so it waits for the foreground agy process
+	// to finish its graceful shutdown (including deleting its Remote Control instance)
+	// before the EXIT trap removes the per-launch $HOME. Caught traps reset to SIG_DFL
+	// across execve, so agy still receives SIGTERM normally (qits-6020).
+	script.WriteString("\ntrap ':' TERM")
+	return nil
 }
 
 func (a *AgyCodeAgent) appendAgyMcpConfig(script *strings.Builder) error {
