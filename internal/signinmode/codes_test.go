@@ -127,9 +127,33 @@ func TestACLIThatDoesNotRead(t *testing.T) {
 	}), 1)
 }
 
-// The CLI has logged in and ended, and what the service sent meanwhile has arrived: codes, and a cancel behind them.
+// The daemon still waits to hand over a code when the cancel comes.
+func TestACancelWhileTheInputOfTheCLIIsFull(t *testing.T) {
+	tr := newTrial(t, harnessClaude, `echo "visit: $address"; login`+"\n"+stays)
+	wantCode(t, tr.serve(func(p peer) {
+		p.awaited()
+		for range 30 { // the pipe takes 16
+			p.send(`{"type":"code","code":"` + strings.Repeat("a", codeMax) + `"}`)
+			time.Sleep(5 * time.Millisecond)
+		}
+		if n := strings.Count(tr.log.String(), "the sign-in got its code"); n == 0 || n >= 30 {
+			t.Errorf("the CLI took %d codes, so its input is not full", n)
+		}
+		p.send(example(t, "cancel.json"))
+		_, data, err := p.conn.Read(tr.ctx)
+		if websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+			t.Errorf("a frame of %d bytes, or no goodbye: %v", len(data), err)
+		}
+	}), 0)
+	tr.wantLog(`"result":"cancelled"`)
+}
+
+// The CLI has ended, with a login or without, and what the service sent meanwhile has arrived: codes, and a cancel behind
+// them.
 func TestACancelBehindCodesWinsOverTheLogin(t *testing.T) {
-	for name, codes := range map[string]int{"one code": 1, "more than can wait": codesWaiting + 5} {
+	for name, c := range map[string]struct{ codes, exit int }{
+		"one code": {1, 0}, "more than can wait": {codesWaiting + 5, 0}, "a CLI that failed": {1, 1},
+	} {
 		t.Run(name, func(t *testing.T) {
 			tr := newTrial(t, harnessClaude, "")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +163,7 @@ func TestACancelBehindCodesWinsOverTheLogin(t *testing.T) {
 					return
 				}
 				p := peer{tr, conn}
-				for range codes {
+				for range c.codes {
 					p.sendCode()
 				}
 				p.send(example(t, "cancel.json"))
@@ -164,7 +188,7 @@ func TestACancelBehindCodesWinsOverTheLogin(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Error("the cancel is not seen behind the codes")
 			}
-			result, code := s.ended(tr.ctx, 0)
+			result, code := s.ended(tr.ctx, c.exit)
 			s.socket.close(tr.opts)
 			server.Close() // waits for the service, so its frames can be read
 			if result != "cancelled" || code != 0 || len(tr.frames) != 0 {

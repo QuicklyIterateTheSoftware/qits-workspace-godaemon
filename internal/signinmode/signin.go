@@ -189,9 +189,13 @@ func (s *signIn) lost() (string, int) {
 	return "connection lost", 1
 }
 
-// fail ends the CLI, then tells the service why. detail is a constant text, or one of Transcript.Detail.
+// fail ends the CLI, then tells the service why, unless it has cancelled by then: that may come while the daemon waits for
+// a CLI that does not read. detail is a constant text, or one of Transcript.Detail.
 func (s *signIn) fail(detail string) (string, int) {
 	s.clear()
+	if s.socket.isCancelled() {
+		return "cancelled", 0
+	}
 	s.socket.send(failedFrame{Type: "failed", Detail: detail}, s.opts)
 	return "failed", 1
 }

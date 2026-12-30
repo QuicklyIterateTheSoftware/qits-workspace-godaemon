@@ -289,6 +289,40 @@ func TestALoginThatCannotBeReadIsNeverTouched(t *testing.T) {
 	}
 }
 
+// A link is somebody's own doing, whatever it leads to: a swap would put a file in its place.
+func TestALinkedLoginIsNeverTouched(t *testing.T) {
+	for name, contents := range map[string][2]string{
+		"to a real login": {`{"claudeAiOauth":{"accessToken":"` + realMarker + `","refreshToken":"r"}}`, realAgy},
+		"to a damaged placeholder": {`{"claudeAiOauth":{"accessToken":"` + ph + `"}}`,
+			`{"token":{"access_token":"` + ph + `"}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newEgressVolume(t)
+			v.p.HealAll()
+			elsewhere := t.TempDir()
+			links := map[string]string{v.claude(): filepath.Join(elsewhere, "claude"), v.agy(""): filepath.Join(elsewhere, "agy")}
+			v.put(links[v.claude()], contents[0])
+			v.put(links[v.agy("")], contents[1])
+			for link, target := range links {
+				if err := os.Remove(link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			leavesAlone(t, v)
+			for link, target := range links {
+				if to, err := os.Readlink(link); err != nil || to != target {
+					t.Errorf("%s leads to %q (%v)", link, to, err)
+				}
+			}
+			v.holds(links[v.claude()], contents[0], 0o600)
+			v.holds(links[v.agy("")], contents[1], 0o600)
+		})
+	}
+}
+
 func TestADamagedPlaceholderIsHealed(t *testing.T) {
 	for name, content := range map[string]string{
 		"access token blanked":   `{"claudeAiOauth":{"accessToken":"","refreshToken":"` + ph + `","expiresAt":0,"refreshTokenExpiresAt":4102444800000}}`,
@@ -378,12 +412,25 @@ func TestALoginThatAppearsMeanwhileStays(t *testing.T) {
 				v.put(filepath.Join(v.mount, path), content)
 			}
 			path := filepath.Join(v.mount, c.path)
-			v.p.beforeSwap = func(string) { v.put(path, c.write) }
+			// The other writer comes once, at the swap of that very file: a second write would mend what the daemon overwrote.
+			at, landed := path, 0
+			if strings.HasSuffix(c.path, "-unified") {
+				at = v.agy("")
+			}
+			v.p.beforeSwap = func(swapped string) {
+				if swapped == at && landed == 0 {
+					landed++
+					v.put(path, c.write)
+				}
+			}
 			harness := apigen.AgentTypeClaude
 			if strings.HasPrefix(name, "agy") {
 				harness = apigen.AgentTypeAgy
 			}
 			v.p.SignedOut(harness)
+			if landed != 1 {
+				t.Fatal("nothing landed")
+			}
 			if got, err := os.ReadFile(path); err != nil || string(got) != c.write {
 				t.Errorf("holds %q (%v)", got, err)
 			}

@@ -54,8 +54,8 @@ Text frames of one JSON object, at most 64 KiB either way; a bigger one ends the
   the connection. A code before `AWAITING_CODE` is ignored.
 - **`detail`** is for a person. That of `failed` can be the last line of the CLI, at most 300 characters; `[removed]` stands for a
   secret, an address or any word of 24 characters or more. The service shows it as text.
-- **`cancel`** counts until the login is sent: one that has arrived by then always wins. It can cross a `credential` on its way,
-  so the service drops a `credential` that comes after its `cancel`.
+- **`cancel`** counts until the login is sent: one that has arrived by then always wins, also over a failure that is not sent
+  yet. It can cross a `credential` or a `failed` on its way, so the service drops one that comes after its `cancel`.
 
 ## The end
 
