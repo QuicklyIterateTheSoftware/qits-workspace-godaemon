@@ -208,6 +208,71 @@ func TestACancelBeforeTheConnectionEndsCounts(t *testing.T) {
 			_ = p.conn.CloseNow()
 		}), 0)
 	}
+	for range 20 {
+		tr := newTrial(t, harnessClaude, stays)
+		wantCode(t, tr.serve(func(p peer) {
+			p.send(example(t, "cancel.json"))
+			_ = p.conn.Close(websocket.StatusNormalClosure, "")
+		}), 0)
+	}
+}
+
+// A cancel that arrives while the CLI is being ended still wins over the failure that started the stop.
+func TestACancelWhileTheCLIIsEndingCounts(t *testing.T) {
+	tr := newTrial(t, harnessClaude, stays)
+	cancelSent := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		p := peer{tr, conn}
+		<-cancelSent
+		p.send(example(t, "cancel.json"))
+		p.rest()
+	}))
+	defer server.Close()
+
+	cfg := Config{harness: harnessClaude, address: "ws" + strings.TrimPrefix(server.URL, "http"), token: testToken}
+	s := &signIn{cfg: cfg, opts: tr.opts, logger: daemonlog.New(&tr.log, nil), url: make(chan string, 1)}
+	var err error
+	if s.socket, err = connect(tr.ctx, cfg, tr.opts, s.logger); err != nil {
+		t.Fatal(err)
+	}
+	if s.home, err = newHome(tr.opts.root); err != nil {
+		t.Fatal(err)
+	}
+	if s.cli, err = start(commandOf(s.cfg.harness, s.home, os.Getenv), s.read); err != nil {
+		t.Fatal(err)
+	}
+	tr.wantFile("busy")
+
+	// Hold kill lock so s.fail pauses inside s.clear() while ending the CLI.
+	s.cli.kill.Lock()
+	done := make(chan struct{})
+	var result string
+	var code int
+	go func() {
+		defer close(done)
+		result, code = s.fail("nobody finished the sign-in in time")
+	}()
+	close(cancelSent)
+	select {
+	case <-s.socket.cancelled:
+	case <-time.After(5 * time.Second):
+		s.cli.kill.Unlock()
+		t.Fatal("cancel was not received")
+	}
+	s.cli.kill.Unlock()
+	<-done
+	s.socket.close(tr.opts)
+	server.Close()
+
+	if result != "cancelled" || code != 0 || len(tr.frames) != 0 {
+		t.Errorf("%s with exit code %d, and %d frames were sent", result, code, len(tr.frames))
+	}
+	tr.wantNothingLeft()
 }
 
 // What the service has to know, and what only the code decides.

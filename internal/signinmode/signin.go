@@ -85,7 +85,12 @@ func (s *signIn) run(ctx context.Context) (string, int) {
 	defer deadline.Stop()
 
 	if !socket.send(progressFrame{Type: "progress", State: "STARTING", Detail: "Starting the " + s.cfg.harness + " sign-in"}, s.opts) {
-		return "connection lost", 1
+		select {
+		case <-socket.cancelled:
+		case <-socket.lost:
+		case <-time.After(s.opts.write):
+		}
+		return s.lost()
 	}
 	if s.home, err = newHome(s.opts.root); err != nil {
 		s.logger.Error("the home of the sign-in could not be made", "reason", daemonlog.IOFailed, "err", err)
