@@ -34,6 +34,7 @@ func newAgyStart(t *testing.T, req AgentStartRequest, screen string, before ...f
 	t.Cleanup(s.rt.Close)
 	s.rt.logger = slog.New(slog.NewTextHandler(&s.log, nil))
 	s.rt.heldTurnRetry, s.rt.agyReadySettle = 10*time.Millisecond, 60*time.Millisecond
+	s.rt.terminalTurns.timeout = time.Hour
 	s.rt.onAgyReady = func(id, session string) { s.hooks.SyntheticSessionStart(id, session) }
 	for _, set := range before {
 		set(s.rt)
