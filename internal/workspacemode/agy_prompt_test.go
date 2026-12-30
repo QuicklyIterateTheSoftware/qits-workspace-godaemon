@@ -9,6 +9,7 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/termscreen"
 )
 
 // The input line of Antigravity's start screen (qits-5269). The screen is made up from what a person saw,
@@ -54,6 +55,9 @@ func newAgyStart(t *testing.T, req AgentStartRequest, screen string, before ...f
 	}
 	s.id = started.CommandID
 	s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
+	s.await("the screen is drawn", func() bool {
+		return s.rt.registry.LookAtScreen(s.id, func(*termscreen.Screen) {})
+	})
 	s.rt.registry.Resize(s.id, 400, 40) // a test's directory has a long name
 	return s
 }
