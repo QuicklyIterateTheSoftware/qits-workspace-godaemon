@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -19,7 +18,8 @@ import (
 )
 
 const (
-	codeMax = 4096
+	// codeMax is the longest code, in bytes: a terminal, from which agy reads, takes no more in one line.
+	codeMax = 4095
 	// stopTimeout bounds the end of the CLI. A container has about 10 seconds after a SIGTERM.
 	stopTimeout = 4 * time.Second
 )
@@ -96,13 +96,15 @@ func (s *signIn) run(ctx context.Context) (string, int) {
 		return s.fail("could not start the " + s.cfg.harness + " sign-in")
 	}
 
-	awaiting := false
+	awaiting, handed := false, false
 	for {
 		select {
 		case <-ctx.Done():
 			return s.fail("the daemon was stopped before the sign-in ended")
+		case <-socket.cancelled:
+			return "cancelled", 0
 		case <-socket.lost:
-			return "connection lost", 1
+			return s.lost()
 		case <-deadline.C:
 			return s.fail("nobody finished the sign-in in time")
 		case address := <-s.url:
@@ -111,20 +113,23 @@ func (s *signIn) run(ctx context.Context) (string, int) {
 			}
 			awaiting = true
 			s.logger.Info("the sign-in waits for its code", "harness", s.cfg.harness)
-		case frame := <-socket.frames:
-			if frame.cancel {
-				return "cancelled", 0
-			}
-			code, ok := oneLine(frame.code)
+		case given := <-socket.codes:
+			// Each one, for as long as the CLI runs: it may ask again, and nothing it prints says so for sure.
+			code, ok := oneLine(given)
 			if !awaiting || !ok {
-				s.logger.Warn("a code was not taken: none is awaited, or it is not one line", "reason", daemonlog.InputNotTaken)
+				s.logger.Warn(notTaken, "reason", daemonlog.InputNotTaken)
 				continue
 			}
-			awaiting = false
 			s.secrets = append(s.secrets, formsOf(code)...) // before the CLI can repeat it
-			if _, err := s.cli.stdin.Write([]byte(code + "\n")); err != nil {
-				return s.fail("could not hand the code to the " + s.cfg.harness + " sign-in")
+			if err := s.cli.write(code+"\n", s.opts.write); err != nil {
+				if !handed || errors.Is(err, os.ErrDeadlineExceeded) {
+					return s.fail("could not hand the code to the " + s.cfg.harness + " sign-in")
+				}
+				// It took one before and reads no more, so how it ends says whether that one was right.
+				s.logger.Warn("the login CLI takes no further code", "reason", daemonlog.InputNotTaken, "harness", s.cfg.harness)
+				continue
 			}
+			handed = true
 			s.logger.Info("the sign-in got its code", "harness", s.cfg.harness)
 		case exit := <-s.cli.exited:
 			return s.ended(ctx, exit)
@@ -149,36 +154,39 @@ func (s *signIn) ended(ctx context.Context, exit int) (string, int) {
 	if login.Kind != KindReal {
 		return s.fail("the " + s.cfg.harness + " sign-in left no login (" + strings.ToLower(string(login.Kind)) + ")")
 	}
-	// What came while the CLI ended counts before the login.
+	// What came while the CLI ended counts before the login, and a cancel before all else.
+	if s.socket.isCancelled() {
+		return "cancelled", 0
+	}
 	select {
 	case <-ctx.Done():
 		return s.fail("the daemon was stopped before the sign-in ended")
 	case <-s.socket.lost:
-		return "connection lost", 1
-	case frame := <-s.socket.frames:
-		if frame.cancel {
-			return "cancelled", 0
-		}
+		return s.lost()
 	default:
 	}
 	if !s.socket.send(credentialFrame{Type: "credential", Harness: s.cfg.harness, Credential: login.body}, s.opts) {
 		return s.fail("could not send the login")
 	}
-	for taken := time.After(s.opts.taken); ; {
-		select {
-		case <-s.socket.frames: // the login is out, so nothing can be cancelled
-			continue
-		case <-ctx.Done():
-			return "stopped before the login was taken", 1
-		case <-taken:
-			return "no answer to the login", 1
-		case <-s.socket.lost:
-			if s.socket.status == websocket.StatusNormalClosure {
-				return "login taken", 0
-			}
-			return "login not taken", 1
+	select { // the login is out, so nothing can be cancelled
+	case <-ctx.Done():
+		return "stopped before the login was taken", 1
+	case <-time.After(s.opts.taken):
+		return "no answer to the login", 1
+	case <-s.socket.lost:
+		if s.socket.status == websocket.StatusNormalClosure {
+			return "login taken", 0
 		}
+		return "login not taken", 1
 	}
+}
+
+// lost: the connection is over. A service may close right behind its cancel.
+func (s *signIn) lost() (string, int) {
+	if s.socket.isCancelled() {
+		return "cancelled", 0
+	}
+	return "connection lost", 1
 }
 
 // fail ends the CLI, then tells the service why. detail is a constant text, or one of Transcript.Detail.
@@ -230,5 +238,5 @@ func oneLine(code *string) (string, bool) {
 		return "", false
 	}
 	line := strings.TrimSpace(*code)
-	return line, line != "" && utf8.RuneCountInString(line) <= codeMax && !strings.ContainsFunc(line, unicode.IsControl)
+	return line, line != "" && len(line) <= codeMax && !strings.ContainsFunc(line, unicode.IsControl)
 }

@@ -322,7 +322,7 @@ func TestTheCloseAfterTheLogin(t *testing.T) {
 
 // Frames that are none of the contract are ignored, and what they hold is not logged.
 func TestFramesThatAreIgnored(t *testing.T) {
-	tr := newTrial(t, harnessClaude, `sleep 0.3; `+asks+`printf %s "$code" > "$ctl/code"; read -r -t 0.5 more && echo more > "$ctl/more"; login`)
+	tr := newTrial(t, harnessClaude, `sleep 0.3; `+asks+`printf %s "$code" > "$ctl/code"; login`)
 	wantCode(t, tr.serve(func(p peer) {
 		p.want("STARTING")
 		p.sendCode() // nobody awaits it yet
@@ -332,7 +332,8 @@ func TestFramesThatAreIgnored(t *testing.T) {
 			`{"type":7,"code":"authorization-code"}`, `null`, ``,
 			`{"type":"code"}`, `{"type":"code","code":null}`, `{"type":"code","code":["authorization-code"]}`, `{"type":"code","code":" "}`,
 			`{"type":"code","code":"authorization-code\nauthorization-code"}`, `{"type":"code","code":"authorization-code\u0003"}`,
-			`{"type":"code","code":"` + strings.Repeat("ä", codeMax+1) + `"}`,
+			`{"type":"code","code":"` + strings.Repeat("a", codeMax+1) + `"}`,
+			`{"type":"code","code":"` + strings.Repeat("ä", codeMax/2+1) + `"}`, // the limit is in bytes
 			`{"type":"` + strings.Repeat("x", maxFrame-len(`{"type":""}`)) + `"}`,
 		} {
 			p.send(text)
@@ -341,32 +342,33 @@ func TestFramesThatAreIgnored(t *testing.T) {
 			t.Error(err)
 		}
 		p.sendCode()
-		p.send(`{"type":"code","code":"another authorization-code"}`)
 		p.want(`"credential"`)
 		_ = p.conn.Close(websocket.StatusNormalClosure, "")
 	}), 0)
 	if got := tr.left("code"); got != theCode(t) {
 		t.Errorf("the CLI got another code, of %d bytes", len(got))
 	}
-	if tr.left("more") != "" {
-		t.Error("the CLI got a second code")
-	}
 	if n := strings.Count(tr.log.String(), "a code was not taken"); n != 9 {
 		t.Errorf("%d codes were not taken\n%s", n, tr.log.String())
 	}
 }
 
+// The longest code of the contract reaches the CLI whole, also through the terminal that agy reads from.
 func TestALongCodeIsTaken(t *testing.T) {
-	long := strings.Repeat("ä", codeMax)
-	tr := newTrial(t, harnessClaude, asks+`printf %s "$code" > "$ctl/code"; login`)
-	wantCode(t, tr.serve(func(p peer) {
-		p.awaited()
-		p.send(`{"type":"code","code":" ` + long + `\n"}`)
-		p.want(`"credential"`)
-		_ = p.conn.Close(websocket.StatusNormalClosure, "")
-	}), 0)
-	if tr.left("code") != long {
-		t.Error("the CLI got another code")
+	long := strings.Repeat("a", codeMax-1) + "z"
+	for _, harness := range bothHarnesses {
+		t.Run(harness, func(t *testing.T) {
+			tr := newTrial(t, harness, asks+`printf %s "$code" > "$ctl/code"; login`)
+			wantCode(t, tr.serve(func(p peer) {
+				p.awaited()
+				p.send(`{"type":"code","code":" ` + long + `\n"}`)
+				p.want(`"credential"`)
+				_ = p.conn.Close(websocket.StatusNormalClosure, "")
+			}), 0)
+			if got := tr.left("code"); got != long {
+				t.Errorf("the CLI got another code, of %d bytes", len(got))
+			}
+		})
 	}
 }
 

@@ -77,7 +77,7 @@ func removeHome(home string) error {
 // cli is a running login and every process that it started.
 type cli struct {
 	cmd    *exec.Cmd
-	stdin  interface{ Write([]byte) (int, error) }
+	stdin  *os.File
 	output *os.File
 	before map[int]bool // the children of this process that are not the CLI's: the image's hook leaves one
 
@@ -93,9 +93,13 @@ func start(cmd *exec.Cmd, output func([]byte)) (*cli, error) {
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
 		return nil, err
 	}
-	stdin, err := cmd.StdinPipe()
+	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
+	}
+	stdin, ok := stdinPipe.(*os.File)
+	if !ok {
+		return nil, errors.New("the pipe to the CLI is no file")
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -136,6 +140,15 @@ func start(cmd *exec.Cmd, output func([]byte)) (*cli, error) {
 		c.exited <- cmd.ProcessState.ExitCode()
 	}()
 	return c, nil
+}
+
+// write gives the CLI a line. One that does not read takes some lines all the same, but not without end.
+func (c *cli) write(line string, atMost time.Duration) error {
+	if err := c.stdin.SetWriteDeadline(time.Now().Add(atMost)); err != nil {
+		return err
+	}
+	_, err := c.stdin.WriteString(line)
+	return err
 }
 
 // stop kills the CLI and all that it started, and reports whether nothing is left.

@@ -38,17 +38,19 @@ type failedFrame struct {
 	Detail string `json:"detail"`
 }
 
-// inbound is a frame of the service. code is nil when it is none that can be handed over.
-type inbound struct {
-	cancel bool
-	code   *string
-}
+// codesWaiting is how many codes may wait to be taken. Reading never waits for that, so a cancel behind them is seen.
+const codesWaiting = 16
+
+// notTaken is the log line of a code that did not reach the CLI.
+const notTaken = "a code was not taken: none is awaited, or it is not one line, or too many wait"
 
 // socket is the one connection of a sign-in.
 type socket struct {
 	conn   *websocket.Conn
 	logger *slog.Logger
-	frames chan inbound
+	// codes gets each code; nil is one that cannot be handed over.
+	codes     chan *string
+	cancelled chan struct{} // closed with the first cancel, and before lost
 	// lost is closed when the connection is over; status is then the service's close status, or -1.
 	lost   chan struct{}
 	status websocket.StatusCode
@@ -96,7 +98,8 @@ func connect(ctx context.Context, cfg Config, opts options, logger *slog.Logger)
 
 func newSocket(conn *websocket.Conn, opts options, logger *slog.Logger) *socket {
 	ctx, stop := context.WithCancel(context.Background())
-	s := &socket{conn: conn, logger: logger, frames: make(chan inbound), lost: make(chan struct{}), stop: stop}
+	s := &socket{conn: conn, logger: logger, codes: make(chan *string, codesWaiting),
+		cancelled: make(chan struct{}), lost: make(chan struct{}), stop: stop}
 	conn.SetReadLimit(maxFrame)
 	go s.read(ctx)
 	go s.ping(ctx, opts)
@@ -111,39 +114,45 @@ func (s *socket) read(ctx context.Context) {
 			s.status = websocket.CloseStatus(err)
 			return
 		}
-		frame, use := s.parse(kind, data)
-		if !use {
-			continue
-		}
-		select {
-		case s.frames <- frame:
-		case <-ctx.Done():
-			return
-		}
+		s.take(kind, data)
 	}
 }
 
-// parse answers false for a frame that is ignored. A log line never says what was in it.
-func (s *socket) parse(kind websocket.MessageType, data []byte) (inbound, bool) {
+// take passes one frame on, or ignores it, and never waits. A log line never says what was in it.
+func (s *socket) take(kind websocket.MessageType, data []byte) {
 	var frame struct {
 		Type *string         `json:"type"`
 		Code json.RawMessage `json:"code"`
 	}
 	if kind != websocket.MessageText || json.Unmarshal(data, &frame) != nil || frame.Type == nil {
 		s.logger.Warn("a frame of the sign-in socket is malformed; it is ignored", "reason", daemonlog.BadFrame, "bytes", len(data))
-		return inbound{}, false
+		return
 	}
 	switch *frame.Type {
 	case "cancel":
-		return inbound{cancel: true}, true
+		if !s.isCancelled() {
+			close(s.cancelled)
+		}
 	case "code":
 		var code *string
 		if json.Unmarshal(frame.Code, &code) != nil {
 			code = nil
 		}
-		return inbound{code: code}, true
+		select {
+		case s.codes <- code:
+		default:
+			s.logger.Warn(notTaken, "reason", daemonlog.InputNotTaken)
+		}
 	}
-	return inbound{}, false
+}
+
+func (s *socket) isCancelled() bool {
+	select {
+	case <-s.cancelled:
+		return true
+	default:
+		return false
+	}
 }
 
 // ping keeps the connection open through what stands between, while a person signs in, and notices when it is dead.

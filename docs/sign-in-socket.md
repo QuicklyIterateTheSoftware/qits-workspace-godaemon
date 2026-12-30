@@ -46,12 +46,16 @@ Text frames of one JSON object, at most 64 KiB either way; a bigger one ends the
 
 - **`credential`** is exactly the body of the `PUT` to `/egress/api/{claude,agy}-credential` of `qits-egress`. A field that the
   login lacks is left out. It is a real login: never log the frame, nor an error that quotes it.
-- **`code`** is one line of at most 4096 characters, without control characters; space around it is dropped. One is taken,
-  and only after `AWAITING_CODE`. Any other is ignored without an answer, so the service checks the code before it sends it. After
-  one that was no line the daemon still waits for a right one.
+- **`code`** is one line of at most 4095 bytes in UTF-8, without control characters; space around it is dropped. Any other is
+  ignored without an answer, so the service checks the code before it sends it.
+- **A further `code`** is taken for as long as the CLI runs, as the CLI may ask again after a wrong one. No frame tells that it
+  does: the sign-in stays at `AWAITING_CODE` until `credential` or `failed`, so the service lets the person send another code
+  until then. One that the CLI did not ask for goes to its input all the same. All codes share the 10 minutes, which start with
+  the connection. A code before `AWAITING_CODE` is ignored.
 - **`detail`** is for a person. That of `failed` can be the last line of the CLI, at most 300 characters; `[removed]` stands for a
   secret, an address or any word of 24 characters or more. The service shows it as text.
-- **`cancel`** counts until the login is sent.
+- **`cancel`** counts until the login is sent: one that has arrived by then always wins. It can cross a `credential` on its way,
+  so the service drops a `credential` that comes after its `cancel`.
 
 ## The end
 
@@ -66,3 +70,8 @@ Text frames of one JSON object, at most 64 KiB either way; a bigger one ends the
 
 The service closes with 1000 only once it has taken the login. Whether `qits-egress` stored it is known to the service alone.
 Before the daemon sends `credential` or `failed`, and before it ends, the CLI with all its processes and its home are gone.
+
+**A kill is the exception.** After a SIGKILL, also that of the kernel when memory runs out, the daemon cannot clean up. The home
+`/tmp/qits-sign-in-*` stays in the container's own file system, with the login if the CLI had written it. The CLI runs on, unless
+the daemon was the container's main process. So the service always removes the container, however the sign-in ended: stopping it
+is not enough, and nothing may keep or start it again. Its `/tmp` is no volume that outlives it.
