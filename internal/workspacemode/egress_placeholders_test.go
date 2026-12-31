@@ -522,23 +522,102 @@ func TestDaemonsThatWriteAtTheSameMomentLeaveAWholeFile(t *testing.T) {
 	}
 }
 
-func TestAnExistingConfigurationIsNeverEdited(t *testing.T) {
-	v := newEgressVolume(t)
-	config, settings := filepath.Join(v.mount, ".claude", ".claude.json"), filepath.Join(v.mount, ".claude", "settings.json")
-	v.put(config, `{"hasCompletedOnboarding":false,"lastOnboardingVersion":"1","remoteDialogSeen":null,"fullscreenUpsellSeenCount":0,`+
-		`"passesUpsellSeenCount":3,"hasSeenAutoModeEntryWarning":true,"hasSeenTasksHint":true,"oauthAccount":"`+realMarker+`"}`)
-	v.put(settings, "")
-	v.put(v.claude(), wholeClaude)
-	v.put(v.agy(""), wholeAgy)
-	leavesAlone(t, v)
-	log := v.log.String()
-	// Two daemons looked, each says it once.
-	if strings.Count(log, "lacks first-run keys") != 2 || strings.Count(log, "cannot be read") != 2 {
-		t.Errorf("the log: %s", log)
-	}
-	if !strings.Contains(log, `configKeys="[hasCompletedOnboarding remoteDialogSeen projects./workspace.hasTrustDialogAccepted]"`) {
-		t.Errorf("the missing keys: %s", log)
-	}
+func TestExistingClaudeJsonMergesMissingFirstRunKeys(t *testing.T) {
+	t.Run("missing claude.json is created with first-run keys", func(t *testing.T) {
+		v := newEgressVolume(t)
+		v.p.HealAll()
+		config := filepath.Join(v.mount, ".claude", ".claude.json")
+		v.holds(config, firstRunFiles[0].content("2.9.9"), 0o600)
+		if missing, ok := firstRunFiles[0].missingIn(readShared(config)); !ok || len(missing) != 0 {
+			t.Fatalf("missing=%v ok=%v", missing, ok)
+		}
+	})
+
+	t.Run("existing claude.json missing keys gets them merged while preserving existing keys", func(t *testing.T) {
+		v := newEgressVolume(t)
+		config, settings := filepath.Join(v.mount, ".claude", ".claude.json"), filepath.Join(v.mount, ".claude", "settings.json")
+		v.put(config, `{"hasCompletedOnboarding":false,"lastOnboardingVersion":"1","remoteDialogSeen":null,"fullscreenUpsellSeenCount":0,`+
+			`"passesUpsellSeenCount":3,"hasSeenAutoModeEntryWarning":true,"hasSeenTasksHint":true,"oauthAccount":"`+realMarker+`",`+
+			`"projects":{"/workspace":{"allowedTools":["Bash"]},"/other":{"hasTrustDialogAccepted":false}}}`)
+		v.put(settings, "")
+		v.put(v.claude(), wholeClaude)
+		v.put(v.agy(""), wholeAgy)
+
+		v.p.HealAll()
+		raw, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if missing, ok := firstRunFiles[0].missingIn(readShared(config)); !ok || len(missing) != 0 {
+			t.Fatalf("still missing keys after merge: missing=%v ok=%v body=%s", missing, ok, raw)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		// Existing non-missing keys are preserved untouched.
+		if doc["lastOnboardingVersion"] != "1" {
+			t.Errorf("lastOnboardingVersion overwritten: %v", doc["lastOnboardingVersion"])
+		}
+		if doc["fullscreenUpsellSeenCount"] != float64(0) {
+			t.Errorf("fullscreenUpsellSeenCount overwritten: %v", doc["fullscreenUpsellSeenCount"])
+		}
+		if doc["oauthAccount"] != realMarker {
+			t.Errorf("oauthAccount lost: %v", doc["oauthAccount"])
+		}
+		// Missing / false / null first-run keys were merged.
+		if doc["hasCompletedOnboarding"] != true || doc["remoteDialogSeen"] != true {
+			t.Errorf("missing flags not merged: %v", doc)
+		}
+		projects := doc["projects"].(map[string]any)
+		ws := projects["/workspace"].(map[string]any)
+		if ws["hasTrustDialogAccepted"] != true {
+			t.Errorf("workspace trust flag not merged: %v", ws)
+		}
+		if tools, ok := ws["allowedTools"].([]any); !ok || len(tools) != 1 || tools[0] != "Bash" {
+			t.Errorf("existing /workspace keys lost: %v", ws)
+		}
+		other := projects["/other"].(map[string]any)
+		if other["hasTrustDialogAccepted"] != false {
+			t.Errorf("other project overwritten: %v", other)
+		}
+		// Subsequent heals and another daemon leave the merged file alone.
+		leavesAlone(t, v)
+		log := v.log.String()
+		if strings.Count(log, "missing first-run keys were merged") != 1 {
+			t.Errorf("expected one merge log line, got: %s", log)
+		}
+		if !strings.Contains(log, `configKeys="[hasCompletedOnboarding remoteDialogSeen projects./workspace.hasTrustDialogAccepted]"`) {
+			t.Errorf("missing keys not logged: %s", log)
+		}
+		if strings.Count(log, "cannot be read") != 2 {
+			t.Errorf("expected invalid settings.json warning from both daemons: %s", log)
+		}
+	})
+
+	t.Run("existing claude.json that already has all first-run keys is left untouched", func(t *testing.T) {
+		v := newEgressVolume(t)
+		config := filepath.Join(v.mount, ".claude", ".claude.json")
+		original := `{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1.0.0","remoteDialogSeen":true,` +
+			`"fullscreenUpsellSeenCount":1,"passesUpsellSeenCount":1,"hasSeenAutoModeEntryWarning":true,` +
+			`"hasSeenTasksHint":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true}},"customKey":"keep"}`
+		v.put(config, original)
+		v.put(filepath.Join(v.mount, ".claude", "settings.json"), firstRunFiles[1].content(""))
+		v.put(v.claude(), wholeClaude)
+		v.put(v.agy(""), wholeAgy)
+
+		leavesAlone(t, v)
+		got, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != original {
+			t.Errorf("file was modified:\ngot:  %s\nwant: %s", got, original)
+		}
+		if strings.Contains(v.log.String(), "merged") || strings.Contains(v.log.String(), "lacks first-run keys") {
+			t.Errorf("unexpected log: %s", v.log.String())
+		}
+	})
 }
 
 func TestTheFirstRunVersionFallsBack(t *testing.T) {

@@ -482,8 +482,9 @@ var firstRunFiles = []firstRunFile{
 	},
 }
 
-// firstRunFiles creates the files that are missing. Every running Claude writes .claude.json, so a merge into it could
-// lose their changes: the keys missing in an existing file are only logged, and the runner adds them.
+// firstRunFiles creates the files that are missing and merges missing first-run keys into an existing
+// .claude.json (for example, one created by `claude auth status` before the daemon could write it)
+// using compare-and-swap so concurrent writes by Claude Code are never overwritten.
 func (p *EgressPlaceholders) firstRunFiles() {
 	for _, file := range firstRunFiles {
 		path := filepath.Join(p.claudeDir(), file.name)
@@ -504,19 +505,105 @@ func (p *EgressPlaceholders) firstRunFiles() {
 				p.inspected[path] = true
 				p.logger.Info("a missing first-run file of Claude Code was created", "path", path)
 			}
+			continue
 		}
 		if p.inspected[path] {
 			continue
 		}
 		p.inspected[path] = true
-		if missing, ok := file.missingIn(readShared(path)); !ok {
+		was := readShared(path)
+		if missing, ok := file.missingIn(was); !ok {
 			p.logger.Warn("a configuration file of Claude Code cannot be read; it is left as it is",
 				"reason", daemonlog.ConfigInvalid, "path", path)
 		} else if len(missing) > 0 {
+			if file.name == ".claude.json" {
+				merged, ok := file.mergeMissing(was.content, file.content(p.claudeVersion()))
+				if ok {
+					written, err := p.replace(path, merged, was, func() bool { return true })
+					if err != nil {
+						p.logger.Warn("a configuration file of Claude Code could not be updated",
+							"reason", daemonlog.IOFailed, "path", path, "err", err)
+					} else if written {
+						p.logger.Info("missing first-run keys were merged into a configuration file of Claude Code",
+							"path", path, "count", len(missing), "configKeys", missing)
+					} else {
+						p.logger.Info("a configuration file of Claude Code changed before first-run keys could be merged; it is left as it is",
+							"path", path, "count", len(missing), "configKeys", missing)
+					}
+					continue
+				}
+			}
 			p.logger.Info("a configuration file of Claude Code lacks first-run keys; it is left as it is",
 				"path", path, "count", len(missing), "configKeys", missing)
 		}
 	}
+}
+
+// mergeMissing fills any keys that are missingIn content from defaults without overwriting existing
+// non-missing keys. It returns the updated JSON document or ok=false if merging could not preserve
+// the existing structure.
+func (f firstRunFile) mergeMissing(content []byte, defaults string) (string, bool) {
+	top, ok := jsonMembers(content)
+	if !ok {
+		return "", false
+	}
+	defTop, ok := jsonMembers([]byte(defaults))
+	if !ok {
+		return "", false
+	}
+	changed := false
+	for _, key := range f.keys {
+		if setMissingKey(top, defTop, key, f.flags) {
+			changed = true
+		}
+	}
+	if !changed {
+		return "", false
+	}
+	encoded, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return "", false
+	}
+	return string(encoded) + "\n", true
+}
+
+func setMissingKey(dst, src map[string]json.RawMessage, path, flags []string) bool {
+	k := path[0]
+	defVal, hasDef := src[k]
+	if !hasDef {
+		return false
+	}
+	if len(path) == 1 {
+		cur := string(bytes.TrimSpace(dst[k]))
+		if cur == "" || cur == "null" || (cur != "true" && slices.Contains(flags, k)) {
+			dst[k] = defVal
+			return true
+		}
+		return false
+	}
+	srcChild, ok := jsonMembers(defVal)
+	if !ok {
+		return false
+	}
+	cur := string(bytes.TrimSpace(dst[k]))
+	var dstChild map[string]json.RawMessage
+	if cur == "" || cur == "null" {
+		dstChild = make(map[string]json.RawMessage)
+	} else {
+		dstChild, ok = jsonMembers(dst[k])
+		if !ok {
+			return false
+		}
+	}
+	if !setMissingKey(dstChild, srcChild, path[1:], flags) {
+		return false
+	}
+	raw, err := json.Marshal(dstChild)
+	if err != nil {
+		return false
+	}
+	dst[k] = raw
+	return true
 }
 
 // missingIn names the keys that are absent or null in content, and the flags that are false.
