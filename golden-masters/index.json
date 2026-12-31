@@ -739,6 +739,20 @@
           }
         },
         {
+          "operationId": "listAgentImages",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-running/listAgentImages.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
           "operationId": "uploadAgentImage",
           "method": "POST",
           "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images",

@@ -1487,6 +1487,32 @@ type AgentImage struct {
 	Path string `json:"path"`
 }
 
+// AgentImageList is the document's schema.
+type AgentImageList struct {
+	// Stored images for the agent, sorted newest first.
+	Images []AgentImageEntry `json:"images"`
+}
+
+// AgentImageEntry is the document's schema.
+type AgentImageEntry struct {
+	// Stable image identifier (same as filename).
+	ID string `json:"id"`
+	// Stored filename (`<uuidv7>.png` or `<uuidv7>.jpg`).
+	Filename string `json:"filename"`
+	// Media type of the image (`image/png` or `image/jpeg`).
+	ContentType string `json:"contentType"`
+	// File size in bytes.
+	Size int64 `json:"size"`
+	// File modification time in UTC (RFC3339).
+	CreatedAt time.Time `json:"createdAt"`
+	// Image width in pixels; omitted when dimensions cannot be decoded.
+	Width *int64 `json:"width,omitempty"`
+	// Image height in pixels; omitted when dimensions cannot be decoded.
+	Height *int64 `json:"height,omitempty"`
+	// The image's absolute path in the container.
+	Path string `json:"path"`
+}
+
 // AgentYielded is the document's schema.
 type AgentYielded struct {
 	AgentID string `json:"agentId"`
@@ -2980,8 +3006,60 @@ func RestoreAgentSessionFile503(body Error) RestoreAgentSessionFileAnswer {
 	return RestoreAgentSessionFileAnswer{apicall.JSON(503, body)}
 }
 
+// OpListAgentImages is the operation listAgentImages.
+var OpListAgentImages = apicall.Operation{ID: "listAgentImages", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images"}
+
+// ListAgentImagesCall is a call of listAgentImages.
+type ListAgentImagesCall struct{ isListAgentImagesCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c ListAgentImagesCall) WorkspaceID() string {
+	return c.isListAgentImagesCall.Text("path", "workspaceId")
+}
+
+// AgentID is the path parameter agentId. The agent worktree's id, as the host assigned it (a
+// UUID). It names a directory, so any other shape is refused.
+func (c ListAgentImagesCall) AgentID() string { return c.isListAgentImagesCall.Text("path", "agentId") }
+
+// ListAgentImagesAnswer is an answer of listAgentImages. Only the functions below make one.
+type ListAgentImagesAnswer struct{ isListAgentImagesAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a ListAgentImagesAnswer) With(name, value string) ListAgentImagesAnswer {
+	return ListAgentImagesAnswer{a.isListAgentImagesAnswer.With(name, value)}
+}
+
+// ListAgentImages200 answers 200. The agent's stored images, newest first.
+func ListAgentImages200(body AgentImageList) ListAgentImagesAnswer {
+	return ListAgentImagesAnswer{apicall.JSON(200, body)}
+}
+
+// ListAgentImages404 answers 404.
+func ListAgentImages404(body Error) ListAgentImagesAnswer {
+	return ListAgentImagesAnswer{apicall.JSON(404, body)}
+}
+
+// ListAgentImages401 answers 401.
+func ListAgentImages401(body Error) ListAgentImagesAnswer {
+	return ListAgentImagesAnswer{apicall.JSON(401, body)}
+}
+
+// ListAgentImages405 answers 405.
+func ListAgentImages405(body Error) ListAgentImagesAnswer {
+	return ListAgentImagesAnswer{apicall.JSON(405, body)}
+}
+
+// ListAgentImages503 answers 503.
+func ListAgentImages503(body Error) ListAgentImagesAnswer {
+	return ListAgentImagesAnswer{apicall.JSON(503, body)}
+}
+
 // OpUploadAgentImage is the operation uploadAgentImage.
 var OpUploadAgentImage = apicall.Operation{ID: "uploadAgentImage", Pattern: "POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images"}
+
+// OpGetAgentImage is the operation getAgentImage.
+var OpGetAgentImage = apicall.Operation{ID: "getAgentImage", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}"}
 
 // OpListFiles is the operation listFiles.
 var OpListFiles = apicall.Operation{ID: "listFiles", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/files"}
@@ -3529,10 +3607,17 @@ type AgentWorktreesEndpoints interface {
 	// RestoreAgentSessionFile answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/session-files.
 	// Put back one chunk of a session file the host holds (qits-2088).
 	RestoreAgentSessionFile(ctx context.Context, call RestoreAgentSessionFileCall) (RestoreAgentSessionFileAnswer, error)
+	// ListAgentImages answers GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images.
+	// List images stored for an agent, newest first (qits-6094).
+	ListAgentImages(ctx context.Context, call ListAgentImagesCall) (ListAgentImagesAnswer, error)
 	// UploadAgentImage answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images.
 	// Store an image that a person pastes into the agent's terminal (qits-5041).
 	// It is raw: the body is an image
 	UploadAgentImage(w http.ResponseWriter, r *http.Request)
+	// GetAgentImage answers GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}.
+	// Read one stored image of an agent (qits-6094).
+	// It is raw: an image
+	GetAgentImage(w http.ResponseWriter, r *http.Request)
 }
 
 // RegisterAgentWorktrees registers them on mux, each behind gate. fail is the body of a 500.
@@ -3598,7 +3683,12 @@ func RegisterAgentWorktrees(mux apicall.Mux, h AgentWorktreesEndpoints, gate api
 		a, err := h.RestoreAgentSessionFile(ctx, RestoreAgentSessionFileCall{c})
 		return a.isRestoreAgentSessionFileAnswer, err
 	}, options...)))
+	mux.Handle(OpListAgentImages.Pattern, gate(OpListAgentImages, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.ListAgentImages(ctx, ListAgentImagesCall{c})
+		return a.isListAgentImagesAnswer, err
+	}, options...)))
 	mux.Handle(OpUploadAgentImage.Pattern, gate(OpUploadAgentImage, http.HandlerFunc(h.UploadAgentImage)))
+	mux.Handle(OpGetAgentImage.Pattern, gate(OpGetAgentImage, http.HandlerFunc(h.GetAgentImage)))
 }
 
 // FilesEndpoints are the operations of the tag files.

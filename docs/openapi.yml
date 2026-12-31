@@ -1119,6 +1119,30 @@ paths:
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images:
+    get:
+      tags: [agent worktrees]
+      operationId: listAgentImages
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: List images stored for an agent, newest first (qits-6094).
+      description: |
+        Lists the PNG and JPEG images currently stored for the agent under
+        `/var/tmp/qits-agent-images/<agentId>`, sorted newest first by filename (UUIDv7).
+        Returns an empty `images` list when none exist; never creates directories on read.
+
+        A daemon from before this operation answers `405` with the message `Method not allowed`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+      responses:
+        "200":
+          description: The agent's stored images, newest first.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentImageList"}
+        "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
     post:
       tags: [agent worktrees]
       operationId: uploadAgentImage
@@ -1160,6 +1184,39 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "404": {$ref: "#/components/responses/NoSuchAgent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}:
+    get:
+      tags: [agent worktrees]
+      operationId: getAgentImage
+      x-qits-raw: "an image"
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Read one stored image of an agent (qits-6094).
+      description: |
+        Streams the raw PNG or JPEG bytes of one stored image with `Content-Type` matching its
+        format (`image/png` or `image/jpeg`), `Cache-Control: private, no-store`, `Content-Length`,
+        and `X-Content-Type-Options: nosniff`. Rejects invalid names, traversal, symlinks, and
+        non-matching magic bytes with `404`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/ImageId"
+      responses:
+        "200":
+          description: The raw image bytes.
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+            image/jpeg:
+              schema: {type: string, format: binary}
+        "404":
+          description: |
+            No such image, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`) no such agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
@@ -1461,6 +1518,14 @@ components:
       description: |
         The agent worktree's id, as the host assigned it (a UUID). It names a directory, so any
         other shape is refused.
+    ImageId:
+      name: imageId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(png|jpg)$"
+      description: The stored image filename (`<uuidv7>.png` or `<uuidv7>.jpg`).
     WorkspaceId:
       name: workspaceId
       in: path
@@ -2885,6 +2950,47 @@ components:
       type: object
       required: [path]
       properties:
+        path:
+          type: string
+          pattern: "^/[A-Za-z0-9/._-]+$"
+          description: The image's absolute path in the container.
+    AgentImageList:
+      type: object
+      required: [images]
+      properties:
+        images:
+          type: array
+          items: {$ref: "#/components/schemas/AgentImageEntry"}
+          description: Stored images for the agent, sorted newest first.
+    AgentImageEntry:
+      type: object
+      required: [id, filename, contentType, size, createdAt, path]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(png|jpg)$"
+          description: Stable image identifier (same as filename).
+        filename:
+          type: string
+          pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(png|jpg)$"
+          description: Stored filename (`<uuidv7>.png` or `<uuidv7>.jpg`).
+        contentType:
+          type: string
+          description: Media type of the image (`image/png` or `image/jpeg`).
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes.
+        createdAt:
+          type: string
+          format: date-time
+          description: File modification time in UTC (RFC3339).
+        width:
+          type: integer
+          description: Image width in pixels; omitted when dimensions cannot be decoded.
+        height:
+          type: integer
+          description: Image height in pixels; omitted when dimensions cannot be decoded.
         path:
           type: string
           pattern: "^/[A-Za-z0-9/._-]+$"

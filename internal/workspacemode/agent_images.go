@@ -4,12 +4,18 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -25,6 +31,28 @@ const (
 	MaxAgentImages = 50
 )
 
+// ErrAgentImageNotFound is returned when a stored image does not exist or cannot be opened as a valid image.
+var ErrAgentImageNotFound = errors.New("No such image")
+
+// AgentImageMeta describes one stored image for an agent.
+type AgentImageMeta struct {
+	ID          string
+	Filename    string
+	ContentType string
+	Size        int64
+	CreatedAt   time.Time
+	Width       int
+	Height      int
+	Path        string
+}
+
+// OpenedAgentImage holds a validated, open regular image file ready to stream.
+type OpenedAgentImage struct {
+	File        *os.File
+	ContentType string
+	Size        int64
+}
+
 // agentImageName is the name of a stored image. A version 7 UUID starts with its time, so the
 // names sort by age.
 var agentImageName = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(png|jpg)$`)
@@ -37,6 +65,16 @@ func agentImageExtension(data []byte) string {
 		return "png"
 	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
 		return "jpg"
+	}
+	return ""
+}
+
+func agentImageContentType(extension string) string {
+	switch extension {
+	case "png":
+		return "image/png"
+	case "jpg":
+		return "image/jpeg"
 	}
 	return ""
 }
@@ -112,6 +150,188 @@ func (s *AgentImages) Remove(agentID string) error {
 		return err
 	}
 	return all.RemoveAll(agentID)
+}
+
+// List returns metadata for the agent's stored images, sorted newest first.
+// Never creates directories; returns an empty slice when no folder exists.
+func (s *AgentImages) List(agentID string) ([]AgentImageMeta, error) {
+	folder, err := s.openAgentFolder(agentID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []AgentImageMeta{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+
+	entries, err := fs.ReadDir(folder.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && agentImageName.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int {
+		return strings.Compare(b, a)
+	})
+
+	out := make([]AgentImageMeta, 0, len(names))
+	for _, name := range names {
+		if meta, ok := s.inspectImage(folder, agentID, name); ok {
+			out = append(out, meta)
+		}
+	}
+	return out, nil
+}
+
+// OpenImage validates imageID and opens the regular image file strictly inside the agent's folder.
+// The caller must close the returned File.
+func (s *AgentImages) OpenImage(agentID, imageID string) (*OpenedAgentImage, error) {
+	if !agentImageName.MatchString(imageID) {
+		return nil, ErrAgentImageNotFound
+	}
+	folder, err := s.openAgentFolder(agentID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrAgentImageNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+
+	linfo, err := folder.Lstat(imageID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrAgentImageNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !linfo.Mode().IsRegular() || linfo.Size() > MaxAgentImageBytes {
+		return nil, ErrAgentImageNotFound
+	}
+
+	f, err := folder.Open(imageID)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrAgentImageNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) || finfo.Size() > MaxAgentImageBytes {
+		_ = f.Close()
+		return nil, ErrAgentImageNotFound
+	}
+
+	var header [8]byte
+	n, err := io.ReadFull(f, header[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		_ = f.Close()
+		return nil, err
+	}
+	ext := agentImageExtension(header[:n])
+	if ext == "" || !strings.HasSuffix(imageID, "."+ext) {
+		_ = f.Close()
+		return nil, ErrAgentImageNotFound
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return &OpenedAgentImage{
+		File:        f,
+		ContentType: agentImageContentType(ext),
+		Size:        finfo.Size(),
+	}, nil
+}
+
+func (s *AgentImages) openAgentFolder(agentID string) (*os.Root, error) {
+	parent, err := os.OpenRoot(filepath.Dir(s.dir))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	all, err := openExistingFolder(parent, filepath.Base(s.dir))
+	if err != nil {
+		return nil, err
+	}
+	defer all.Close()
+	return openExistingFolder(all, agentID)
+}
+
+func (s *AgentImages) inspectImage(folder *os.Root, agentID, name string) (AgentImageMeta, bool) {
+	linfo, err := folder.Lstat(name)
+	if err != nil || !linfo.Mode().IsRegular() || linfo.Size() > MaxAgentImageBytes {
+		return AgentImageMeta{}, false
+	}
+	f, err := folder.Open(name)
+	if err != nil {
+		return AgentImageMeta{}, false
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) || finfo.Size() > MaxAgentImageBytes {
+		return AgentImageMeta{}, false
+	}
+
+	var header [8]byte
+	n, err := io.ReadFull(f, header[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return AgentImageMeta{}, false
+	}
+	ext := agentImageExtension(header[:n])
+	if ext == "" {
+		ext = strings.TrimPrefix(filepath.Ext(name), ".")
+	}
+	contentType := agentImageContentType(ext)
+	if contentType == "" {
+		return AgentImageMeta{}, false
+	}
+
+	var width, height int
+	if _, err := f.Seek(0, io.SeekStart); err == nil {
+		if cfg, _, err := image.DecodeConfig(f); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+			width, height = cfg.Width, cfg.Height
+		}
+	}
+
+	return AgentImageMeta{
+		ID:          name,
+		Filename:    name,
+		ContentType: contentType,
+		Size:        finfo.Size(),
+		CreatedAt:   finfo.ModTime().UTC().Truncate(time.Second),
+		Width:       width,
+		Height:      height,
+		Path:        filepath.Join(s.dir, agentID, name),
+	}, true
+}
+
+// openExistingFolder opens an existing folder name of parent without creating or modifying it.
+// Returns fs.ErrNotExist when absent, and refuses non-directories, foreign owners, or symlink swaps.
+func openExistingFolder(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("the image folder %s is not a directory", name)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+		return nil, fmt.Errorf("the image folder %s is another user's", name)
+	}
+	folder, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := sameFolder(folder, info); err != nil {
+		folder.Close()
+		return nil, err
+	}
+	return folder, nil
 }
 
 // ownFolder opens the folder name of parent, private to this user. It makes the folder when there

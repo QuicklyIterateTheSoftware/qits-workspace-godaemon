@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
@@ -46,6 +47,8 @@ func refusalOf(err error) (int, apigen.Error) {
 		return 0, apigen.Error{Message: ""}
 	case errors.Is(err, errNoFiles):
 		return http.StatusNotFound, apigen.Error{Code: CodeNoSuchAgent, Message: err.Error()}
+	case errors.Is(err, ErrAgentImageNotFound):
+		return http.StatusNotFound, apigen.Error{Message: err.Error()}
 	case errors.As(err, &worktree):
 		return worktree.Status, apigen.Error{Message: worktree.Message}
 	case errors.As(err, &terms):
@@ -575,6 +578,35 @@ func (a *WorkspaceAPI) RestoreAgentSessionFile(_ context.Context, call apigen.Re
 		409: said(apigen.RestoreAgentSessionFile409)}.of(apigen.RestoreAgentSessionFile200(out), err)
 }
 
+// ListAgentImages lists the stored images of the agent, newest first.
+func (a *WorkspaceAPI) ListAgentImages(_ context.Context, call apigen.ListAgentImagesCall) (apigen.ListAgentImagesAnswer, error) {
+	items, err := a.runtime().ListImages(call.AgentID())
+	if err != nil {
+		return refusals[apigen.ListAgentImagesAnswer]{404: apigen.ListAgentImages404}.of(apigen.ListAgentImagesAnswer{}, err)
+	}
+	entries := make([]apigen.AgentImageEntry, len(items))
+	for i, m := range items {
+		entry := apigen.AgentImageEntry{
+			ID:          m.ID,
+			Filename:    m.Filename,
+			ContentType: m.ContentType,
+			Size:        m.Size,
+			CreatedAt:   m.CreatedAt,
+			Path:        m.Path,
+		}
+		if m.Width > 0 {
+			w := int64(m.Width)
+			entry.Width = &w
+		}
+		if m.Height > 0 {
+			h := int64(m.Height)
+			entry.Height = &h
+		}
+		entries[i] = entry
+	}
+	return apigen.ListAgentImages200(apigen.AgentImageList{Images: entries}), nil
+}
+
 // UploadAgentImage keeps an image for the agent; the body is the image itself.
 func (a *WorkspaceAPI) UploadAgentImage(w http.ResponseWriter, r *http.Request) {
 	refuse := func(err error) {
@@ -606,6 +638,31 @@ func (a *WorkspaceAPI) UploadAgentImage(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = httpapi.WriteJSON(w, http.StatusCreated, apigen.AgentImage{Path: stored})
+}
+
+// GetAgentImage streams one stored image of the agent.
+func (a *WorkspaceAPI) GetAgentImage(w http.ResponseWriter, r *http.Request) {
+	refuse := func(err error) {
+		if status, body := refusalOf(err); status != 0 {
+			_ = httpapi.WriteJSON(w, status, body)
+			return
+		}
+		_ = httpapi.WriteJSON(w, http.StatusInternalServerError, a.failed(r, err))
+	}
+	opened, err := a.runtime().OpenImage(r.PathValue("agentId"), r.PathValue("imageId"))
+	if err != nil {
+		refuse(err)
+		return
+	}
+	defer opened.File.Close()
+
+	h := w.Header()
+	h.Set("Content-Type", opened.ContentType)
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("Content-Length", strconv.FormatInt(opened.Size, 10))
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.CopyN(w, opened.File, min(opened.Size, MaxAgentImageBytes))
 }
 
 // --- an agent's files ---

@@ -330,6 +330,18 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 	}
+	if imageID, ok := strings.CutPrefix(verb, ImagesPath+"/"); ok {
+		if imageID == "" || strings.Contains(imageID, "/") {
+			httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+			return
+		}
+		if r.Method != http.MethodGet {
+			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		a.operations.Serve(w, r, apigen.OpGetAgentImage, "agentId", agentID, "imageId", imageID)
+		return
+	}
 	ops, known := worktreeOperations[verb]
 	if !known {
 		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
@@ -358,7 +370,7 @@ var worktreeOperations = map[string]map[string]apicall.Operation{
 	ClearGoalPath:    {http.MethodPost: apigen.OpClearAgentGoal},
 	CleanupCheckPath: {http.MethodGet: apigen.OpAgentCleanupCheck},
 	SessionFilesPath: {http.MethodPost: apigen.OpRestoreAgentSessionFile},
-	ImagesPath:       {http.MethodPost: apigen.OpUploadAgentImage},
+	ImagesPath:       {http.MethodGet: apigen.OpListAgentImages, http.MethodPost: apigen.OpUploadAgentImage},
 	ProjectsPath:     {http.MethodPut: apigen.OpSetAgentProjects},
 	FilesPath:        {http.MethodGet: apigen.OpListFiles},
 	ContentPath:      {http.MethodGet: apigen.OpReadFile},

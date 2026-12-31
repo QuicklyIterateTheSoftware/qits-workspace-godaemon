@@ -821,6 +821,26 @@ func (r *AgentRuntime) AddImage(agentID string, data []byte) (string, error) {
 	return r.images.Add(agentID, extension, data)
 }
 
+// ListImages lists the stored images of the agent, newest first.
+func (r *AgentRuntime) ListImages(agentID string) ([]AgentImageMeta, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return nil, err
+	}
+	return r.images.List(agentID)
+}
+
+// OpenImage opens one stored image of the agent. The caller must close the returned file.
+func (r *AgentRuntime) OpenImage(agentID, imageID string) (*OpenedAgentImage, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return nil, err
+	}
+	return r.images.OpenImage(agentID, imageID)
+}
+
 // Yield stops the agent's running harness while keeping worktrees, branches, and session.
 func (r *AgentRuntime) Yield(agentID string) (bool, error) {
 	r.mu.Lock()
