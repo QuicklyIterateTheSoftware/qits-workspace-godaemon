@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/arecordshim"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/buildinfo"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/daemonlog"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/editcheck"
@@ -180,6 +181,17 @@ func main() {
 	if filepath.Base(os.Args[0]) == editcheck.Name {
 		// The hook runs in the folder of hooks.json, which is the launch's own.
 		os.Exit(editcheck.Command{Args: os.Args[1:], Dir: ".", Stdin: os.Stdin, Stdout: os.Stdout}.Run(context.Background()))
+	}
+	if filepath.Base(os.Args[0]) == arecordshim.Name {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		signal.Ignore(syscall.SIGPIPE)
+		os.Exit(arecordshim.Command{
+			Args:   os.Args[1:],
+			Getenv: os.Getenv,
+			Stdout: os.Stdout,
+			Stderr: os.Stderr,
+		}.Run(ctx))
 	}
 	os.Exit(run(context.Background(), os.Getenv, nil))
 }

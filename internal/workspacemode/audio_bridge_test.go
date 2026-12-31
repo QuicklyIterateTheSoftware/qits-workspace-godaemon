@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/apigen"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/arecordshim"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/codingagents"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/commands"
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/httpapi"
@@ -569,6 +570,255 @@ func TestWorkspaceAPIAudioAuthRoutingAndAgyLifecycle(t *testing.T) {
 	cancel2()
 	if err == nil {
 		t.Fatal("expected audio WS to close on agent removal")
+	}
+}
+
+func TestWorkspaceAPIClaudeAudioBridgeAndArecordEndToEnd(t *testing.T) {
+	tmp := t.TempDir()
+	origin := filepath.Join(tmp, "origin.git")
+	seed := filepath.Join(tmp, "seed")
+	base := filepath.Join(tmp, "base")
+	agentsRoot := filepath.Join(tmp, "agents")
+	claudeMount := filepath.Join(tmp, "claude")
+	_ = os.MkdirAll(claudeMount, 0o755)
+
+	mustGit(t, tmp, "init", "--bare", "-b", "main", origin)
+	mustGit(t, tmp, "clone", origin, seed)
+	_ = os.WriteFile(filepath.Join(seed, "README.md"), []byte("hi\n"), 0o644)
+	mustGit(t, seed, "add", "README.md")
+	mustGit(t, seed, "commit", "-m", "init")
+	mustGit(t, seed, "push", "origin", "main")
+	mustGit(t, tmp, "clone", origin, base)
+	mustGit(t, base, "remote", "set-head", "origin", "main")
+
+	wt := NewAgentWorktrees(base, agentsRoot, "wrapper")
+	store := commands.NewCommandStore()
+	reg := commands.NewCommandRegistry(tmp, time.Second)
+	logs := commands.NewCommandLogService(store, nil)
+	life := commands.NewCommandLifecycleService(store, nil)
+	wsCtx := NewDaemonWorkspaceContext("ws-claude-1", func() string { return "main" }, func() string { return "0123456789abcdef" })
+	cmdSvc := commands.NewCommandService(store, reg, life, logs, wsCtx, noActions{})
+	shared := codingagents.NewCommandsAgentCommands(cmdSvc, reg, store)
+
+	var (
+		envMu        sync.Mutex
+		launchedEnvs = map[string]map[string]string{}
+	)
+	capturing := &captureAgentCommands{
+		delegate: shared,
+		onLaunch: func(commandID string, env map[string]string) {
+			envMu.Lock()
+			cp := make(map[string]string, len(env))
+			for k, v := range env {
+				cp[k] = v
+			}
+			launchedEnvs[commandID] = cp
+			envMu.Unlock()
+		},
+	}
+
+	procs := fakeProcessRunner{
+		exec: func(_ []string, _ string, _ map[string]string, _ time.Duration) (codingagents.ProcessResult, error) {
+			return codingagents.ProcessResult{ExitCode: 0, Stdout: `{"loggedIn":true}`}, nil
+		},
+	}
+	auth := codingagents.NewAgentAuthStatus(procs, claudeMount, tmp)
+	sessStore := codingagents.NewAgentSessionStore(100)
+	transcripts := codingagents.NewAgentTranscriptService(store, logs, sessStore, claudeMount, nil)
+	tail := codingagents.NewAgentTranscriptTailService(transcripts, logs, time.Second)
+	defaults := &DaemonAgentDefaults{daemonDefault: apigen.AgentTypeClaude}
+	mcp := agentMCPServersAdapter{inner: NewWorkspaceMCPServers("", "")}
+	plugins := codingagents.NewAgentPluginService(procs, claudeMount, tmp, defaults)
+
+	agents := NewAgentRuntime(AgentRuntimeConfig{
+		Worktrees:   wt,
+		Store:       store,
+		Registry:    reg,
+		Commands:    capturing,
+		ClaudeMount: claudeMount,
+		Factory: func(seat AgentSeat) *codingagents.AgentLaunchService {
+			return codingagents.NewAgentLaunchService(seat.Commands, auth, transcripts, tail, defaults, mcp, wsCtx, claudeMount, 13337, "")
+		},
+	})
+	defer agents.Close()
+
+	api := NewWorkspaceAPI(nil)
+	api.WireWorktrees(wt, nil)
+	api.WireCommands(cmdSvc, reg, wsCtx)
+	api.WireAgents(
+		agents,
+		codingagents.NewAgentLaunchService(capturing, auth, transcripts, tail, defaults, mcp, wsCtx, claudeMount, 13337, ""),
+		codingagents.NewAgentSessionQueryService(store, sessStore),
+		plugins,
+		codingagents.NewPromptRefinementService(procs, wsCtx, defaults, claudeMount, tmp),
+		defaults,
+		"test",
+		nil,
+	)
+
+	apiServer, err := httpapi.NewAPIServer(httpapi.APIConfig{
+		APIToken: "secret-tok",
+		BasePath: "/workspaces/container/9",
+	}, api)
+	if err != nil {
+		t.Fatalf("NewAPIServer: %v", err)
+	}
+	srv := httptest.NewServer(apiServer.Handler())
+	defer srv.Close()
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http") + "/workspaces/container/9"
+
+	// 1. Interactive Claude agent gets QITS_AUDIO_BRIDGE (not ANTIGRAVITY_MIC).
+	started, err := agents.Start(AgentStartRequest{
+		AgentID:       "claude-voice-1",
+		WrapperBranch: "external/claude-voice-1",
+		Harness:       apigen.AgentTypeClaude,
+		Mode:          apigen.AgentLaunchModeInteractive,
+		Adhoc:         true,
+	})
+	if err != nil {
+		t.Fatalf("Start claude-voice-1: %v", err)
+	}
+	bridgeAddr, ok := agents.AudioAddress("claude-voice-1")
+	if !ok || !strings.HasPrefix(bridgeAddr, "127.0.0.1:") {
+		t.Fatalf("expected loopback QITS_AUDIO_BRIDGE addr, got %q ok=%v", bridgeAddr, ok)
+	}
+	envMu.Lock()
+	envInteractive := launchedEnvs[started.CommandID]
+	envMu.Unlock()
+	if envInteractive[AudioBridgeEnvVar] != bridgeAddr {
+		t.Fatalf("expected %s=%q in launch env, got %q", AudioBridgeEnvVar, bridgeAddr, envInteractive[AudioBridgeEnvVar])
+	}
+	if envInteractive[AntigravityMicEnvVar] != "" {
+		t.Fatalf("expected %s to remain unset for Claude agent, got %q", AntigravityMicEnvVar, envInteractive[AntigravityMicEnvVar])
+	}
+
+	// 2. Non-interactive Claude launch does NOT receive QITS_AUDIO_BRIDGE or allocate a listener.
+	chatStarted, err := agents.Start(AgentStartRequest{
+		AgentID:       "claude-chat-1",
+		WorkID:        "qits-6047",
+		WrapperBranch: "external/claude-chat-1",
+		Harness:       apigen.AgentTypeClaude,
+		Mode:          apigen.AgentLaunchModeChat,
+	})
+	if err != nil {
+		t.Fatalf("Start claude-chat-1: %v", err)
+	}
+	if addr, ok := agents.AudioAddress("claude-chat-1"); ok {
+		t.Fatalf("expected no audio listener for non-interactive Claude, got %q", addr)
+	}
+	envMu.Lock()
+	envChat := launchedEnvs[chatStarted.CommandID]
+	envMu.Unlock()
+	if envChat[AudioBridgeEnvVar] != "" {
+		t.Fatalf("expected %s unset for non-interactive Claude, got %q", AudioBridgeEnvVar, envChat[AudioBridgeEnvVar])
+	}
+
+	// 3. Custom QITS_AUDIO_BRIDGE env override is preserved without allocating a bridge listener.
+	customAddr := "127.0.0.1:49999"
+	customStarted, err := agents.Start(AgentStartRequest{
+		AgentID:       "claude-custom-1",
+		WrapperBranch: "external/claude-custom-1",
+		Harness:       apigen.AgentTypeClaude,
+		Mode:          apigen.AgentLaunchModeInteractive,
+		Adhoc:         true,
+		Env:           map[string]string{AudioBridgeEnvVar: customAddr},
+	})
+	if err != nil {
+		t.Fatalf("Start claude-custom-1: %v", err)
+	}
+	if addr, ok := agents.AudioAddress("claude-custom-1"); ok {
+		t.Fatalf("expected no audio listener when custom QITS_AUDIO_BRIDGE set, got %q", addr)
+	}
+	envMu.Lock()
+	envCustom := launchedEnvs[customStarted.CommandID]
+	envMu.Unlock()
+	if envCustom[AudioBridgeEnvVar] != customAddr {
+		t.Fatalf("expected custom %s=%q preserved, got %q", AudioBridgeEnvVar, customAddr, envCustom[AudioBridgeEnvVar])
+	}
+
+	// 4. Detached arecord fast-fails with exit 1 before any workstation WS attaches.
+	var detachedErr bytes.Buffer
+	detachedCode := arecordshim.Command{
+		Args:   []string{"-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q", "-"},
+		Getenv: func(k string) string {
+			if k == AudioBridgeEnvVar {
+				return bridgeAddr
+			}
+			return ""
+		},
+		Stderr: &detachedErr,
+	}.Run(context.Background())
+	if detachedCode != 1 || !strings.Contains(detachedErr.String(), "no audio received") {
+		t.Fatalf("expected detached arecord fast-fail exit 1, got code=%d stderr=%q", detachedCode, detachedErr.String())
+	}
+
+	// 5. End-to-end: synthetic 16 kHz S16_LE PCM from mock workstation capture -> WS AudioBridge -> arecord shim stdout.
+	wsConn, _, err := dialTestAudioWS(t, wsBase+"/audio/agent-worktrees/claude-voice-1", "secret-tok")
+	if err != nil {
+		t.Fatalf("dial claude-voice-1 audio ws: %v", err)
+	}
+	defer wsConn.CloseNow()
+
+	syntheticPCM := bytes.Repeat([]byte{0x01, 0x02, 0xFE, 0xFF}, 4800) // 19200 bytes (600 ms at 16 kHz S16_LE mono)
+	closeSeen := make(chan struct{})
+	go func() {
+		for {
+			typ, raw, err := wsConn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			if typ != websocket.MessageBinary {
+				continue
+			}
+			kind, sid, _, ok := decodeAudioFrame(raw)
+			if !ok {
+				continue
+			}
+			switch kind {
+			case AudioFrameOpen:
+				go func(id uint32) {
+					for off := 0; off < len(syntheticPCM); off += 3200 {
+						end := min(off+3200, len(syntheticPCM))
+						wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						_ = wsConn.Write(wctx, websocket.MessageBinary, encodeAudioFrame(AudioFrameData, id, syntheticPCM[off:end]))
+						cancel()
+					}
+					wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = wsConn.Write(wctx, websocket.MessageBinary, encodeAudioFrame(AudioFrameClose, id, nil))
+					cancel()
+				}(sid)
+			case AudioFrameClose:
+				select {
+				case <-closeSeen:
+				default:
+					close(closeSeen)
+				}
+			}
+		}
+	}()
+
+	var capturedPCM, shimStderr bytes.Buffer
+	code := arecordshim.Command{
+		Args: []string{"-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q", "-"},
+		Getenv: func(k string) string {
+			if k == AudioBridgeEnvVar {
+				return bridgeAddr
+			}
+			return ""
+		},
+		Stdout: &capturedPCM,
+		Stderr: &shimStderr,
+	}.Run(context.Background())
+	if code != 0 {
+		t.Fatalf("arecord shim exited %d (stderr=%q)", code, shimStderr.String())
+	}
+	if !bytes.Equal(capturedPCM.Bytes(), syntheticPCM) {
+		t.Fatalf("end-to-end PCM mismatch: got %d bytes, want %d bytes", capturedPCM.Len(), len(syntheticPCM))
+	}
+	select {
+	case <-closeSeen:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected workstation WS to receive AudioFrameClose after arecord exited")
 	}
 }
 

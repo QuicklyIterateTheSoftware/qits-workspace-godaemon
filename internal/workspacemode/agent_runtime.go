@@ -460,7 +460,7 @@ func (r *AgentRuntime) Audio() *AudioBridge {
 	return r.audio
 }
 
-// AudioAddress returns the loopback ANTIGRAVITY_MIC address allocated for agentID, if any.
+// AudioAddress returns the loopback audio bridge address allocated for agentID, if any.
 func (r *AgentRuntime) AudioAddress(agentID string) (string, bool) {
 	if r.audio == nil {
 		return "", false
@@ -1411,6 +1411,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	interactiveMode := agent.mode == apigen.AgentLaunchModeInteractive
 	harness := agent.harness
 	hasCustomMic := !isJavaBlank(agent.env[AntigravityMicEnvVar])
+	hasCustomAudioBridge := !isJavaBlank(agent.env[AudioBridgeEnvVar])
 	carried, last := nameAfterLaunch(agent, resume), agent.carriedName
 	if said != nil {
 		r.giveLocked(agent, said, "")
@@ -1418,13 +1419,25 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	}
 	agent.launches++
 	r.mu.Unlock()
-	if interactiveMode && !hasCustomMic && r.audio != nil && launch != nil &&
-		launch.ResolveHarness(resumeID, harness) == apigen.AgentTypeAgy {
-		if addr, err := r.audio.EnsureListener(agentID); err == nil && addr != "" {
-			req.Environment = map[string]string{AntigravityMicEnvVar: addr}
-		} else if err != nil {
-			r.logger.WarnContext(ctx, "could not allocate Antigravity audio bridge listener",
-				"reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
+	if interactiveMode && r.audio != nil && launch != nil {
+		var audioEnvVar string
+		switch launch.ResolveHarness(resumeID, harness) {
+		case apigen.AgentTypeAgy:
+			if !hasCustomMic {
+				audioEnvVar = AntigravityMicEnvVar
+			}
+		case apigen.AgentTypeClaude:
+			if !hasCustomAudioBridge {
+				audioEnvVar = AudioBridgeEnvVar
+			}
+		}
+		if audioEnvVar != "" {
+			if addr, err := r.audio.EnsureListener(agentID); err == nil && addr != "" {
+				req.Environment = map[string]string{audioEnvVar: addr}
+			} else if err != nil {
+				r.logger.WarnContext(ctx, "could not allocate audio bridge listener",
+					"reason", daemonlog.IOFailed, "agentId", agentID, "err", err)
+			}
 		}
 	}
 	cmd, err := launch.Launch(req)

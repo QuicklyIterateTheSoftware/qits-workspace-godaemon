@@ -22,6 +22,9 @@ const (
 	// AntigravityMicEnvVar is the TCP address Antigravity dials for mic capture and speaker playback.
 	AntigravityMicEnvVar = "ANTIGRAVITY_MIC"
 
+	// AudioBridgeEnvVar is the TCP address the arecord multicall shim dials for Claude Code /voice capture.
+	AudioBridgeEnvVar = "QITS_AUDIO_BRIDGE"
+
 	// Multiplexed binary WebSocket frame types:
 	//   [type: 1 byte][streamID: 4 bytes big-endian uint32][payload: 0..32768 bytes]
 	AudioFrameOpen  byte = 0x01
@@ -57,8 +60,8 @@ func decodeAudioFrame(raw []byte) (kind byte, streamID uint32, payload []byte, o
 	return raw[0], binary.BigEndian.Uint32(raw[1:AudioFrameHeaderLen]), raw[AudioFrameHeaderLen:], true
 }
 
-// AudioBridge manages per-agent loopback TCP listeners (for ANTIGRAVITY_MIC) and their
-// active multiplexed WebSocket bridge sockets.
+// AudioBridge manages per-agent loopback TCP listeners (for ANTIGRAVITY_MIC and QITS_AUDIO_BRIDGE)
+// and their active multiplexed WebSocket bridge sockets.
 type AudioBridge struct {
 	logger       *slog.Logger
 	maxStreams   int
