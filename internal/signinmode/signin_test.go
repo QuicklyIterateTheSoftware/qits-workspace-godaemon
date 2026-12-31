@@ -65,16 +65,19 @@ func TestASignInIsHandedOver(t *testing.T) {
 			known := []string{"HOME", "TMPDIR", "PATH", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
 				"PWD", "SHLVL", "_", "OLDPWD"} // the last ones are bash's
 			if harness == harnessClaude {
-				known = append(known, "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER")
+				known = append(known, "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_FULL_SIGN_IN_LINK")
 			} else {
 				known = append(known, "AGY_CLI_DISABLE_AUTO_UPDATE", "SHELL")
 			}
-			own := "CLAUDE_CONFIG_DIR=" + home + "/.claude"
+			own := []string{"CLAUDE_CONFIG_DIR=" + home + "/.claude", "CLAUDE_CODE_FULL_SIGN_IN_LINK=1"}
 			if harness == harnessAgy {
-				own = "AGY_CLI_DISABLE_AUTO_UPDATE=true"
+				own = []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true"}
 			}
-			if !strings.Contains("\x00"+tr.left("variables"), "\x00"+own+"\x00") {
-				t.Error("the CLI does not see its own variable")
+			vars := "\x00" + tr.left("variables")
+			for _, wantVar := range own {
+				if !strings.Contains(vars, "\x00"+wantVar+"\x00") {
+					t.Errorf("the CLI does not see %s", wantVar)
+				}
 			}
 			for entry := range strings.SplitSeq(strings.Trim(tr.left("variables"), "\x00"), "\x00") {
 				name, value, _ := strings.Cut(entry, "=")
@@ -82,6 +85,82 @@ func TestASignInIsHandedOver(t *testing.T) {
 					t.Errorf("the CLI sees %s", name)
 				}
 			}
+		})
+	}
+}
+
+// Claude auth login receives CLAUDE_CODE_FULL_SIGN_IN_LINK=1, gets user:voice added to its relayed authorize URL,
+// and scrubs both original and augmented URLs on failure.
+func TestClaudeSignInAugmentsVoiceScopeAndScrubsBothURLs(t *testing.T) {
+	const (
+		rawURL = "https://claude.com/cai/oauth/authorize?code=true&client_id=example-client-id&response_type=code" +
+			"&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback" +
+			"&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference" +
+			"&code_challenge=example-code-challenge&code_challenge_method=S256&state=example-sign-in-state"
+		wantURL = "https://claude.com/cai/oauth/authorize?code=true&client_id=example-client-id&response_type=code" +
+			"&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback" +
+			"&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Avoice" +
+			"&code_challenge=example-code-challenge&code_challenge_method=S256&state=example-sign-in-state"
+	)
+
+	t.Run("relays augmented URL and sets full-link env", func(t *testing.T) {
+		tr := newTrial(t, harnessClaude, asks+`login`)
+		if err := os.WriteFile(filepath.Join(tr.dir, "address"), []byte(rawURL), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var relayed string
+		wantCode(t, tr.serve(func(p peer) {
+			p.want("STARTING")
+			relayed, _ = parsed(t, p.want("AWAITING_CODE"))["url"].(string)
+			p.sendCode()
+			p.want(`"credential"`)
+			_ = p.conn.Close(websocket.StatusNormalClosure, "")
+		}), 0)
+		if relayed != wantURL {
+			t.Errorf("relayed %q\nwant    %q", relayed, wantURL)
+		}
+		if !strings.Contains("\x00"+tr.left("variables"), "\x00CLAUDE_CODE_FULL_SIGN_IN_LINK=1\x00") {
+			t.Error("CLAUDE_CODE_FULL_SIGN_IN_LINK=1 was not set")
+		}
+	})
+
+	t.Run("does not duplicate user:voice if CLI already included it", func(t *testing.T) {
+		tr := newTrial(t, harnessClaude, asks+`login`)
+		if err := os.WriteFile(filepath.Join(tr.dir, "address"), []byte(wantURL), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var relayed string
+		wantCode(t, tr.serve(func(p peer) {
+			p.want("STARTING")
+			relayed, _ = parsed(t, p.want("AWAITING_CODE"))["url"].(string)
+			p.sendCode()
+			p.want(`"credential"`)
+			_ = p.conn.Close(websocket.StatusNormalClosure, "")
+		}), 0)
+		if relayed != wantURL {
+			t.Errorf("relayed %q\nwant    %q", relayed, wantURL)
+		}
+	})
+
+	for name, c := range map[string]struct{ does, want string }{
+		"nothing after visit": {`exit 7`, "the claude sign-in failed without a word"},
+		"original URL":        {`echo "visit $address again"; exit 1`, "visit [removed] again"},
+		"augmented URL":       {`echo "visit ` + wantURL + ` again"; exit 1`, "visit [removed] again"},
+		"challenge":           {`c=${address#*code_challenge=}; echo "proof ${c%%&*} is old"; exit 1`, "proof [removed] is old"},
+	} {
+		t.Run("failure scrubs "+name, func(t *testing.T) {
+			tr := newTrial(t, harnessClaude, asks+c.does)
+			if err := os.WriteFile(filepath.Join(tr.dir, "address"), []byte(rawURL), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			wantCode(t, tr.serve(func(p peer) {
+				p.awaited()
+				p.sendCode()
+				if got := parsed(t, p.want("failed"))["detail"]; got != c.want {
+					t.Errorf("failed with %q, want %q", got, c.want)
+				}
+				p.rest()
+			}), 1)
 		})
 	}
 }

@@ -78,6 +78,100 @@ func TestTheAddressIsRelayedOnceItIsWhole(t *testing.T) {
 	}
 }
 
+func TestWithClaudeVoiceScope(t *testing.T) {
+	const (
+		baseParams   = "code=true&client_id=example-client-id&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
+		tailParams   = "code_challenge=example-code-challenge&code_challenge_method=S256&state=example-sign-in-state"
+		plusURL      = "https://claude.com/cai/oauth/authorize?" + baseParams + "&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference&" + tailParams
+		wantPlusURL  = "https://claude.com/cai/oauth/authorize?" + baseParams + "&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Avoice&" + tailParams
+		pct20URL     = "https://claude.com/cai/oauth/authorize?" + baseParams + "&scope=user%3Aprofile%20user%3Ainference&" + tailParams
+		wantPct20URL = "https://claude.com/cai/oauth/authorize?" + baseParams + "&scope=user%3Aprofile%20user%3Ainference%20user%3Avoice&" + tailParams
+	)
+	for name, c := range map[string]struct {
+		harness string
+		in      string
+		want    string
+	}{
+		"appends with plus separator": {
+			harness: harnessClaude,
+			in:      plusURL,
+			want:    wantPlusURL,
+		},
+		"appends with %20 separator": {
+			harness: harnessClaude,
+			in:      pct20URL,
+			want:    wantPct20URL,
+		},
+		"deduplicates existing user:voice": {
+			harness: harnessClaude,
+			in:      wantPlusURL,
+			want:    wantPlusURL,
+		},
+		"whole token match only": {
+			harness: harnessClaude,
+			in:      "https://claude.com/cai/oauth/authorize?scope=user%3Aprofile+user%3Avoice%3Aextra&state=st",
+			want:    "https://claude.com/cai/oauth/authorize?scope=user%3Aprofile+user%3Avoice%3Aextra+user%3Avoice&state=st",
+		},
+		"leaves URL without scope untouched": {
+			harness: harnessClaude,
+			in:      signInAddress(t),
+			want:    signInAddress(t),
+		},
+		"leaves opaque short link untouched": {
+			harness: harnessClaude,
+			in:      "https://claude.ai/oauth/authorize?z-opaque-token",
+			want:    "https://claude.ai/oauth/authorize?z-opaque-token",
+		},
+		"leaves empty scope untouched": {
+			harness: harnessClaude,
+			in:      "https://claude.com/cai/oauth/authorize?scope=&state=st",
+			want:    "https://claude.com/cai/oauth/authorize?scope=&state=st",
+		},
+		"leaves non-authorize path untouched": {
+			harness: harnessClaude,
+			in:      "https://claude.com/docs?scope=user%3Aprofile",
+			want:    "https://claude.com/docs?scope=user%3Aprofile",
+		},
+		"leaves agy URL untouched": {
+			harness: harnessAgy,
+			in:      "https://accounts.example/oauth/authorize?scope=openid+email&state=st",
+			want:    "https://accounts.example/oauth/authorize?scope=openid+email&state=st",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := withClaudeVoiceScope(c.harness, c.in); got != c.want {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestDetailScrubsOriginalAndAugmentedURLs(t *testing.T) {
+	raw := "https://claude.com/cai/oauth/authorize?code=true&client_id=example-client-id&scope=user%3Aprofile+user%3Ainference&code_challenge=example-code-challenge&state=example-sign-in-state"
+	augmented := withClaudeVoiceScope(harnessClaude, raw)
+	if augmented == raw {
+		t.Fatal("expected augmented URL to differ from raw")
+	}
+	secrets := slices.Concat(secretsOfURL(raw), secretsOfURL(augmented))
+	for name, tail := range map[string]struct {
+		text string
+		want string
+	}{
+		"silent exit after visit": {"", ""},
+		"repeats raw URL":         {"visit " + raw + " again\n", "visit [removed] again"},
+		"repeats augmented URL":   {"visit " + augmented + " again\n", "visit [removed] again"},
+		"repeats challenge":       {"proof example-code-challenge is old\n", "proof [removed] is old"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var transcript Transcript
+			transcript.Append([]byte("If the browser didn't open, visit: " + raw + "\n" + claudePrompt + " " + tail.text))
+			if got := transcript.Detail(raw, secrets); got != tail.want {
+				t.Errorf("got %q, want %q", got, tail.want)
+			}
+		})
+	}
+}
+
 func TestTheTranscriptIsBounded(t *testing.T) {
 	var transcript Transcript
 	for range 100 {
