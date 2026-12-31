@@ -237,7 +237,11 @@ func (p *EgressPlaceholders) healClaude(login egressLogin) {
 	path := filepath.Join(p.claudeDir(), ".credentials.json")
 	was := readShared(path)
 	file := claudeFileOf(was)
-	p.heal(apigen.AgentTypeClaude, path, was, file.kind, claudePlaceholder(login, file.others), func() bool { return true })
+	kind := file.kind
+	if kind == loginWhole && (!file.hasScopes || !sameScopes(file.scopes, stringScopes(login.Scopes))) {
+		kind = loginDamaged
+	}
+	p.heal(apigen.AgentTypeClaude, path, was, kind, claudePlaceholder(login, file.others), func() bool { return true })
 }
 
 // loginKind is what a login file holds.
@@ -256,6 +260,9 @@ type loginFile struct {
 	kind loginKind
 	// others are Claude's members beside its own login: the logins of its MCP servers.
 	others map[string]json.RawMessage
+	// scopes are the scopes of Claude's placeholder, and hasScopes tells an explicit array from a missing or invalid one.
+	scopes    []string
+	hasScopes bool
 	// email is the account that Antigravity's placeholder names.
 	email string
 }
@@ -288,12 +295,33 @@ func claudeFileOf(file sharedFile) loginFile {
 	}
 	access, refresh := jsonText(oauth["accessToken"]), jsonText(oauth["refreshToken"])
 	kind := kindOf(access, refresh)
+	scopes, hasScopes := jsonStrings(oauth["scopes"])
 	if kind == loginDamaged && access == refresh &&
 		jsonIs(oauth["expiresAt"], claudePlaceholderExpiresAt) && jsonIs(oauth["refreshTokenExpiresAt"], claudePlaceholderExpiresAt) {
 		kind = loginWhole
 	}
 	delete(top, "claudeAiOauth")
-	return loginFile{kind: kind, others: top}
+	return loginFile{kind: kind, others: top, scopes: scopes, hasScopes: hasScopes}
+}
+
+func stringScopes(raw []any) []string {
+	var scopes []string
+	for _, scope := range raw {
+		if text, ok := scope.(string); ok {
+			scopes = append(scopes, text)
+		}
+	}
+	return scopes
+}
+
+func sameScopes(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	left, right := slices.Clone(a), slices.Clone(b)
+	slices.Sort(left)
+	slices.Sort(right)
+	return slices.Equal(left, right)
 }
 
 // claudePlaceholder is placeholderFor of the runner. Remote Control checks the scopes locally.
@@ -303,11 +331,9 @@ func claudePlaceholder(login egressLogin, others map[string]json.RawMessage) str
 	b.WriteString(`{"claudeAiOauth":{"accessToken":"` + egressPlaceholder + `","refreshToken":"` + egressPlaceholder +
 		`","expiresAt":` + expiry + `,"refreshTokenExpiresAt":` + expiry + `,"scopes":[`)
 	comma := ""
-	for _, scope := range login.Scopes {
-		if text, ok := scope.(string); ok {
-			b.WriteString(comma + jsonQuote(text))
-			comma = ","
-		}
+	for _, text := range stringScopes(login.Scopes) {
+		b.WriteString(comma + jsonQuote(text))
+		comma = ","
 	}
 	b.WriteString("]")
 	if login.SubscriptionType != nil {
@@ -788,6 +814,18 @@ func jsonText(raw json.RawMessage) string {
 		return ""
 	}
 	return text
+}
+
+func jsonStrings(raw json.RawMessage) ([]string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, false
+	}
+	var list []string
+	if json.Unmarshal(trimmed, &list) != nil {
+		return nil, false
+	}
+	return list, true
 }
 
 func jsonIs(raw json.RawMessage, want int64) bool {

@@ -3,6 +3,7 @@ package signinmode
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -26,6 +27,9 @@ const (
 	// the same line.
 	claudePrompt = "Paste code here if prompted >"
 	agyPrompt    = "Paste the authorization code (or full callback URL) and press Enter:"
+
+	// claudeVoiceScope is requested on Claude OAuth sign-in so /voice call works without a later scope upgrade.
+	claudeVoiceScope = "user:voice"
 )
 
 var (
@@ -76,6 +80,55 @@ func (t *Transcript) SignInURL(harness string) (string, bool) {
 		return "", false
 	}
 	return found[1], true
+}
+
+// withClaudeVoiceScope ensures a Claude OAuth authorize URL carrying a scope query parameter includes user:voice,
+// leaving all other query parameters untouched.
+func withClaudeVoiceScope(harness, address string) string {
+	if harness != harnessClaude {
+		return address
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || !strings.HasSuffix(u.Path, "/oauth/authorize") || u.RawQuery == "" {
+		return address
+	}
+	parts := strings.Split(u.RawQuery, "&")
+	scopeIdx := -1
+	var scopeKey, scopeRawVal string
+	for i, part := range parts {
+		key, rawVal, hasEq := strings.Cut(part, "=")
+		if !hasEq {
+			continue
+		}
+		decodedKey, err := url.QueryUnescape(key)
+		if err != nil || decodedKey != "scope" {
+			continue
+		}
+		decodedVal, err := url.QueryUnescape(rawVal)
+		if err != nil {
+			continue
+		}
+		scopes := strings.Fields(decodedVal)
+		if slices.Contains(scopes, claudeVoiceScope) {
+			return address
+		}
+		if scopeIdx < 0 && len(scopes) > 0 {
+			scopeIdx, scopeKey, scopeRawVal = i, key, rawVal
+		}
+	}
+	if scopeIdx < 0 {
+		return address
+	}
+	sep := "+"
+	if strings.Contains(scopeRawVal, "%20") && !strings.Contains(scopeRawVal, "+") {
+		sep = "%20"
+	}
+	if !strings.HasSuffix(scopeRawVal, "+") && !strings.HasSuffix(scopeRawVal, "%20") {
+		scopeRawVal += sep
+	}
+	parts[scopeIdx] = scopeKey + "=" + scopeRawVal + url.QueryEscape(claudeVoiceScope)
+	u.RawQuery = strings.Join(parts, "&")
+	return u.String()
 }
 
 // Detail is the last words of the CLI without any of secrets, or "" when nothing is left to read. What it said until it gave

@@ -24,7 +24,11 @@ const agySignIn = `stty -echo && exec agy --no-server --output-format text -p "R
 // credentials the variables of a proxy may carry, sees nothing of the sign-in.
 func commandOf(harness, home string, getenv func(string) string) *exec.Cmd {
 	cmd := exec.Command("claude", "auth", "login")
-	own := []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude"), "DISABLE_AUTOUPDATER=1"}
+	own := []string{
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude"),
+		"DISABLE_AUTOUPDATER=1",
+		"CLAUDE_CODE_FULL_SIGN_IN_LINK=1",
+	}
 	if harness == harnessAgy {
 		cmd = exec.Command("script", "-qec", agySignIn, "/dev/null")
 		own = []string{"AGY_CLI_DISABLE_AUTO_UPDATE=true", "SHELL=/bin/sh"}

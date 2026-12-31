@@ -194,7 +194,7 @@ func TestWithoutTheProxyNothingIsAskedOrWritten(t *testing.T) {
 
 const (
 	ph          = "qits-egress-placeholder"
-	wholeClaude = `{"claudeAiOauth":{"scopes":[],"refreshToken":"` + ph + `","accessToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`
+	wholeClaude = `{"claudeAiOauth":{"scopes":["user:inference","user:<profile>"],"refreshToken":"` + ph + `","accessToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`
 	// agy has refreshed it: qits-egress answered with the placeholder and an hour.
 	wholeAgy = `{"auth_method":"consumer","id_token_email":"held@example.org","token":{"access_token":"` + ph + `","refresh_token":"` + ph + `","expiry":"2026-12-30T10:00:00Z"}}`
 	realAgy  = `{"auth_method":"consumer","token":{"access_token":"` + realMarker + `","refresh_token":"r"}}`
@@ -206,6 +206,7 @@ func TestALoginThatIsNoDamagedPlaceholderIsNeverTouched(t *testing.T) {
 		"real, access token blanked": `{"claudeAiOauth":{"accessToken":"","refreshToken":"` + realMarker + `"}}`,
 		"real beside a placeholder":  `{"claudeAiOauth":{"accessToken":"` + ph + `","refreshToken":"` + realMarker + `"}}`,
 		"whole":                      wholeClaude,
+		"whole, reordered scopes":    `{"claudeAiOauth":{"scopes":["user:<profile>","user:inference"],"refreshToken":"` + ph + `","accessToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
 		"cut off":                    `{"claudeAiOauth":{"accessToken":"` + ph,
 		"empty":                      "",
 		"no object":                  `["` + ph + `"]`,
@@ -330,6 +331,12 @@ func TestADamagedPlaceholderIsHealed(t *testing.T) {
 		"refreshed":              `{"claudeAiOauth":{"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":1800000000000,"refreshTokenExpiresAt":4102444800000}}`,
 		"refresh expiry gone":    `{"claudeAiOauth":{"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000}}`,
 		"expiry is not a number": `{"claudeAiOauth":{"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":"x","refreshTokenExpiresAt":4102444800000}}`,
+		"empty scopes":           `{"claudeAiOauth":{"scopes":[],"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
+		"missing scopes":         `{"claudeAiOauth":{"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
+		"null scopes":            `{"claudeAiOauth":{"scopes":null,"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
+		"invalid scopes":         `{"claudeAiOauth":{"scopes":"user:inference","accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
+		"missing a scope":        `{"claudeAiOauth":{"scopes":["user:inference"],"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
+		"extra scope":            `{"claudeAiOauth":{"scopes":["user:inference","user:<profile>","user:extra"],"accessToken":"` + ph + `","refreshToken":"` + ph + `","expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000}}`,
 	} {
 		t.Run("claude "+name, func(t *testing.T) {
 			v := newEgressVolume(t)
@@ -387,6 +394,34 @@ func TestTheLoginsOfMCPServersSurviveAHeal(t *testing.T) {
 	v.put(v.claude(), `{"mcpOAuth": {"x":{"accessToken":"`+realMarker+`"}}, "claudeAiOauth":{"accessToken":"","refreshToken":"`+ph+`"}}`)
 	v.p.HealAll()
 	v.holds(v.claude(), strings.TrimSuffix(runnersClaude, "}\n")+`,"mcpOAuth":{"x":{"accessToken":"`+realMarker+`"}}}`+"\n", 0o600)
+	leavesAlone(t, v)
+}
+
+// When the held Claude login gains a new scope (e.g. user:voice after owner re-sign-in), existing shared volumes
+// heal automatically while preserving MCP logins, and stop rewriting once scopes match.
+func TestClaudeScopeDriftHealsExistingVolume(t *testing.T) {
+	v := newEgressVolume(t)
+	v.put(v.claude(), `{"mcpOAuth":{"x":{"accessToken":"`+realMarker+`"}},"claudeAiOauth":{"accessToken":"`+ph+`","refreshToken":"`+ph+`",`+
+		`"expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000,"scopes":["user:inference","user:<profile>"]}}`)
+	// Matching scopes: left completely untouched.
+	v.p.HealAll()
+	leavesAlone(t, v)
+
+	// Held login acquires user:voice.
+	v.mu.Lock()
+	v.answers["claude-credential"] = `{"held":true,"usable":true,"scopes":["user:inference","user:<profile>","user:voice"],` +
+		`"subscriptionType":"max","rateLimitTier":"tier_20x","lastRefreshError":null}`
+	v.mu.Unlock()
+
+	v.p.HealAll()
+	want := `{"claudeAiOauth":{"accessToken":"` + ph + `","refreshToken":"` + ph + `",` +
+		`"expiresAt":4102444800000,"refreshTokenExpiresAt":4102444800000,"scopes":["user:inference","user:<profile>","user:voice"],` +
+		`"subscriptionType":"max","rateLimitTier":"tier_20x"},"mcpOAuth":{"x":{"accessToken":"` + realMarker + `"}}}` + "\n"
+	v.holds(v.claude(), want, 0o600)
+	if !strings.Contains(v.log.String(), "result=healed") {
+		t.Errorf("expected healed log line, got: %s", v.log.String())
+	}
+	// Once healed, further checks do not rewrite the file.
 	leavesAlone(t, v)
 }
 

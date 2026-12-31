@@ -68,6 +68,7 @@ type signIn struct {
 
 	mu         sync.Mutex
 	transcript Transcript
+	rawAddress string // what the CLI printed, so Detail cuts behind it
 	address    string // where the person signs in, once it is known
 }
 
@@ -149,7 +150,11 @@ func (s *signIn) ended(ctx context.Context, exit int) (string, int) {
 	s.logger.Info("the login CLI ended", "harness", s.cfg.harness, "exitCode", exit, "kind", string(login.Kind))
 	if exit != 0 {
 		s.mu.Lock()
-		detail := s.transcript.Detail(s.address, slices.Concat(s.secrets, login.secrets, secretsOfURL(s.address)))
+		urlSecrets := secretsOfURL(s.rawAddress)
+		if s.address != s.rawAddress {
+			urlSecrets = append(urlSecrets, secretsOfURL(s.address)...)
+		}
+		detail := s.transcript.Detail(s.rawAddress, slices.Concat(s.secrets, login.secrets, urlSecrets))
 		s.mu.Unlock()
 		if detail == "" {
 			detail = "the " + s.cfg.harness + " sign-in failed without a word"
@@ -235,9 +240,10 @@ func (s *signIn) read(chunk []byte) {
 	if s.address != "" {
 		return
 	}
-	if address, ok := s.transcript.SignInURL(s.cfg.harness); ok {
-		s.address = address
-		s.url <- address
+	if raw, ok := s.transcript.SignInURL(s.cfg.harness); ok {
+		s.rawAddress = raw
+		s.address = withClaudeVoiceScope(s.cfg.harness, raw)
+		s.url <- s.address
 	}
 }
 
