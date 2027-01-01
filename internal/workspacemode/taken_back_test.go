@@ -26,7 +26,7 @@ type takenSession struct {
 }
 
 const (
-	tookIntro = "Message of the qits platform, not typed by the person. The prompt that had it was taken back before you read it:\n"
+	tookIntro = "<q.n>Message of the qits platform, not typed by the person. The prompt that had it was taken back before you read it:</q.n>\n"
 	nextText  = "what the person types next"
 )
 

@@ -27,9 +27,9 @@ const (
 	// back: Claude Code writes it with a delay, and a hook can be faster than the answer before it.
 	takenBackSettle = 300 * time.Millisecond
 
-	takenBackIntro = "Message of the qits platform, not typed by the person. The prompt that had it was taken back before you read it:\n"
-	takenBackPlace = "Message of the qits platform, not typed by the person. The prompt that had it was taken back before you read it. " +
-		"It is too long for here: read it in the session file %s, in the entry with the uuid %s."
+	takenBackIntro = "<q.n>Message of the qits platform, not typed by the person. The prompt that had it was taken back before you read it:</q.n>\n"
+	takenBackPlace = "<q.n>Message of the qits platform, not typed by the person. The prompt that had it was taken back before you read it. " +
+		"It is too long for here: read it in the session file %s, in the entry with the uuid %s.</q.n>"
 )
 
 // takenMessage is a message that a session took, until an answer is seen behind it.
