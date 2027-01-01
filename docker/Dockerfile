@@ -6,7 +6,7 @@
 #       --secret id=qits-client-id,src=<file> --secret id=qits-client-secret,src=<file> .
 
 ARG QITS_DOMAIN=wohlben.eu
-ARG WORKSPACE_BASE=registry.qits.${QITS_DOMAIN}/qits/workspace-base:2027.101.115106
+ARG WORKSPACE_BASE=registry.qits.${QITS_DOMAIN}/qits/workspace-base:2027.101.122250
 
 # --- build: static Go binary (no CGO required for the daemon itself) --------------------------
 FROM registry.qits.${QITS_DOMAIN}/hub/library/golang:1.27 AS build
