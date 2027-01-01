@@ -29,7 +29,7 @@ const (
 	// maxHookText is where Claude Code cuts a text in the answer to a hook, in UTF-16 units.
 	maxHookText = 10_000
 
-	handOverIntro = "Message of the qits platform, not typed by the person. You may have seen it already:\n"
+	handOverIntro = "<q.n>Message of the qits platform, not typed by the person. You may have seen it already:</q.n>\n"
 )
 
 // handOver gives the main conversation, with the answer to hook, the messages that were taken back

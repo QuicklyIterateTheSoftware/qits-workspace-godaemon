@@ -439,3 +439,38 @@ func TestAWorkAgentGetsAMissedMessageWithTheNextPrompt(t *testing.T) {
 	s.say("m1", "do it", isTaken, "")
 	s.say("m2", codingagents.TurnOneLine("and that"), isTyped, "") // no rest: nobody has a view open
 }
+
+func TestHandOverAndTakenBackWrapOnlyPreamble(t *testing.T) {
+	if !strings.HasPrefix(handOverIntro, "<q.n>") || !strings.HasSuffix(handOverIntro, "</q.n>\n") {
+		t.Fatalf("handOverIntro = %q", handOverIntro)
+	}
+	if !strings.HasPrefix(takenBackIntro, "<q.n>") || !strings.HasSuffix(takenBackIntro, "</q.n>\n") {
+		t.Fatalf("takenBackIntro = %q", takenBackIntro)
+	}
+	if !strings.HasPrefix(takenBackPlace, "<q.n>") || !strings.HasSuffix(takenBackPlace, "</q.n>") {
+		t.Fatalf("takenBackPlace = %q", takenBackPlace)
+	}
+	// Wrapped platform message: standalone preamble block followed by message block with no nesting.
+	s := newMissSession(t)
+	wrapped := "<q.n>(dev just commented on qits-6149)</q.n>"
+	s.misses("m-wrapped", wrapped)
+	context, _, _ := answerTo(t, s.hooks, s.id, otherPrompt)
+	want := handOverIntro + wrapped
+	if context != want {
+		t.Fatalf("context = %q, want %q", context, want)
+	}
+	if strings.Count(context, "<q.n>") != 2 || strings.Count(context, "</q.n>") != 2 {
+		t.Fatalf("unexpected tag counts in %q", context)
+	}
+	// Human prompt text passed through handOver is NOT wrapped in <q.n>.
+	s2 := newMissSession(t)
+	human := "please review this change"
+	s2.misses("m-human", human)
+	ctx2, _, _ := answerTo(t, s2.hooks, s2.id, otherPrompt)
+	if ctx2 != handOverIntro+human {
+		t.Fatalf("ctx2 = %q, want %q", ctx2, handOverIntro+human)
+	}
+	if strings.Count(ctx2, "<q.n>") != 1 || strings.Count(ctx2, "</q.n>") != 1 {
+		t.Fatalf("human prompt should not be wrapped: %q", ctx2)
+	}
+}
