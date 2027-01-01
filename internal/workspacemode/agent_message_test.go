@@ -505,3 +505,278 @@ func TestTheTurnAnswers(t *testing.T) {
 	post("", start+`,"instructionId":"m1"}`, 200, running+`,"instructionState":"TAKEN"}`)
 	post("", start+`,"instructionId":[]}`, 400, "")
 }
+
+// newConfirmedAgyTold starts an AGY work agent whose launch record reports activityTracking=true
+// (so typed messages await hook or transcript confirmation, matching production AGY workers).
+func newConfirmedAgyTold(t *testing.T, sessionID string) (*told, string) {
+	t.Helper()
+	s := &told{t: t}
+	s.rt, s.hooks, s.pty = ptyRuntime(t, func(*AgentRuntime, AgentActivity) {})
+	if s.rt.claudeMount == "" {
+		s.rt.claudeMount = t.TempDir()
+	}
+	transcriptPath := codingagents.AgyTranscriptPath(s.rt.claudeMount, "one", sessionID)
+	if err := os.MkdirAll(filepath.Dir(transcriptPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcriptPath, []byte(`{"step_index":0,"type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nprior turn\n</USER_REQUEST>"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started, err := s.rt.Start(AgentStartRequest{
+		AgentID:       "one",
+		WorkID:        "qits-1",
+		EntityID:      "qits-1",
+		WrapperBranch: "ticket/qits-1",
+		Surface:       apigen.AgentSurfaceWorkspaceChat,
+		Mode:          apigen.AgentLaunchModeInteractive,
+		Harness:       apigen.AgentTypeAgy,
+		SessionID:     sessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.id = started.CommandID
+	s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
+	s.rt.mu.Lock()
+	cmd, _ := s.rt.store.Find(s.id)
+	cmd.AgentType = apigen.AgentTypeAgy.String()
+	cmd.AgentLaunchRecord = `{"activityTracking":true}`
+	s.rt.store.Put(cmd)
+	s.rt.mu.Unlock()
+	return s, transcriptPath
+}
+
+// enteredMessages waits for the non-/rename PTY lines to match lines, and then briefly for one too many.
+func (s *told) enteredMessages(lines ...string) {
+	s.t.Helper()
+	nonRename := func() []string {
+		var out []string
+		for _, l := range s.pty.lines() {
+			if !strings.HasPrefix(l, "/rename ") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+	for range 300 {
+		if slices.Equal(nonRename(), lines) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := nonRename(); !slices.Equal(got, lines) {
+		s.t.Fatalf("entered %q, want %q", got, lines)
+	}
+}
+
+func appendAgyLine(t *testing.T, path, line string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func agyUserInputLine(t *testing.T, createdAt, content string) string {
+	t.Helper()
+	b, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		CreatedAt string `json:"created_at"`
+		Content   string `json:"content"`
+	}{Type: "USER_INPUT", CreatedAt: createdAt, Content: content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// qits-6170: when AGY PreInvocation #0 reports stale lastUserInput on a single-invocation turn,
+// lookLocked detects the USER_INPUT entry in transcript.jsonl (with whole-second created_at) and
+// marks the message TAKEN before sayAgainLocked can send lone Enter or re-type it.
+func TestAgyMessageTakenFromTranscriptDespiteStalePreInvocation(t *testing.T) {
+	const sid = "04d8ba53-4fa8-4128-8155-db4bb8c81d0c"
+	s, transcriptPath := newConfirmedAgyTold(t, sid)
+	s.agy("PreInvocation", `"lastUserInput":"prior turn","transcriptPath":`+mustJSONString(t, transcriptPath))
+	s.agy("Stop", `"fullyIdle":true,"transcriptPath":`+mustJSONString(t, transcriptPath))
+
+	notif := `<q.n>Wait closed: ticket/qits-6153 in qits-workspaces-goservice is LIVE.</q.n>`
+	s.say("m1", notif, apigen.AgentMessageStateTyped.String(), "")
+	s.enteredMessages(notif)
+
+	s.rt.mu.Lock()
+	since := s.rt.agents["one"].message.since
+	s.rt.mu.Unlock()
+
+	// AGY writes USER_INPUT with whole-second created_at (same wall-clock second as sub-second since)
+	// and fires PreInvocation #0 carrying stale lastUserInput from the prior turn, then Stop.
+	appendAgyLine(t, transcriptPath, agyUserInputLine(t, since.UTC().Format(time.RFC3339),
+		"<USER_REQUEST>\n"+notif+"\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nmeta\n</ADDITIONAL_METADATA>"))
+	s.agy("PreInvocation", `"lastUserInput":"prior turn","transcriptPath":`+mustJSONString(t, transcriptPath))
+	s.agy("Stop", `"fullyIdle":true,"transcriptPath":`+mustJSONString(t, transcriptPath))
+
+	// Even after messagePatience elapses, Say must detect TAKEN via lookLocked with zero lone Enter or re-type.
+	s.rt.messagePatience = 10 * time.Millisecond
+	time.Sleep(25 * time.Millisecond)
+	res := s.say("m1", notif, apigen.AgentMessageStateTaken.String(), "")
+	takenAt, err := time.Parse(time.RFC3339Nano, res.TakenAt)
+	if err != nil || takenAt.Before(since) {
+		t.Fatalf("takenAt %q before since %v (err=%v)", res.TakenAt, since, err)
+	}
+	s.enteredMessages(notif)
+}
+
+// qits-6170: unrelated PreInvocation (busy turn, subagent wakeup, or person prompt) and text only
+// in ADDITIONAL_METADATA must never falsely mark an AGY message TAKEN.
+func TestAgyStalePreInvocationWithoutTranscriptDoesNotFalseTake(t *testing.T) {
+	const sid = "14d8ba53-4fa8-4128-8155-db4bb8c81d0c"
+	s, transcriptPath := newConfirmedAgyTold(t, sid)
+	s.agy("PreInvocation", `"lastUserInput":"prior turn","transcriptPath":`+mustJSONString(t, transcriptPath))
+
+	notif := `<q.n>Wait closed: qits-6170</q.n>`
+	s.say("m1", notif, apigen.AgentMessageStateTyped.String(), "")
+
+	s.rt.mu.Lock()
+	since := s.rt.agents["one"].message.since
+	s.rt.mu.Unlock()
+
+	s.agy("PreInvocation", `"lastUserInput":"prior turn","transcriptPath":`+mustJSONString(t, transcriptPath))
+	s.agy("PreInvocation", `"lastUserInput":"person prompt","transcriptPath":`+mustJSONString(t, transcriptPath))
+	appendAgyLine(t, transcriptPath, agyUserInputLine(t, since.UTC().Format(time.RFC3339),
+		"<USER_REQUEST>\nperson prompt\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n"+notif+"\n</ADDITIONAL_METADATA>"))
+
+	s.say("m1", notif, apigen.AgentMessageStateTyped.String(), "")
+}
+
+// qits-6170: a genuinely untaken AGY message (no matching hook, no matching USER_INPUT) still
+// triggers lone Enter and retry-typing after messagePatience and recovers once recorded.
+func TestAgyGenuineUntakenMessageRetriesAndRecovers(t *testing.T) {
+	const sid = "24d8ba53-4fa8-4128-8155-db4bb8c81d0c"
+	s, transcriptPath := newConfirmedAgyTold(t, sid)
+	s.agy("PreInvocation", `"lastUserInput":"prior turn","transcriptPath":`+mustJSONString(t, transcriptPath))
+	s.agy("Stop", `"fullyIdle":true,"transcriptPath":`+mustJSONString(t, transcriptPath))
+
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
+	s.enteredMessages("do it")
+
+	s.rt.messagePatience = 10 * time.Millisecond
+	time.Sleep(25 * time.Millisecond)
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
+	s.enteredMessages("do it", "") // lone Enter
+
+	time.Sleep(25 * time.Millisecond)
+	s.say("m1", "do it", apigen.AgentMessageStateTyped.String(), "")
+	s.enteredMessages("do it", "", "do it") // retry-typed
+
+	s.rt.mu.Lock()
+	since := s.rt.agents["one"].message.since
+	s.rt.mu.Unlock()
+	appendAgyLine(t, transcriptPath, agyUserInputLine(t, since.UTC().Format(time.RFC3339),
+		"<USER_REQUEST>\ndo it\n</USER_REQUEST>"))
+	s.say("m1", "do it", apigen.AgentMessageStateTaken.String(), "")
+	s.enteredMessages("do it", "", "do it")
+}
+
+// qits-6170: resumed AGY sessions before their first transcriptPath hook resolve the AGY transcript
+// path (never Claude's SessionFiles.MainFile) and skip full-file re-reads when a subsequent hook
+// reports a per-launch symlink pointing to the same durable inode.
+func TestAgySessionFileFallbackAndSameFileSymlink(t *testing.T) {
+	const sid = "34d8ba53-4fa8-4128-8155-db4bb8c81d0c"
+	s, transcriptPath := newConfirmedAgyTold(t, sid)
+
+	// Mark started without delivering a transcriptPath hook (as agy_prompt does when the resumed
+	// prompt settles) so sessionFileLocked must fall back to the durable AGY transcript path.
+	s.rt.terminalTurns.Started(s.id)
+	s.hooks.SyntheticSessionStart(s.id, sid)
+
+	// Write a pre-existing identical prompt in the current second BEFORE Say so any full-file
+	// re-read from byte 0 would falsely match it.
+	notif := `<q.n>same text before typing</q.n>`
+	appendAgyLine(t, transcriptPath, agyUserInputLine(t, time.Now().UTC().Format(time.RFC3339),
+		"<USER_REQUEST>\n"+notif+"\n</USER_REQUEST>"))
+
+	s.rt.mu.Lock()
+	gotFile := s.rt.sessionFileLocked(s.rt.agents["one"], s.id)
+	s.rt.mu.Unlock()
+	if gotFile != transcriptPath {
+		t.Fatalf("sessionFileLocked before hook: got %q, want %q", gotFile, transcriptPath)
+	}
+
+	// Legacy fallback and empty sessionID never fall back to Claude's SessionFiles.MainFile.
+	s.rt.mu.Lock()
+	legacySID := "44d8ba53-4fa8-4128-8155-db4bb8c81d0c"
+	legacyPath := filepath.Join(s.rt.claudeMount, ".gemini", "antigravity-cli", "brain", legacySID, ".system_generated", "logs", "transcript.jsonl")
+	s.rt.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.rt.mu.Lock()
+	if got := s.rt.sessionFileLocked(&runtimeAgent{agentID: "one", harness: apigen.AgentTypeAgy, directory: "/workspace", sessionID: legacySID}, "none"); got != legacyPath {
+		s.rt.mu.Unlock()
+		t.Fatalf("legacy AGY fallback: got %q, want %q", got, legacyPath)
+	}
+	if got := s.rt.sessionFileLocked(&runtimeAgent{agentID: "one", harness: apigen.AgentTypeAgy, directory: "/workspace", sessionID: ""}, "none"); got != "" {
+		s.rt.mu.Unlock()
+		t.Fatalf("empty AGY sessionID: got %q, want empty", got)
+	}
+	s.rt.mu.Unlock()
+
+	// Type the message; giveLocked captures durable transcriptPath and its pre-typing offset.
+	s.say("m1", notif, apigen.AgentMessageStateTyped.String(), "")
+
+	// Simulate AGY's per-launch symlink pointing to the isolated durable state dir.
+	perLaunchHome := filepath.Join(t.TempDir(), ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(filepath.Dir(perLaunchHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(codingagents.AgyAgentStateDir(s.rt.claudeMount, "one"), perLaunchHome); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPath := filepath.Join(perLaunchHome, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+
+	// Wrap promptLines to assert symlinkPath is never re-read from offset 0.
+	origPromptLines := s.rt.promptLines
+	var calls []struct {
+		path   string
+		offset int64
+	}
+	s.rt.promptLines = func(path string, offset int64) []string {
+		calls = append(calls, struct {
+			path   string
+			offset int64
+		}{path, offset})
+		return origPromptLines(path, offset)
+	}
+
+	s.agy("PreInvocation", `"lastUserInput":"prior turn","transcriptPath":`+mustJSONString(t, symlinkPath))
+	appendAgyLine(t, transcriptPath, `{"type":"PLANNER_RESPONSE","created_at":"2027-01-01T19:09:18Z","content":"thinking"}`)
+	s.say("m1", notif, apigen.AgentMessageStateTyped.String(), "")
+
+	if len(calls) != 1 || calls[0].path != transcriptPath || calls[0].offset == 0 {
+		t.Fatalf("expected single incremental read from durable path, got calls=%+v", calls)
+	}
+
+	// Once the real USER_INPUT is appended after offset, Say detects TAKEN cleanly.
+	s.rt.mu.Lock()
+	since := s.rt.agents["one"].message.since
+	s.rt.mu.Unlock()
+	appendAgyLine(t, transcriptPath, agyUserInputLine(t, since.UTC().Format(time.RFC3339),
+		"<USER_REQUEST>\n"+notif+"\n</USER_REQUEST>"))
+	s.say("m1", notif, apigen.AgentMessageStateTaken.String(), "")
+}
+
+func mustJSONString(t *testing.T, v string) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

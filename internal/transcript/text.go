@@ -41,7 +41,9 @@ func ContainsText(prompt, text string) bool {
 }
 
 // TextTakenAt returns when the session took a prompt that has the whole of text, looking only at
-// prompts recorded at or after since. A line without a readable time counts, with the zero time.
+// prompts recorded at or after since. Whole-second timestamps (such as Antigravity's created_at)
+// compare at second granularity and clamp to since when recorded in the same wall-clock second.
+// A line without a readable time counts, with the zero time.
 func TextTakenAt(lines []string, text string, since time.Time) (at time.Time, taken bool) {
 	for _, line := range lines {
 		prompt, ts, ok := parsePrompt(line)
@@ -51,6 +53,15 @@ func TextTakenAt(lines []string, text string, since time.Time) (at time.Time, ta
 		at, err := time.Parse(time.RFC3339Nano, ts)
 		if err != nil {
 			return time.Time{}, true
+		}
+		if !strings.Contains(ts, ".") {
+			if !at.Before(since.Truncate(time.Second)) {
+				if at.Before(since) {
+					at = since
+				}
+				return at, true
+			}
+			continue
 		}
 		if !at.Before(since) {
 			return at, true
@@ -116,8 +127,8 @@ func HasPromptID(path string, offset int64, promptID string) bool {
 	return false
 }
 
-// PromptLines reads the lines after offset that can tell about a prompt: user lines, attachments and
-// queue operations. A file that became shorter is read from its start.
+// PromptLines reads the lines after offset that can tell about a prompt: user lines, Antigravity
+// USER_INPUT lines, attachments and queue operations. A file that became shorter is read from its start.
 func PromptLines(path string, offset int64) []string {
 	size := Size(path)
 	if size == 0 {
@@ -137,7 +148,8 @@ func PromptLines(path string, offset int64) []string {
 	}
 	var lines []string
 	for line := range bytes.Lines(raw) {
-		if bytes.Contains(line, []byte(`"user"`)) || bytes.Contains(line, []byte(`queued_command`)) ||
+		if bytes.Contains(line, []byte(`"user"`)) || bytes.Contains(line, []byte(`"USER_INPUT"`)) ||
+			bytes.Contains(line, []byte(`queued_command`)) ||
 			bytes.Contains(line, []byte(`queue-operation`)) || bytes.Contains(line, []byte(`hook_additional_context`)) {
 			lines = append(lines, string(line))
 		}

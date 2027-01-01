@@ -1252,3 +1252,50 @@ func TestTranscriptExistsForAgentChecksIsolatedFirstThenLegacy(t *testing.T) {
 		t.Fatal("expected legacy fallback to find legacySID")
 	}
 }
+
+func TestAgyTranscriptPathIsolatedAndLegacy(t *testing.T) {
+	mount := t.TempDir()
+	const isolatedSID = "11111111-1111-4111-8111-111111111111"
+	const legacySID = "22222222-2222-4222-8222-222222222222"
+	const missingSID = "33333333-3333-4333-8333-333333333333"
+
+	isoPath := filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-1", "brain", isolatedSID, ".system_generated", "logs", "transcript.jsonl")
+	legacyForIso := filepath.Join(mount, ".gemini", "antigravity-cli", "brain", isolatedSID, ".system_generated", "logs", "transcript.jsonl")
+	legacyPath := filepath.Join(mount, ".gemini", "antigravity-cli", "brain", legacySID, ".system_generated", "logs", "transcript.jsonl")
+	for _, p := range []string{isoPath, legacyForIso, legacyPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := AgyTranscriptPath(mount, "agent-1", isolatedSID); got != isoPath {
+		t.Fatalf("both exist: got %q, want %q", got, isoPath)
+	}
+	if got := AgyTranscriptPath(mount, "agent-2", legacySID); got != legacyPath {
+		t.Fatalf("legacy only: got %q, want %q", got, legacyPath)
+	}
+	wantMissingIso := filepath.Join(mount, ".gemini", "antigravity-cli", "agents", "agent-1", "brain", missingSID, ".system_generated", "logs", "transcript.jsonl")
+	if got := AgyTranscriptPath(mount, "agent-1", missingSID); got != wantMissingIso {
+		t.Fatalf("missing with valid agentID: got %q, want %q", got, wantMissingIso)
+	}
+	wantMissingLegacy := filepath.Join(mount, ".gemini", "antigravity-cli", "brain", missingSID, ".system_generated", "logs", "transcript.jsonl")
+	if got := AgyTranscriptPath(mount, "", missingSID); got != wantMissingLegacy {
+		t.Fatalf("missing without agentID: got %q, want %q", got, wantMissingLegacy)
+	}
+	for _, bad := range []struct{ m, a, s string }{
+		{"", "agent-1", isolatedSID},
+		{"   ", "agent-1", isolatedSID},
+		{mount, "agent-1", ""},
+		{mount, "agent-1", "../escape"},
+		{mount, "agent-1", "a/b"},
+		{mount, "agent-1", ".."},
+		{mount, "agent-1", "."},
+	} {
+		if got := AgyTranscriptPath(bad.m, bad.a, bad.s); got != "" {
+			t.Fatalf("invalid (%q,%q,%q): got %q, want empty", bad.m, bad.a, bad.s, got)
+		}
+	}
+}

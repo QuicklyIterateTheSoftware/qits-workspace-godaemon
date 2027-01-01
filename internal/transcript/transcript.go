@@ -54,8 +54,39 @@ func parsePrompt(line string) (text, ts string, ok bool) {
 			ts, _ = att["timestamp"].(string)
 		}
 		return text, ts, true
+	case "USER_INPUT":
+		content, _ := entry["content"].(string)
+		text := extractAgyUserRequest(content)
+		if strings.TrimSpace(text) == "" {
+			return "", "", false
+		}
+		if createdAt, _ := entry["created_at"].(string); createdAt != "" {
+			ts = createdAt
+		}
+		return text, ts, true
 	}
 	return "", "", false
+}
+
+// extractAgyUserRequest returns the text of every <USER_REQUEST> block in an Antigravity USER_INPUT
+// step, joined by a blank line and excluding <ADDITIONAL_METADATA> blocks. Content with no
+// <USER_REQUEST> block is returned as-is.
+func extractAgyUserRequest(content string) string {
+	const openTag, closeTag = "<USER_REQUEST>", "</USER_REQUEST>"
+	_, rest, found := strings.Cut(content, openTag)
+	if !found {
+		return content
+	}
+	var texts []string
+	for found {
+		var text string
+		text, rest, _ = strings.Cut(rest, closeTag)
+		if text = strings.TrimSpace(text); text != "" {
+			texts = append(texts, text)
+		}
+		_, rest, found = strings.Cut(rest, openTag)
+	}
+	return strings.Join(texts, "\n\n")
 }
 
 type queueState struct {
