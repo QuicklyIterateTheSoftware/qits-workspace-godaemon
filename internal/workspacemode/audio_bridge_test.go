@@ -3,6 +3,7 @@ package workspacemode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,7 +64,7 @@ func TestAudioBridgeConcurrentMicAndSpeakerMultiplexing(t *testing.T) {
 	// Synthetic workstation client handler:
 	// - stream 1 simulates mic-serve streaming >32 KiB PCM to agy
 	// - stream 2 simulates speaker handshake ("SPEAKER_HELLO\n" -> "OK\n") + framed PCM upload
-	micPayload := bytes.Repeat([]byte{0x11, 0x22, 0x33, 0x44}, 12*1024) // 48 KiB (> 32 KiB frame limit)
+	micPayload := bytes.Repeat([]byte{0x11, 0x22, 0x33, 0x44}, 12*1024)    // 48 KiB (> 32 KiB frame limit)
 	speakerFrames := bytes.Repeat([]byte{0xAA, 0xBB, 0xCC, 0xDD}, 10*1024) // 40 KiB
 
 	var (
@@ -739,7 +741,7 @@ func TestWorkspaceAPIClaudeAudioBridgeAndArecordEndToEnd(t *testing.T) {
 	// 4. Detached arecord fast-fails with exit 1 before any workstation WS attaches.
 	var detachedErr bytes.Buffer
 	detachedCode := arecordshim.Command{
-		Args:   []string{"-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q", "-"},
+		Args: []string{"-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q", "-"},
 		Getenv: func(k string) string {
 			if k == AudioBridgeEnvVar {
 				return bridgeAddr
@@ -822,6 +824,309 @@ func TestWorkspaceAPIClaudeAudioBridgeAndArecordEndToEnd(t *testing.T) {
 	}
 }
 
+func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) {
+	t.Run("ImmediateTCPDialBeforeBindConn", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-pre101")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+
+		bridge.afterAcceptHook = func(string) {
+			close(entered)
+			<-release
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-pre101")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		wsConn, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer wsConn.CloseNow()
+
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for server to reach afterAcceptHook")
+		}
+
+		// A rejected non-WebSocket HTTP request must not detach or disturb the attached session.
+		resp, err := http.Get(srv.URL)
+		if err != nil {
+			t.Fatalf("non-ws http.Get: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusSwitchingProtocols {
+			t.Fatalf("expected non-101 status for plain HTTP request, got %d", resp.StatusCode)
+		}
+
+		// Dial loopback TCP and write payload while server is still stalled before bindConn.
+		tcpConn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp before bindConn: %v", err)
+		}
+		defer tcpConn.Close()
+		if _, err := tcpConn.Write([]byte("HELLO\n")); err != nil {
+			t.Fatalf("write tcp before bindConn: %v", err)
+		}
+
+		// Release bindConn and sess.run; queued OPEN and DATA must drain cleanly.
+		unblock()
+
+		readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, rawOpen, err := wsConn.Read(readCtx)
+		if err != nil {
+			t.Fatalf("read OPEN: %v", err)
+		}
+		kind, sid, _, ok := decodeAudioFrame(rawOpen)
+		if !ok || kind != AudioFrameOpen || sid == 0 {
+			t.Fatalf("expected OPEN frame, got kind=%d sid=%d ok=%v", kind, sid, ok)
+		}
+
+		var gotData bytes.Buffer
+		for gotData.Len() < len("HELLO\n") {
+			_, rawData, err := wsConn.Read(readCtx)
+			if err != nil {
+				t.Fatalf("read DATA: %v", err)
+			}
+			k, id, payload, ok := decodeAudioFrame(rawData)
+			if !ok || k != AudioFrameData || id != sid {
+				t.Fatalf("expected DATA for sid=%d, got kind=%d sid=%d ok=%v", sid, k, id, ok)
+			}
+			gotData.Write(payload)
+		}
+		if gotData.String() != "HELLO\n" {
+			t.Fatalf("expected HELLO\\n, got %q", gotData.String())
+		}
+
+		wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer wcancel()
+		if err := wsConn.Write(wctx, websocket.MessageBinary, encodeAudioFrame(AudioFrameData, sid, []byte("WORLD\n"))); err != nil {
+			t.Fatalf("write DATA reply: %v", err)
+		}
+		if err := wsConn.Write(wctx, websocket.MessageBinary, encodeAudioFrame(AudioFrameClose, sid, nil)); err != nil {
+			t.Fatalf("write CLOSE reply: %v", err)
+		}
+
+		_ = tcpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		reply, err := io.ReadAll(tcpConn)
+		if err != nil {
+			t.Fatalf("read tcp reply: %v", err)
+		}
+		if string(reply) != "WORLD\n" {
+			t.Fatalf("expected WORLD\\n, got %q", string(reply))
+		}
+	})
+
+	t.Run("NonBlockingSupersedeClosesTCPAndDeliversStatus", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-supersede")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-supersede")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws1, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws1: %v", err)
+		}
+		defer ws1.CloseNow()
+
+		tcp1, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp1: %v", err)
+		}
+		defer tcp1.Close()
+
+		ctx1, cancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+		_, open1, err := ws1.Read(ctx1)
+		cancel1()
+		if err != nil {
+			t.Fatalf("ws1 read OPEN: %v", err)
+		}
+		if kind, _, _, ok := decodeAudioFrame(open1); !ok || kind != AudioFrameOpen {
+			t.Fatalf("expected OPEN on ws1, got kind=%d ok=%v", kind, ok)
+		}
+
+		// ws1 is intentionally NOT reading yet. ws2 upgrade must not stall on ws1's 5s close handshake.
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		ws2, _, err := websocket.Dial(dialCtx, wsURL, nil)
+		dialCancel()
+		if err != nil {
+			t.Fatalf("dial ws2 blocked or failed while ws1 unread: %v", err)
+		}
+		defer ws2.CloseNow()
+
+		// tcp1 must close immediately on supersede.
+		_ = tcp1.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := tcp1.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected tcp1 to close immediately on supersede")
+		}
+
+		// ws1 must receive 1000 "superseded".
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _, err1 := ws1.Read(closeCtx)
+		closeCancel()
+		var ce websocket.CloseError
+		if !errors.As(err1, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "superseded" {
+			t.Fatalf("expected ws1 CloseError 1000 \"superseded\", got err=%v", err1)
+		}
+
+		// New TCP dial routes to ws2.
+		tcp2, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp2: %v", err)
+		}
+		defer tcp2.Close()
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+		_, open2, err := ws2.Read(ctx2)
+		cancel2()
+		if err != nil {
+			t.Fatalf("ws2 read OPEN: %v", err)
+		}
+		if kind, _, _, ok := decodeAudioFrame(open2); !ok || kind != AudioFrameOpen {
+			t.Fatalf("expected OPEN on ws2, got kind=%d ok=%v", kind, ok)
+		}
+	})
+
+	t.Run("SupersedeBeforeBindConnPreservesStatusAndClosesTCP", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-prebind")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+
+		ws1AtHook := make(chan struct{})
+		releaseWS1 := make(chan struct{})
+		var releaseOnce sync.Once
+		unblockWS1 := func() { releaseOnce.Do(func() { close(releaseWS1) }) }
+		defer unblockWS1()
+
+		var accepts atomic.Int32
+		bridge.afterAcceptHook = func(string) {
+			if accepts.Add(1) == 1 {
+				close(ws1AtHook)
+				<-releaseWS1
+			}
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-prebind")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws1, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws1: %v", err)
+		}
+		defer ws1.CloseNow()
+
+		select {
+		case <-ws1AtHook:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for ws1 to reach afterAcceptHook")
+		}
+
+		// Dial tcp1 while ws1 is attached (pre-101) but before bindConn.
+		tcp1, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp1: %v", err)
+		}
+		defer tcp1.Close()
+
+		// Wait until acceptLoop has registered tcp1 on ws1's session.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			bridge.mu.Lock()
+			entry := bridge.agents["agent-prebind"]
+			bridge.mu.Unlock()
+			var count int
+			if entry != nil {
+				entry.mu.Lock()
+				sess := entry.session
+				entry.mu.Unlock()
+				if sess != nil {
+					sess.mu.Lock()
+					count = len(sess.streams)
+					sess.mu.Unlock()
+				}
+			}
+			if count == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for tcp1 to attach to ws1 session")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		// Supersede ws1 with ws2 while ws1 is still blocked before bindConn.
+		dialCtx, dialCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		ws2, _, err := websocket.Dial(dialCtx, wsURL, nil)
+		dialCancel()
+		if err != nil {
+			t.Fatalf("dial ws2 while ws1 pre-bind: %v", err)
+		}
+		defer ws2.CloseNow()
+
+		// tcp1 must close immediately on supersede even before ws1 resumes.
+		_ = tcp1.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := tcp1.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected tcp1 to close immediately when pre-bind ws1 was superseded")
+		}
+
+		// Resume ws1; bindConn must close ws1 with 1000 "superseded".
+		unblockWS1()
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _, err1 := ws1.Read(closeCtx)
+		closeCancel()
+		var ce websocket.CloseError
+		if !errors.As(err1, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "superseded" {
+			t.Fatalf("expected pre-bind ws1 CloseError 1000 \"superseded\", got err=%v", err1)
+		}
+
+		// New TCP dial routes to ws2.
+		tcp2, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp2: %v", err)
+		}
+		defer tcp2.Close()
+		ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+		_, open2, err := ws2.Read(ctx2)
+		cancel2()
+		if err != nil {
+			t.Fatalf("ws2 read OPEN: %v", err)
+		}
+		if kind, _, _, ok := decodeAudioFrame(open2); !ok || kind != AudioFrameOpen {
+			t.Fatalf("expected OPEN on ws2, got kind=%d ok=%v", kind, ok)
+		}
+	})
+}
+
 type captureAgentCommands struct {
 	delegate codingagents.AgentCommands
 	onLaunch func(commandID string, env map[string]string)
@@ -854,8 +1159,12 @@ func (c *captureAgentCommands) LaunchChat(
 	return c.delegate.LaunchChat(name, script, environment, commandID, agentSession, onExit, protocolFactory, agent)
 }
 
-func (c *captureAgentCommands) ChatSend(commandID, text string) bool   { return c.delegate.ChatSend(commandID, text) }
-func (c *captureAgentCommands) ChatRename(commandID, name string) bool { return c.delegate.ChatRename(commandID, name) }
+func (c *captureAgentCommands) ChatSend(commandID, text string) bool {
+	return c.delegate.ChatSend(commandID, text)
+}
+func (c *captureAgentCommands) ChatRename(commandID, name string) bool {
+	return c.delegate.ChatRename(commandID, name)
+}
 func (c *captureAgentCommands) SendKeystrokes(commandID, text string) commands.GuardedInput {
 	return c.delegate.SendKeystrokes(commandID, text)
 }
@@ -866,7 +1175,9 @@ func (c *captureAgentCommands) SendKeystrokesUnlessDraft(commandID, text string)
 func (c *captureAgentCommands) ReportAgentSession(commandID, sessionID, transcriptPath string) error {
 	return c.delegate.ReportAgentSession(commandID, sessionID, transcriptPath)
 }
-func (c *captureAgentCommands) OwnsSession(sessionID string) bool { return c.delegate.OwnsSession(sessionID) }
+func (c *captureAgentCommands) OwnsSession(sessionID string) bool {
+	return c.delegate.OwnsSession(sessionID)
+}
 func (c *captureAgentCommands) AgentTypeForSession(sessionID string) (string, bool) {
 	return c.delegate.AgentTypeForSession(sessionID)
 }

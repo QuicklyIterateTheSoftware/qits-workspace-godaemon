@@ -68,9 +68,10 @@ type AudioBridge struct {
 	pingInterval time.Duration
 	pingTimeout  time.Duration
 
-	mu     sync.Mutex
-	closed bool
-	agents map[string]*agentAudio
+	mu              sync.Mutex
+	closed          bool
+	agents          map[string]*agentAudio
+	afterAcceptHook func(agentID string)
 }
 
 // NewAudioBridge constructs an AudioBridge.
@@ -162,23 +163,67 @@ func (b *AudioBridge) ServeWebSocket(w http.ResponseWriter, r *http.Request, age
 		entry = newAgentAudio(agentID, b.maxStreams, b.pingInterval, b.pingTimeout, b.logger)
 		b.agents[agentID] = entry
 	}
+	afterAcceptHook := b.afterAcceptHook
 	b.mu.Unlock()
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+	sess := newAudioSession(entry.maxStreams, entry.pingInterval, entry.pingTimeout, entry.logger)
+	var attached bool
+	upgradeWriter := &audioUpgradeResponseWriter{
+		ResponseWriter: w,
+		onSwitchingProtocols: func() {
+			var prev *audioSession
+			prev, attached = entry.attach(sess)
+			if prev != nil {
+				prev.closeAsync(websocket.StatusNormalClosure, "superseded")
+			}
+		},
+	}
+
+	conn, err := websocket.Accept(upgradeWriter, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{"*"},
 	})
 	if err != nil {
+		if attached {
+			entry.detach(sess)
+		}
+		sess.close(0, "")
 		return
 	}
 	conn.SetReadLimit(audioWSReadLimit)
 
-	sess := newAudioSession(conn, entry.maxStreams, entry.pingInterval, entry.pingTimeout, entry.logger)
-	if !entry.attach(sess) {
+	if !attached {
+		sess.close(0, "")
 		_ = conn.Close(websocket.StatusGoingAway, "agent removed")
 		return
 	}
 	defer entry.detach(sess)
-	sess.run(r.Context())
+	if afterAcceptHook != nil {
+		afterAcceptHook(agentID)
+	}
+	if !sess.bindConn(conn) {
+		return
+	}
+	sess.run(r.Context(), conn)
+}
+
+type audioUpgradeResponseWriter struct {
+	http.ResponseWriter
+	onSwitchingProtocols func()
+	fired                bool
+}
+
+func (w *audioUpgradeResponseWriter) WriteHeader(statusCode int) {
+	if statusCode == http.StatusSwitchingProtocols && !w.fired {
+		w.fired = true
+		if w.onSwitchingProtocols != nil {
+			w.onSwitchingProtocols()
+		}
+	}
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *audioUpgradeResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 type agentAudio struct {
@@ -233,19 +278,15 @@ func (a *agentAudio) address() (string, bool) {
 	return a.addr, true
 }
 
-func (a *agentAudio) attach(sess *audioSession) bool {
+func (a *agentAudio) attach(sess *audioSession) (*audioSession, bool) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.closed {
-		a.mu.Unlock()
-		return false
+		return nil, false
 	}
 	prev := a.session
 	a.session = sess
-	a.mu.Unlock()
-	if prev != nil {
-		prev.close(websocket.StatusNormalClosure, "superseded")
-	}
-	return true
+	return prev, true
 }
 
 func (a *agentAudio) detach(sess *audioSession) {
@@ -274,7 +315,7 @@ func (a *agentAudio) close() {
 		_ = ln.Close()
 	}
 	if sess != nil {
-		sess.close(websocket.StatusGoingAway, "agent removed")
+		sess.closeAsync(websocket.StatusGoingAway, "agent removed")
 	}
 }
 
@@ -298,7 +339,6 @@ func (a *agentAudio) acceptLoop(ln net.Listener) {
 }
 
 type audioSession struct {
-	conn         *websocket.Conn
 	maxStreams   int
 	pingInterval time.Duration
 	pingTimeout  time.Duration
@@ -310,18 +350,20 @@ type audioSession struct {
 
 	nextStreamID atomic.Uint32
 
-	mu      sync.Mutex
-	closed  bool
-	streams map[uint32]*audioStream
+	mu          sync.Mutex
+	conn        *websocket.Conn
+	closed      bool
+	closeCode   websocket.StatusCode
+	closeReason string
+	streams     map[uint32]*audioStream
 }
 
-func newAudioSession(conn *websocket.Conn, maxStreams int, pingInterval, pingTimeout time.Duration, logger *slog.Logger) *audioSession {
+func newAudioSession(maxStreams int, pingInterval, pingTimeout time.Duration, logger *slog.Logger) *audioSession {
 	ctx, cancel := context.WithCancel(context.Background())
 	if maxStreams <= 0 {
 		maxStreams = AudioMaxStreams
 	}
 	return &audioSession{
-		conn:         conn,
 		maxStreams:   maxStreams,
 		pingInterval: pingInterval,
 		pingTimeout:  pingTimeout,
@@ -333,11 +375,32 @@ func newAudioSession(conn *websocket.Conn, maxStreams int, pingInterval, pingTim
 	}
 }
 
-func (s *audioSession) run(reqCtx context.Context) {
+func (s *audioSession) bindConn(conn *websocket.Conn) bool {
+	s.mu.Lock()
+	if s.closed {
+		code := s.closeCode
+		reason := s.closeReason
+		s.mu.Unlock()
+		closeWSConn(conn, code, reason)
+		return false
+	}
+	s.conn = conn
+	s.mu.Unlock()
+	return true
+}
+
+func (s *audioSession) isClosed() bool {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	return closed
+}
+
+func (s *audioSession) run(reqCtx context.Context, conn *websocket.Conn) {
 	go func() {
 		select {
 		case <-reqCtx.Done():
-			s.close(websocket.StatusGoingAway, "request ended")
+			s.closeAsync(websocket.StatusGoingAway, "request ended")
 		case <-s.ctx.Done():
 		}
 	}()
@@ -346,39 +409,42 @@ func (s *audioSession) run(reqCtx context.Context) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		s.writeLoop()
+		s.writeLoop(conn)
 	}()
 	if s.pingInterval > 0 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.pingLoop()
+			s.pingLoop(conn)
 		}()
 	}
 
-	s.readLoop()
+	s.readLoop(conn)
 	s.close(websocket.StatusNormalClosure, "")
 	wg.Wait()
 }
 
-func (s *audioSession) writeLoop() {
+func (s *audioSession) writeLoop(conn *websocket.Conn) {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case frame := <-s.writeCh:
+			if s.isClosed() {
+				return
+			}
 			wctx, cancel := context.WithTimeout(s.ctx, audioWSWriteTimeout)
-			err := s.conn.Write(wctx, websocket.MessageBinary, frame)
+			err := conn.Write(wctx, websocket.MessageBinary, frame)
 			cancel()
 			if err != nil {
-				s.close(websocket.StatusGoingAway, "write failed")
+				s.closeAsync(websocket.StatusGoingAway, "write failed")
 				return
 			}
 		}
 	}
 }
 
-func (s *audioSession) pingLoop() {
+func (s *audioSession) pingLoop(conn *websocket.Conn) {
 	ticker := time.NewTicker(s.pingInterval)
 	defer ticker.Stop()
 	for {
@@ -387,19 +453,19 @@ func (s *audioSession) pingLoop() {
 			return
 		case <-ticker.C:
 			pctx, cancel := context.WithTimeout(s.ctx, s.pingTimeout)
-			err := s.conn.Ping(pctx)
+			err := conn.Ping(pctx)
 			cancel()
 			if err != nil {
-				s.close(websocket.StatusGoingAway, "ping timeout")
+				s.closeAsync(websocket.StatusGoingAway, "ping timeout")
 				return
 			}
 		}
 	}
 }
 
-func (s *audioSession) readLoop() {
+func (s *audioSession) readLoop(conn *websocket.Conn) {
 	for {
-		msgType, raw, err := s.conn.Read(s.ctx)
+		msgType, raw, err := conn.Read(s.ctx)
 		if err != nil {
 			return
 		}
@@ -484,13 +550,16 @@ func (s *audioSession) removeStream(id uint32, st *audioStream) {
 	s.mu.Unlock()
 }
 
-func (s *audioSession) close(code websocket.StatusCode, reason string) {
+func (s *audioSession) beginClose(code websocket.StatusCode, reason string) (*websocket.Conn, bool) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return
+		return nil, false
 	}
 	s.closed = true
+	s.closeCode = code
+	s.closeReason = reason
+	conn := s.conn
 	streams := make([]*audioStream, 0, len(s.streams))
 	for id, st := range s.streams {
 		streams = append(streams, st)
@@ -498,14 +567,44 @@ func (s *audioSession) close(code websocket.StatusCode, reason string) {
 	}
 	s.mu.Unlock()
 
-	s.cancel()
-	if code != 0 {
-		_ = s.conn.Close(code, reason)
-	} else {
-		_ = s.conn.CloseNow()
-	}
 	for _, st := range streams {
 		st.abortLocal()
+	}
+	return conn, true
+}
+
+func (s *audioSession) close(code websocket.StatusCode, reason string) {
+	conn, transitioned := s.beginClose(code, reason)
+	if !transitioned {
+		return
+	}
+	closeWSConn(conn, code, reason)
+	s.cancel()
+}
+
+func (s *audioSession) closeAsync(code websocket.StatusCode, reason string) {
+	conn, transitioned := s.beginClose(code, reason)
+	if !transitioned {
+		return
+	}
+	if conn == nil {
+		s.cancel()
+		return
+	}
+	go func() {
+		closeWSConn(conn, code, reason)
+		s.cancel()
+	}()
+}
+
+func closeWSConn(conn *websocket.Conn, code websocket.StatusCode, reason string) {
+	if conn == nil {
+		return
+	}
+	if code != 0 {
+		_ = conn.Close(code, reason)
+	} else {
+		_ = conn.CloseNow()
 	}
 }
 
