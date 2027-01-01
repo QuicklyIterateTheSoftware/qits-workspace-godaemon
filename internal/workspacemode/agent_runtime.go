@@ -279,6 +279,7 @@ type AgentRuntime struct {
 	formerBase      string
 	otherProjects   string // the directory of the other projects' checkouts, or blank
 	images          *AgentImages
+	pitchRasterizer PitchRasterizer
 	audio           *AudioBridge
 	terminalTurns   *TerminalTurnGate
 	inFlight        func(commandID string) bool
@@ -330,6 +331,8 @@ type AgentRuntimeConfig struct {
 	OtherProjectsDir string
 	// ImagesDir holds the pasted images; DefaultAgentImagesDir when blank.
 	ImagesDir string
+	// PitchRasterizer renders scriptless pitch HTML to PNG; defaults to ChromiumPitchRasterizer.
+	PitchRasterizer PitchRasterizer
 	// ReadyTimeout is how long a harness may take to its first hook. After that a turn without an id
 	// is refused. Nothing is typed before the hook, or before Antigravity's input line is seen.
 	ReadyTimeout time.Duration
@@ -390,6 +393,10 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 	if goalStall <= 0 {
 		goalStall = DefaultGoalStall
 	}
+	pitchRasterizer := cfg.PitchRasterizer
+	if pitchRasterizer == nil {
+		pitchRasterizer = NewChromiumPitchRasterizer("")
+	}
 	r := &AgentRuntime{
 		worktrees:       cfg.Worktrees,
 		projects:        projectsOr(cfg.Projects, cfg.Worktrees),
@@ -404,6 +411,7 @@ func NewAgentRuntime(cfg AgentRuntimeConfig) *AgentRuntime {
 		formerBase:      cfg.FormerBase,
 		otherProjects:   cfg.OtherProjectsDir,
 		images:          NewAgentImages(cfg.ImagesDir),
+		pitchRasterizer: pitchRasterizer,
 		audio:           NewAudioBridge(logger),
 		terminalTurns:   NewTerminalTurnGate(cfg.Commands.SendKeystrokes, readyTimeout, logger),
 		inFlight:        inFlight,
@@ -839,6 +847,108 @@ func (r *AgentRuntime) OpenImage(agentID, imageID string) (*OpenedAgentImage, er
 		return nil, err
 	}
 	return r.images.OpenImage(agentID, imageID)
+}
+
+// PutImageHTML validates and stores redacted scriptless capture HTML for an existing image.
+func (r *AgentRuntime) PutImageHTML(agentID, imageID string, in AgentImageHTMLInput) (AgentImageHTMLStored, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return AgentImageHTMLStored{}, err
+	}
+	return r.images.PutHTML(agentID, imageID, in)
+}
+
+// OpenImageHTML opens the stored capture HTML for an image. The caller must close the returned file.
+func (r *AgentRuntime) OpenImageHTML(agentID, imageID string) (*OpenedAgentImageFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return nil, err
+	}
+	return r.images.OpenHTML(agentID, imageID)
+}
+
+// CreateImagePitch validates, optionally rasterizes, and persists a versioned pitch for an image.
+func (r *AgentRuntime) CreateImagePitch(ctx context.Context, agentID, imageID string, in AgentImagePitchInput) (AgentImagePitchMeta, error) {
+	if in.HTML == "" && len(in.PNGData) == 0 {
+		return AgentImagePitchMeta{}, newAgentWorktreeError(http.StatusBadRequest, "Either html or imageBase64 is required")
+	}
+	if in.HTML != "" {
+		if err := ValidateScriptlessHTML(in.HTML); err != nil {
+			return AgentImagePitchMeta{}, err
+		}
+	}
+	if len(in.PNGData) > 0 {
+		if len(in.PNGData) > MaxAgentImageBytes {
+			return AgentImagePitchMeta{}, newAgentWorktreeError(http.StatusRequestEntityTooLarge, "The image is larger than 20 MB")
+		}
+		if agentImageExtension(in.PNGData) != "png" {
+			return AgentImagePitchMeta{}, newAgentWorktreeError(http.StatusBadRequest, "imageBase64 must be a PNG image")
+		}
+	}
+	backdrop, err := validateBackdropColor(in.BackdropColor)
+	if err != nil {
+		return AgentImagePitchMeta{}, err
+	}
+	scheme, err := validateColorScheme(in.ColorScheme)
+	if err != nil {
+		return AgentImagePitchMeta{}, err
+	}
+
+	// Pre-check agent, image, and pitch limit under lock, then release the lock before rasterization.
+	r.mu.Lock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		r.mu.Unlock()
+		return AgentImagePitchMeta{}, err
+	}
+	target, err := r.images.PreparePitchRaster(agentID, imageID, in.Width, in.Height, backdrop, scheme)
+	rasterizer := r.pitchRasterizer
+	r.mu.Unlock()
+	if err != nil {
+		return AgentImagePitchMeta{}, err
+	}
+
+	pngData := in.PNGData
+	if len(pngData) == 0 {
+		pngData, err = rasterizer.Rasterize(ctx, PitchRasterRequest{
+			HTML:          in.HTML,
+			Width:         target.Width,
+			Height:        target.Height,
+			BackdropColor: target.BackdropColor,
+			ColorScheme:   target.ColorScheme,
+		})
+		if err != nil {
+			return AgentImagePitchMeta{}, err
+		}
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return AgentImagePitchMeta{}, err
+	}
+	return r.images.AddPitch(agentID, imageID, pngData, in.HTML, in.Note)
+}
+
+// OpenImagePitchImage opens the stored PNG of one pitch version. Caller must close the returned file.
+func (r *AgentRuntime) OpenImagePitchImage(agentID, imageID, version string) (*OpenedAgentImageFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return nil, err
+	}
+	return r.images.OpenPitchImage(agentID, imageID, version)
+}
+
+// OpenImagePitchHTML opens the stored HTML of one pitch version. Caller must close the returned file.
+func (r *AgentRuntime) OpenImagePitchHTML(agentID, imageID, version string) (*OpenedAgentImageFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.knownLocked(agentID); err != nil {
+		return nil, err
+	}
+	return r.images.OpenPitchHTML(agentID, imageID, version)
 }
 
 // Yield stops the agent's running harness while keeping worktrees, branches, and session.

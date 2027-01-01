@@ -36,14 +36,23 @@ var ErrAgentImageNotFound = errors.New("No such image")
 
 // AgentImageMeta describes one stored image for an agent.
 type AgentImageMeta struct {
-	ID          string
-	Filename    string
-	ContentType string
-	Size        int64
-	CreatedAt   time.Time
-	Width       int
-	Height      int
-	Path        string
+	ID                 string
+	Filename           string
+	ContentType        string
+	Size               int64
+	CreatedAt          time.Time
+	Width              int
+	Height             int
+	Path               string
+	HasHTML            bool
+	HTMLPath           string
+	CSSWidth           int
+	CSSHeight          int
+	BackdropColor      string
+	ColorScheme        string
+	Pitches            []AgentImagePitchMeta
+	LatestPitchVersion int
+	LatestPitchAt      *time.Time
 }
 
 // OpenedAgentImage holds a validated, open regular image file ready to stream.
@@ -298,7 +307,7 @@ func (s *AgentImages) inspectImage(folder *os.Root, agentID, name string) (Agent
 		}
 	}
 
-	return AgentImageMeta{
+	meta := AgentImageMeta{
 		ID:          name,
 		Filename:    name,
 		ContentType: contentType,
@@ -307,7 +316,28 @@ func (s *AgentImages) inspectImage(folder *os.Root, agentID, name string) (Agent
 		Width:       width,
 		Height:      height,
 		Path:        filepath.Join(s.dir, agentID, name),
-	}, true
+	}
+
+	stem := imageStem(name)
+	htmlName := stem + ".html"
+	if hinfo, err := folder.Lstat(htmlName); err == nil && hinfo.Mode().IsRegular() && hinfo.Size() <= MaxPitchHTMLBytes {
+		meta.HasHTML = true
+		meta.HTMLPath = filepath.Join(s.dir, agentID, htmlName)
+	}
+	if cm, ok := readCaptureMeta(folder, stem); ok {
+		meta.CSSWidth = cm.CSSWidth
+		meta.CSSHeight = cm.CSSHeight
+		meta.BackdropColor = cm.BackdropColor
+		meta.ColorScheme = cm.ColorScheme
+	}
+	if pitches := s.listPitches(folder, agentID, stem); len(pitches) > 0 {
+		meta.Pitches = pitches
+		latest := pitches[len(pitches)-1]
+		meta.LatestPitchVersion = latest.Version
+		t := latest.CreatedAt
+		meta.LatestPitchAt = &t
+	}
+	return meta, true
 }
 
 // openExistingFolder opens an existing folder name of parent without creating or modifying it.
@@ -384,7 +414,8 @@ func sameFolder(folder *os.Root, info fs.FileInfo) error {
 	return nil
 }
 
-// keepNewest removes the oldest images of folder until at most n are left.
+// keepNewest removes the oldest images of folder until at most n are left,
+// along with each evicted image's capture HTML, metadata sidecar, and pitches directory.
 func keepNewest(folder *os.Root, n int) error {
 	entries, err := fs.ReadDir(folder.FS(), ".")
 	if err != nil {
@@ -398,10 +429,21 @@ func keepNewest(folder *os.Root, n int) error {
 	}
 	slices.Sort(names)
 	for len(names) > n {
-		if err := folder.RemoveAll(names[0]); err != nil {
+		evict := names[0]
+		stem := imageStem(evict)
+		for _, sidecar := range []string{stem + ".pitches", stem + ".html", stem + ".meta.json"} {
+			if err := folder.RemoveAll(sidecar); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		if err := folder.RemoveAll(evict); err != nil {
 			return err
 		}
 		names = names[1:]
 	}
 	return nil
+}
+
+func imageStem(imageID string) string {
+	return strings.TrimSuffix(imageID, filepath.Ext(imageID))
 }

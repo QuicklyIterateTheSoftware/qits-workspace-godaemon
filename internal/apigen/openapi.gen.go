@@ -1493,6 +1493,47 @@ type AgentImageList struct {
 	Images []AgentImageEntry `json:"images"`
 }
 
+// AgentImageEntryColorScheme: Resolved color scheme (`light` or `dark`) from capture
+// metadata, when present.
+type AgentImageEntryColorScheme struct{ isAgentImageEntryColorScheme string }
+
+// The values of AgentImageEntryColorScheme. There are no others: the zero AgentImageEntryColorScheme is no value, and is not written.
+var (
+	AgentImageEntryColorSchemeLight = AgentImageEntryColorScheme{"light"}
+	AgentImageEntryColorSchemeDark  = AgentImageEntryColorScheme{"dark"}
+)
+
+// ParseAgentImageEntryColorScheme is the AgentImageEntryColorScheme that s names, or an *apicall.EnumError.
+func ParseAgentImageEntryColorScheme(s string) (AgentImageEntryColorScheme, error) {
+	switch s {
+	case "light":
+		return AgentImageEntryColorSchemeLight, nil
+	case "dark":
+		return AgentImageEntryColorSchemeDark, nil
+	}
+	return AgentImageEntryColorScheme{}, &apicall.EnumError{Enum: "AgentImageEntryColorScheme", Value: s}
+}
+
+// String is the value as the document writes it, "" for the zero AgentImageEntryColorScheme.
+func (e AgentImageEntryColorScheme) String() string { return e.isAgentImageEntryColorScheme }
+
+// IsZero reports whether e is no value.
+func (e AgentImageEntryColorScheme) IsZero() bool { return e == AgentImageEntryColorScheme{} }
+
+// MarshalText refuses the zero AgentImageEntryColorScheme.
+func (e AgentImageEntryColorScheme) MarshalText() ([]byte, error) {
+	if e.IsZero() {
+		return nil, &apicall.EnumError{Enum: "AgentImageEntryColorScheme"}
+	}
+	return []byte(e.isAgentImageEntryColorScheme), nil
+}
+
+// UnmarshalText refuses a value the document lacks.
+func (e *AgentImageEntryColorScheme) UnmarshalText(text []byte) (err error) {
+	*e, err = ParseAgentImageEntryColorScheme(string(text))
+	return err
+}
+
 // AgentImageEntry is the document's schema.
 type AgentImageEntry struct {
 	// Stable image identifier (same as filename).
@@ -1511,6 +1552,65 @@ type AgentImageEntry struct {
 	Height *int64 `json:"height,omitempty"`
 	// The image's absolute path in the container.
 	Path string `json:"path"`
+	// True when redacted scriptless capture HTML is stored alongside the image.
+	HasHtml *bool `json:"hasHtml,omitempty"`
+	// Container path of the stored capture HTML when present.
+	HtmlPath string `json:"htmlPath,omitempty"`
+	// Captured element CSS width in pixels from metadata, when present.
+	CssWidth *int64 `json:"cssWidth,omitempty"`
+	// Captured element CSS height in pixels from metadata, when present.
+	CssHeight *int64 `json:"cssHeight,omitempty"`
+	// Resolved ancestor backdrop CSS color from capture metadata, when present.
+	BackdropColor string `json:"backdropColor,omitempty"`
+	// Resolved color scheme (`light` or `dark`) from capture metadata, when present.
+	ColorScheme AgentImageEntryColorScheme `json:"colorScheme,omitzero"`
+	// Versioned pitches submitted for this capture, ordered oldest to newest (`v1..vN`).
+	Pitches []AgentImagePitchEntry `json:"pitches,omitempty"`
+	// Version number of the newest pitch when at least one pitch exists.
+	LatestPitchVersion *int64 `json:"latestPitchVersion,omitempty"`
+	// Creation timestamp (UTC RFC3339) of the newest pitch when at least one pitch exists.
+	LatestPitchAt *time.Time `json:"latestPitchAt,omitempty"`
+}
+
+// AgentImageHtmlPut is the document's schema.
+type AgentImageHtmlPut = json.RawMessage
+
+// AgentImageHtmlStored is the document's schema.
+type AgentImageHtmlStored struct {
+	// Capture image identifier (`<uuidv7>.png` or `<uuidv7>.jpg`).
+	ID string `json:"id"`
+	// Absolute container path of the stored capture HTML file.
+	HtmlPath string `json:"htmlPath"`
+	// Byte length of the stored capture HTML.
+	HtmlBytes int64 `json:"htmlBytes"`
+}
+
+// AgentImagePitchCreate: Request to add a versioned pitch revision. At least one of `html` or
+// `imageBase64` is required.
+type AgentImagePitchCreate = json.RawMessage
+
+// AgentImagePitchEntry is the document's schema.
+type AgentImagePitchEntry struct {
+	// 1-based monotonic version number (`1..50`).
+	Version int64 `json:"version"`
+	// Optional trimmed pitch note (at most 500 characters).
+	Note string `json:"note,omitempty"`
+	// True when scriptless HTML was stored for this pitch version.
+	HasHtml bool `json:"hasHtml"`
+	// Rendered PNG width in pixels, when decodable.
+	Width *int64 `json:"width,omitempty"`
+	// Rendered PNG height in pixels, when decodable.
+	Height *int64 `json:"height,omitempty"`
+	// Stored PNG size in bytes.
+	ImageSize int64 `json:"imageSize"`
+	// Stored HTML size in bytes, present when `hasHtml` is true.
+	HtmlBytes *int64 `json:"htmlBytes,omitempty"`
+	// Pitch creation timestamp in UTC (RFC3339).
+	CreatedAt time.Time `json:"createdAt"`
+	// Absolute container path of the stored pitch PNG (`v<N>.png`).
+	ImagePath string `json:"imagePath"`
+	// Absolute container path of the stored pitch HTML (`v<N>.html`), when `hasHtml` is true.
+	HtmlPath string `json:"htmlPath,omitempty"`
 }
 
 // AgentYielded is the document's schema.
@@ -3061,6 +3161,181 @@ var OpUploadAgentImage = apicall.Operation{ID: "uploadAgentImage", Pattern: "POS
 // OpGetAgentImage is the operation getAgentImage.
 var OpGetAgentImage = apicall.Operation{ID: "getAgentImage", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}"}
 
+// OpPutAgentImageHtml is the operation putAgentImageHtml.
+var OpPutAgentImageHtml = apicall.Operation{ID: "putAgentImageHtml", Pattern: "PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/html"}
+
+// PutAgentImageHtmlCall is a call of putAgentImageHtml.
+type PutAgentImageHtmlCall struct{ isPutAgentImageHtmlCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c PutAgentImageHtmlCall) WorkspaceID() string {
+	return c.isPutAgentImageHtmlCall.Text("path", "workspaceId")
+}
+
+// AgentID is the path parameter agentId. The agent worktree's id, as the host assigned it (a
+// UUID). It names a directory, so any other shape is refused.
+func (c PutAgentImageHtmlCall) AgentID() string {
+	return c.isPutAgentImageHtmlCall.Text("path", "agentId")
+}
+
+// ImageID is the path parameter imageId. The stored image filename (`<uuidv7>.png` or
+// `<uuidv7>.jpg`).
+func (c PutAgentImageHtmlCall) ImageID() string {
+	return c.isPutAgentImageHtmlCall.Text("path", "imageId")
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c PutAgentImageHtmlCall) Body(limit int64) (AgentImageHtmlPut, error) {
+	return apicall.Body[AgentImageHtmlPut](c.isPutAgentImageHtmlCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c PutAgentImageHtmlCall) ContentType() string { return c.isPutAgentImageHtmlCall.ContentType() }
+
+// PutAgentImageHtmlAnswer is an answer of putAgentImageHtml. Only the functions below make one.
+type PutAgentImageHtmlAnswer struct{ isPutAgentImageHtmlAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a PutAgentImageHtmlAnswer) With(name, value string) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{a.isPutAgentImageHtmlAnswer.With(name, value)}
+}
+
+// PutAgentImageHtml200 answers 200. The capture HTML is stored.
+func PutAgentImageHtml200(body AgentImageHtmlStored) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(200, body)}
+}
+
+// PutAgentImageHtml400 answers 400. Invalid JSON, invalid metadata, or disallowed/oversized
+// HTML.
+func PutAgentImageHtml400(body Error) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(400, body)}
+}
+
+// PutAgentImageHtml404 answers 404. No such image, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`)
+// no such agent.
+func PutAgentImageHtml404(body Error) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(404, body)}
+}
+
+// PutAgentImageHtml413 answers 413. The request body is too large.
+func PutAgentImageHtml413(body Error) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(413, body)}
+}
+
+// PutAgentImageHtml401 answers 401.
+func PutAgentImageHtml401(body Error) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(401, body)}
+}
+
+// PutAgentImageHtml405 answers 405.
+func PutAgentImageHtml405(body Error) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(405, body)}
+}
+
+// PutAgentImageHtml503 answers 503.
+func PutAgentImageHtml503(body Error) PutAgentImageHtmlAnswer {
+	return PutAgentImageHtmlAnswer{apicall.JSON(503, body)}
+}
+
+// OpGetAgentImageHtml is the operation getAgentImageHtml.
+var OpGetAgentImageHtml = apicall.Operation{ID: "getAgentImageHtml", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/html"}
+
+// OpCreateAgentImagePitch is the operation createAgentImagePitch.
+var OpCreateAgentImagePitch = apicall.Operation{ID: "createAgentImagePitch", Pattern: "POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches"}
+
+// CreateAgentImagePitchCall is a call of createAgentImagePitch.
+type CreateAgentImagePitchCall struct{ isCreateAgentImagePitchCall apicall.Call }
+
+// WorkspaceID is the path parameter workspaceId. The workspace row id qits-workspaces keys
+// the container on.
+func (c CreateAgentImagePitchCall) WorkspaceID() string {
+	return c.isCreateAgentImagePitchCall.Text("path", "workspaceId")
+}
+
+// AgentID is the path parameter agentId. The agent worktree's id, as the host assigned it (a
+// UUID). It names a directory, so any other shape is refused.
+func (c CreateAgentImagePitchCall) AgentID() string {
+	return c.isCreateAgentImagePitchCall.Text("path", "agentId")
+}
+
+// ImageID is the path parameter imageId. The stored image filename (`<uuidv7>.png` or
+// `<uuidv7>.jpg`).
+func (c CreateAgentImagePitchCall) ImageID() string {
+	return c.isCreateAgentImagePitchCall.Text("path", "imageId")
+}
+
+// Body is the call's body, of at most limit bytes.
+func (c CreateAgentImagePitchCall) Body(limit int64) (AgentImagePitchCreate, error) {
+	return apicall.Body[AgentImagePitchCreate](c.isCreateAgentImagePitchCall, limit)
+}
+
+// ContentType is the header of that name.
+func (c CreateAgentImagePitchCall) ContentType() string {
+	return c.isCreateAgentImagePitchCall.ContentType()
+}
+
+// CreateAgentImagePitchAnswer is an answer of createAgentImagePitch. Only the functions below make one.
+type CreateAgentImagePitchAnswer struct{ isCreateAgentImagePitchAnswer apicall.Answer }
+
+// With is a with the header name set to value.
+func (a CreateAgentImagePitchAnswer) With(name, value string) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{a.isCreateAgentImagePitchAnswer.With(name, value)}
+}
+
+// CreateAgentImagePitch201 answers 201. The versioned pitch is stored.
+func CreateAgentImagePitch201(body AgentImagePitchEntry) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(201, body)}
+}
+
+// CreateAgentImagePitch400 answers 400. Invalid JSON, missing html/imageBase64, invalid PNG,
+// invalid metadata, or disallowed HTML.
+func CreateAgentImagePitch400(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(400, body)}
+}
+
+// CreateAgentImagePitch404 answers 404. No such image, or (`NO_SUCH_AGENT` /
+// `AGENT_NOT_STARTED`) no such agent.
+func CreateAgentImagePitch404(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(404, body)}
+}
+
+// CreateAgentImagePitch409 answers 409. The capture already reached the 50-pitch limit.
+func CreateAgentImagePitch409(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(409, body)}
+}
+
+// CreateAgentImagePitch413 answers 413. The request body or decoded PNG is too large.
+func CreateAgentImagePitch413(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(413, body)}
+}
+
+// CreateAgentImagePitch401 answers 401.
+func CreateAgentImagePitch401(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(401, body)}
+}
+
+// CreateAgentImagePitch405 answers 405.
+func CreateAgentImagePitch405(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(405, body)}
+}
+
+// CreateAgentImagePitch500 answers 500. Pitch rasterization or storage failed.
+func CreateAgentImagePitch500(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(500, body)}
+}
+
+// CreateAgentImagePitch503 answers 503.
+func CreateAgentImagePitch503(body Error) CreateAgentImagePitchAnswer {
+	return CreateAgentImagePitchAnswer{apicall.JSON(503, body)}
+}
+
+// OpGetAgentImagePitchImage is the operation getAgentImagePitchImage.
+var OpGetAgentImagePitchImage = apicall.Operation{ID: "getAgentImagePitchImage", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches/{version}/image"}
+
+// OpGetAgentImagePitchHtml is the operation getAgentImagePitchHtml.
+var OpGetAgentImagePitchHtml = apicall.Operation{ID: "getAgentImagePitchHtml", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches/{version}/html"}
+
 // OpListFiles is the operation listFiles.
 var OpListFiles = apicall.Operation{ID: "listFiles", Pattern: "GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/files"}
 
@@ -3618,6 +3893,25 @@ type AgentWorktreesEndpoints interface {
 	// Read one stored image of an agent (qits-6094).
 	// It is raw: an image
 	GetAgentImage(w http.ResponseWriter, r *http.Request)
+	// PutAgentImageHtml answers PUT /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/html.
+	// Store redacted scriptless capture HTML and viewport metadata for an agent image
+	// (qits-6095).
+	PutAgentImageHtml(ctx context.Context, call PutAgentImageHtmlCall) (PutAgentImageHtmlAnswer, error)
+	// GetAgentImageHtml answers GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/html.
+	// Read the stored capture HTML for one agent image (qits-6095).
+	// It is raw: capture HTML
+	GetAgentImageHtml(w http.ResponseWriter, r *http.Request)
+	// CreateAgentImagePitch answers POST /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches.
+	// Submit a versioned pitch revision for an agent image (qits-6095).
+	CreateAgentImagePitch(ctx context.Context, call CreateAgentImagePitchCall) (CreateAgentImagePitchAnswer, error)
+	// GetAgentImagePitchImage answers GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches/{version}/image.
+	// Read the rendered PNG image of one pitch version (qits-6095).
+	// It is raw: a pitch PNG image
+	GetAgentImagePitchImage(w http.ResponseWriter, r *http.Request)
+	// GetAgentImagePitchHtml answers GET /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches/{version}/html.
+	// Read the scriptless HTML source of one pitch version (qits-6095).
+	// It is raw: pitch HTML
+	GetAgentImagePitchHtml(w http.ResponseWriter, r *http.Request)
 }
 
 // RegisterAgentWorktrees registers them on mux, each behind gate. fail is the body of a 500.
@@ -3689,6 +3983,17 @@ func RegisterAgentWorktrees(mux apicall.Mux, h AgentWorktreesEndpoints, gate api
 	}, options...)))
 	mux.Handle(OpUploadAgentImage.Pattern, gate(OpUploadAgentImage, http.HandlerFunc(h.UploadAgentImage)))
 	mux.Handle(OpGetAgentImage.Pattern, gate(OpGetAgentImage, http.HandlerFunc(h.GetAgentImage)))
+	mux.Handle(OpPutAgentImageHtml.Pattern, gate(OpPutAgentImageHtml, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.PutAgentImageHtml(ctx, PutAgentImageHtmlCall{c})
+		return a.isPutAgentImageHtmlAnswer, err
+	}, options...)))
+	mux.Handle(OpGetAgentImageHtml.Pattern, gate(OpGetAgentImageHtml, http.HandlerFunc(h.GetAgentImageHtml)))
+	mux.Handle(OpCreateAgentImagePitch.Pattern, gate(OpCreateAgentImagePitch, apicall.Handler(fail, func(ctx context.Context, c apicall.Call) (apicall.Answer, error) {
+		a, err := h.CreateAgentImagePitch(ctx, CreateAgentImagePitchCall{c})
+		return a.isCreateAgentImagePitchAnswer, err
+	}, options...)))
+	mux.Handle(OpGetAgentImagePitchImage.Pattern, gate(OpGetAgentImagePitchImage, http.HandlerFunc(h.GetAgentImagePitchImage)))
+	mux.Handle(OpGetAgentImagePitchHtml.Pattern, gate(OpGetAgentImagePitchHtml, http.HandlerFunc(h.GetAgentImagePitchHtml)))
 }
 
 // FilesEndpoints are the operations of the tag files.

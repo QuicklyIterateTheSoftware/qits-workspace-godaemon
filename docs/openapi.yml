@@ -1220,6 +1220,200 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "405": {$ref: "#/components/responses/MethodNotAllowed"}
         "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/html:
+    put:
+      tags: [agent worktrees]
+      operationId: putAgentImageHtml
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Store redacted scriptless capture HTML and viewport metadata for an agent image (qits-6095).
+      description: |
+        Validates that the referenced capture image exists and that the submitted HTML is
+        non-blank UTF-8, at most 4 MiB, and strictly scriptless (no active/embedding elements,
+        no inline event handlers, no external or dangerous URIs, no unsafe CSS). Stores
+        `<uuidv7>.html` and optional viewport/theme metadata `<uuidv7>.meta.json` under the
+        agent's private image folder (`0600`).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/ImageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AgentImageHtmlPut"}
+      responses:
+        "200":
+          description: The capture HTML is stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentImageHtmlStored"}
+        "400":
+          description: Invalid JSON, invalid metadata, or disallowed/oversized HTML.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: |
+            No such image, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`) no such agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "413":
+          description: The request body is too large.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
+    get:
+      tags: [agent worktrees]
+      operationId: getAgentImageHtml
+      x-qits-raw: "capture HTML"
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Read the stored capture HTML for one agent image (qits-6095).
+      description: |
+        Streams the stored capture HTML (`text/html; charset=utf-8`) with
+        `Cache-Control: private, no-store`, `Content-Security-Policy: sandbox; default-src 'none'`,
+        `Content-Length`, and `X-Content-Type-Options: nosniff`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/ImageId"
+      responses:
+        "200":
+          description: The stored capture HTML document.
+          content:
+            text/html:
+              schema: {type: string}
+        "404":
+          description: |
+            No such image or capture HTML, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`) no such agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches:
+    post:
+      tags: [agent worktrees]
+      operationId: createAgentImagePitch
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Submit a versioned pitch revision for an agent image (qits-6095).
+      description: |
+        Accepts scriptless HTML (`html`), a base64 PNG (`imageBase64`), or both, plus an optional
+        `note` (trimmed and capped at 500 characters) and optional viewport/theme overrides.
+        Validates scriptless HTML strictly, rasterizes HTML to PNG via zero-script headless
+        Chromium when `imageBase64` is omitted, and persists version `v<N>` under
+        `<uuidv7>.pitches/` (capped at 50 pitches per capture; returns `409` when full).
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/ImageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AgentImagePitchCreate"}
+      responses:
+        "201":
+          description: The versioned pitch is stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AgentImagePitchEntry"}
+        "400":
+          description: Invalid JSON, missing html/imageBase64, invalid PNG, invalid metadata, or disallowed HTML.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404":
+          description: |
+            No such image, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`) no such agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          description: The capture already reached the 50-pitch limit.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "413":
+          description: The request body or decoded PNG is too large.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "500":
+          description: Pitch rasterization or storage failed.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches/{version}/image:
+    get:
+      tags: [agent worktrees]
+      operationId: getAgentImagePitchImage
+      x-qits-raw: "a pitch PNG image"
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Read the rendered PNG image of one pitch version (qits-6095).
+      description: |
+        Streams the stored PNG bytes of pitch `version` (positive integer or `latest`) with
+        `Content-Type: image/png`, `Cache-Control: private, no-store`, `Content-Length`, and
+        `X-Content-Type-Options: nosniff`.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/ImageId"
+        - $ref: "#/components/parameters/PitchVersion"
+      responses:
+        "200":
+          description: The pitch PNG bytes.
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+        "404":
+          description: |
+            No such image or pitch, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`) no such agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
+  /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/images/{imageId}/pitches/{version}/html:
+    get:
+      tags: [agent worktrees]
+      operationId: getAgentImagePitchHtml
+      x-qits-raw: "pitch HTML"
+      x-qits-any-caller: The container's one API token. It carries no roles.
+      summary: Read the scriptless HTML source of one pitch version (qits-6095).
+      description: |
+        Streams the stored pitch HTML (`text/html; charset=utf-8`) for `version` (positive integer
+        or `latest`) with `Content-Security-Policy: sandbox; default-src 'none'`,
+        `Cache-Control: private, no-store`, `Content-Length`, and
+        `X-Content-Type-Options: nosniff`. Returns `404` for PNG-only pitches.
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceId'
+        - $ref: "#/components/parameters/AgentId"
+        - $ref: "#/components/parameters/ImageId"
+        - $ref: "#/components/parameters/PitchVersion"
+      responses:
+        "200":
+          description: The pitch HTML document.
+          content:
+            text/html:
+              schema: {type: string}
+        "404":
+          description: |
+            No such image, pitch, or pitch HTML, or (`NO_SUCH_AGENT` / `AGENT_NOT_STARTED`) no such agent.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "405": {$ref: "#/components/responses/MethodNotAllowed"}
+        "503": {$ref: "#/components/responses/AgentsUnavailable"}
   /workspaces/container/{workspaceId}/agent-worktrees/{agentId}/files:
     get:
       tags: [files]
@@ -1526,6 +1720,14 @@ components:
         type: string
         pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(png|jpg)$"
       description: The stored image filename (`<uuidv7>.png` or `<uuidv7>.jpg`).
+    PitchVersion:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^(latest|[1-9][0-9]*)$"
+      description: Pitch version number (1-based positive integer) or `latest`.
     WorkspaceId:
       name: workspaceId
       in: path
@@ -2995,6 +3197,144 @@ components:
           type: string
           pattern: "^/[A-Za-z0-9/._-]+$"
           description: The image's absolute path in the container.
+        hasHtml:
+          type: boolean
+          description: True when redacted scriptless capture HTML is stored alongside the image.
+        htmlPath:
+          type: string
+          pattern: "^/[A-Za-z0-9/._-]+$"
+          description: Container path of the stored capture HTML when present.
+        cssWidth:
+          type: integer
+          description: Captured element CSS width in pixels from metadata, when present.
+        cssHeight:
+          type: integer
+          description: Captured element CSS height in pixels from metadata, when present.
+        backdropColor:
+          type: string
+          description: Resolved ancestor backdrop CSS color from capture metadata, when present.
+        colorScheme:
+          type: string
+          enum: [light, dark]
+          description: Resolved color scheme (`light` or `dark`) from capture metadata, when present.
+        pitches:
+          type: array
+          items: {$ref: "#/components/schemas/AgentImagePitchEntry"}
+          description: Versioned pitches submitted for this capture, ordered oldest to newest (`v1..vN`).
+        latestPitchVersion:
+          type: integer
+          description: Version number of the newest pitch when at least one pitch exists.
+        latestPitchAt:
+          type: string
+          format: date-time
+          description: Creation timestamp (UTC RFC3339) of the newest pitch when at least one pitch exists.
+    AgentImageHtmlPut:
+      # Checked in the daemon's own words.
+      x-qits-raw: true
+      type: object
+      required: [html]
+      properties:
+        html:
+          type: string
+          description: Redacted, scriptless frozen capture HTML (UTF-8, at most 4 MiB).
+        width:
+          type: integer
+          description: Optional captured CSS width in pixels.
+        height:
+          type: integer
+          description: Optional captured CSS height in pixels.
+        backdropColor:
+          type: string
+          description: Optional resolved ancestor backdrop CSS color.
+        colorScheme:
+          type: string
+          enum: [light, dark]
+          description: Optional resolved color scheme (`light` or `dark`).
+    AgentImageHtmlStored:
+      type: object
+      required: [id, htmlPath, htmlBytes]
+      properties:
+        id:
+          type: string
+          pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(png|jpg)$"
+          description: Capture image identifier (`<uuidv7>.png` or `<uuidv7>.jpg`).
+        htmlPath:
+          type: string
+          pattern: "^/[A-Za-z0-9/._-]+$"
+          description: Absolute container path of the stored capture HTML file.
+        htmlBytes:
+          type: integer
+          format: int64
+          description: Byte length of the stored capture HTML.
+    AgentImagePitchCreate:
+      # Checked in the daemon's own words.
+      x-qits-raw: true
+      type: object
+      description: |
+        Request to add a versioned pitch revision. At least one of `html` or `imageBase64` is
+        required.
+      properties:
+        html:
+          type: string
+          description: Scriptless HTML document or fragment (UTF-8, at most 4 MiB).
+        imageBase64:
+          type: string
+          description: Optional base64-encoded PNG image (at most 20 MB decoded).
+        note:
+          type: string
+          description: Optional human-readable pitch note (trimmed, capped at 500 characters).
+        width:
+          type: integer
+          description: Optional rasterization viewport width in CSS pixels (clamped to 16..2048).
+        height:
+          type: integer
+          description: Optional rasterization viewport height in CSS pixels (clamped to 16..2048).
+        backdropColor:
+          type: string
+          description: Optional CSS backdrop color override for rasterization.
+        colorScheme:
+          type: string
+          enum: [light, dark]
+          description: Optional color scheme override (`light` or `dark`).
+    AgentImagePitchEntry:
+      type: object
+      required: [version, hasHtml, imageSize, createdAt, imagePath]
+      properties:
+        version:
+          type: integer
+          description: 1-based monotonic version number (`1..50`).
+        note:
+          type: string
+          description: Optional trimmed pitch note (at most 500 characters).
+        hasHtml:
+          type: boolean
+          description: True when scriptless HTML was stored for this pitch version.
+        width:
+          type: integer
+          description: Rendered PNG width in pixels, when decodable.
+        height:
+          type: integer
+          description: Rendered PNG height in pixels, when decodable.
+        imageSize:
+          type: integer
+          format: int64
+          description: Stored PNG size in bytes.
+        htmlBytes:
+          type: integer
+          format: int64
+          description: Stored HTML size in bytes, present when `hasHtml` is true.
+        createdAt:
+          type: string
+          format: date-time
+          description: Pitch creation timestamp in UTC (RFC3339).
+        imagePath:
+          type: string
+          pattern: "^/[A-Za-z0-9/._-]+$"
+          description: Absolute container path of the stored pitch PNG (`v<N>.png`).
+        htmlPath:
+          type: string
+          pattern: "^/[A-Za-z0-9/._-]+$"
+          description: Absolute container path of the stored pitch HTML (`v<N>.html`), when `hasHtml` is true.
     AgentYielded:
       type: object
       required: [agentId, yielded]

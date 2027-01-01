@@ -1607,6 +1607,104 @@
           }
         }
       ]
+    },
+    {
+      "name": "a workspace daemon with an agent that has an image",
+      "slug": "a-workspace-daemon-with-an-agent-that-has-an-image",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "imageId": "00000000-0000-4000-8000-000000000101.png",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "putAgentImageHtml",
+          "method": "PUT",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images/{imageId}/html",
+          "body": {
+            "html": "<div>Original</div>",
+            "width": 120,
+            "height": 44,
+            "backdropColor": "#ffffff",
+            "colorScheme": "light"
+          },
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-that-has-an-image/putAgentImageHtml.json",
+          "frozen": {
+            "ids": [],
+            "instants": [],
+            "strings": [
+              "$.id",
+              "$.htmlPath"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        },
+        {
+          "operationId": "createAgentImagePitch",
+          "method": "POST",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images/{imageId}/pitches",
+          "body": {
+            "html": "<div>Proposed</div>",
+            "note": "Tighter spacing"
+          },
+          "status": 201,
+          "file": "a-workspace-daemon-with-an-agent-that-has-an-image/createAgentImagePitch.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.createdAt"
+            ],
+            "strings": [
+              "$.imagePath",
+              "$.htmlPath"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "a workspace daemon with an agent that has a pitched image",
+      "slug": "a-workspace-daemon-with-an-agent-that-has-a-pitched-image",
+      "params": {
+        "agentId": "00000000-0000-4000-8000-0000000000a1",
+        "commandId": "00000000-0000-4000-8000-000000000100",
+        "imageId": "00000000-0000-4000-8000-000000000101.png",
+        "workspaceRowId": "1"
+      },
+      "dependsOn": [],
+      "operations": [
+        {
+          "operationId": "listAgentImages",
+          "method": "GET",
+          "path": "/workspaces/container/{workspaceRowId}/agent-worktrees/{agentId}/images",
+          "status": 200,
+          "file": "a-workspace-daemon-with-an-agent-that-has-a-pitched-image/listAgentImages.json",
+          "frozen": {
+            "ids": [],
+            "instants": [
+              "$.images[*].createdAt",
+              "$.images[*].latestPitchAt",
+              "$.images[*].pitches[*].createdAt"
+            ],
+            "strings": [
+              "$.images[*].id",
+              "$.images[*].filename",
+              "$.images[*].path",
+              "$.images[*].htmlPath",
+              "$.images[*].pitches[*].imagePath",
+              "$.images[*].pitches[*].htmlPath"
+            ],
+            "numbers": [],
+            "listFilteredTo": null
+          }
+        }
+      ]
     }
   ]
 }

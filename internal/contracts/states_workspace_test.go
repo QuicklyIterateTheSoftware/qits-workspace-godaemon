@@ -1,6 +1,8 @@
 package contracts_test
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,6 +48,10 @@ const (
 	wsAgentLineBusy  = "a workspace daemon with an agent whose input line is taken"
 	wsAgentElsewhere = "a workspace daemon with an agent in another session"
 	wsAgentStopped   = "a workspace daemon with an agent whose harness was stopped"
+
+	// For agent capture HTML and versioned pitches (qits-6095).
+	wsAgentWithImage        = "a workspace daemon with an agent that has an image"
+	wsAgentWithPitchedImage = "a workspace daemon with an agent that has a pitched image"
 )
 
 // Workspace state constants matching qits-workspace-daemon's ProviderStates.java.
@@ -108,6 +114,8 @@ var workspaceStateNames = map[string]bool{
 	wsAgentLineBusy:         true,
 	wsAgentElsewhere:        true,
 	wsAgentStopped:          true,
+	wsAgentWithImage:        true,
+	wsAgentWithPitchedImage: true,
 }
 
 func isWorkspaceState(name string) bool { return workspaceStateNames[name] }
@@ -173,15 +181,16 @@ func startWorkspaceState(t testing.TB, state string) (*wsInstance, map[string]st
 
 	launch := codingagents.NewAgentLaunchService(shared, auth, transcripts, tail, defaults, mcp, wsCtx, claudeMount, wsHooksPort, "")
 	rt := workspacemode.NewAgentRuntime(workspacemode.AgentRuntimeConfig{
-		Worktrees:    wt,
-		Store:        store,
-		Registry:     reg,
-		Commands:     shared,
-		ClaudeMount:  claudeMount,
-		ImagesDir:    inst.imagesDir(),
-		ReadyTimeout: workspacemode.DefaultAgentReadyTimeout,
-		RestSettle:   time.Nanosecond,
-		InFlight:     func(string) bool { return inst.harnessBusy },
+		Worktrees:       wt,
+		Store:           store,
+		Registry:        reg,
+		Commands:        shared,
+		ClaudeMount:     claudeMount,
+		ImagesDir:       inst.imagesDir(),
+		PitchRasterizer: wsContractPitchRasterizer{},
+		ReadyTimeout:    workspacemode.DefaultAgentReadyTimeout,
+		RestSettle:      time.Nanosecond,
+		InFlight:        func(string) bool { return inst.harnessBusy },
 		Factory: func(seat workspacemode.AgentSeat) *codingagents.AgentLaunchService {
 			return codingagents.NewAgentLaunchService(seat.Commands, auth, transcripts, tail, defaults, mcp, wsCtx, claudeMount, wsHooksPort, "")
 		},
@@ -375,6 +384,40 @@ func (i *wsInstance) setUp(t testing.TB, state string) map[string]string {
 	case wsAgentAtRest, wsAgentInTurn, wsAgentWithShell, wsAgentInDialog, wsAgentWithDraft, wsAgentStarting,
 		wsAgentLineBusy, wsAgentElsewhere, wsAgentStopped:
 		return i.standingAgent(t, state)
+	case wsAgentWithImage:
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
+		imgPath, err := i.runtime.AddImage(wsAgentID, wsContractPNG())
+		if err != nil {
+			t.Fatalf("AddImage: %v", err)
+		}
+		p := wsParamsWithCommand(cmdID)
+		p["imageId"] = filepath.Base(imgPath)
+		return p
+	case wsAgentWithPitchedImage:
+		cmdID := i.startAgent(t, apigen.AgentLaunchModeInteractive)
+		imgPath, err := i.runtime.AddImage(wsAgentID, wsContractPNG())
+		if err != nil {
+			t.Fatalf("AddImage: %v", err)
+		}
+		imageID := filepath.Base(imgPath)
+		if _, err := i.runtime.PutImageHTML(wsAgentID, imageID, workspacemode.AgentImageHTMLInput{
+			HTML:          "<div>Original</div>",
+			Width:         120,
+			Height:        44,
+			BackdropColor: "#ffffff",
+			ColorScheme:   "light",
+		}); err != nil {
+			t.Fatalf("PutImageHTML: %v", err)
+		}
+		if _, err := i.runtime.CreateImagePitch(context.Background(), wsAgentID, imageID, workspacemode.AgentImagePitchInput{
+			HTML: "<div>Proposed</div>",
+			Note: "Tighter spacing",
+		}); err != nil {
+			t.Fatalf("CreateImagePitch: %v", err)
+		}
+		p := wsParamsWithCommand(cmdID)
+		p["imageId"] = imageID
+		return p
 	default:
 		t.Fatalf("unknown workspace provider state %q", state)
 		return nil
@@ -709,6 +752,22 @@ func (wsEmptyMCP) PlatformHeaders() map[string]string { return nil }
 // Compile-time guard verifying all state constants match the slug list.
 func _() {
 	_ = fmt.Sprint(wsSignedIn)
+}
+
+const wsContractPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="
+
+func wsContractPNG() []byte {
+	b, err := base64.StdEncoding.DecodeString(wsContractPNGBase64)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+type wsContractPitchRasterizer struct{}
+
+func (wsContractPitchRasterizer) Rasterize(context.Context, workspacemode.PitchRasterRequest) ([]byte, error) {
+	return wsContractPNG(), nil
 }
 
 // writeMemory writes the memory files of the desk and returns their folder.

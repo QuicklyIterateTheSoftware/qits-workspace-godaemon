@@ -2,11 +2,13 @@ package workspacemode
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"qits.wohlben.eu/qits-integrations-golib/apicall"
@@ -47,8 +49,14 @@ func refusalOf(err error) (int, apigen.Error) {
 		return 0, apigen.Error{Message: ""}
 	case errors.Is(err, errNoFiles):
 		return http.StatusNotFound, apigen.Error{Code: CodeNoSuchAgent, Message: err.Error()}
-	case errors.Is(err, ErrAgentImageNotFound):
+	case errors.Is(err, ErrAgentImageNotFound), errors.Is(err, ErrAgentImageHTMLNotFound), errors.Is(err, ErrAgentImagePitchNotFound):
 		return http.StatusNotFound, apigen.Error{Message: err.Error()}
+	case errors.Is(err, ErrAgentImagePitchLimitReached):
+		return http.StatusConflict, apigen.Error{Message: err.Error()}
+	case errors.Is(err, ErrInvalidPitchHTML):
+		return http.StatusBadRequest, apigen.Error{Message: err.Error()}
+	case errors.Is(err, httpapi.ErrTooLarge):
+		return http.StatusRequestEntityTooLarge, apigen.Error{Message: err.Error()}
 	case errors.As(err, &worktree):
 		return worktree.Status, apigen.Error{Message: worktree.Message}
 	case errors.As(err, &terms):
@@ -602,9 +610,224 @@ func (a *WorkspaceAPI) ListAgentImages(_ context.Context, call apigen.ListAgentI
 			h := int64(m.Height)
 			entry.Height = &h
 		}
+		if m.HasHTML {
+			hasHTML := true
+			entry.HasHtml = &hasHTML
+			entry.HtmlPath = m.HTMLPath
+		}
+		if m.CSSWidth > 0 {
+			cw := int64(m.CSSWidth)
+			entry.CssWidth = &cw
+		}
+		if m.CSSHeight > 0 {
+			ch := int64(m.CSSHeight)
+			entry.CssHeight = &ch
+		}
+		if m.BackdropColor != "" {
+			entry.BackdropColor = m.BackdropColor
+		}
+		if m.ColorScheme != "" {
+			if cs, err := apigen.ParseAgentImageEntryColorScheme(m.ColorScheme); err == nil {
+				entry.ColorScheme = cs
+			}
+		}
+		if len(m.Pitches) > 0 {
+			pitches := make([]apigen.AgentImagePitchEntry, len(m.Pitches))
+			for j, p := range m.Pitches {
+				pitches[j] = toAgentImagePitchEntry(p)
+			}
+			entry.Pitches = pitches
+			latestVer := int64(m.LatestPitchVersion)
+			entry.LatestPitchVersion = &latestVer
+			entry.LatestPitchAt = m.LatestPitchAt
+		}
 		entries[i] = entry
 	}
 	return apigen.ListAgentImages200(apigen.AgentImageList{Images: entries}), nil
+}
+
+func toAgentImagePitchEntry(p AgentImagePitchMeta) apigen.AgentImagePitchEntry {
+	entry := apigen.AgentImagePitchEntry{
+		Version:   int64(p.Version),
+		Note:      p.Note,
+		HasHtml:   p.HasHTML,
+		ImageSize: p.ImageSize,
+		CreatedAt: p.CreatedAt,
+		ImagePath: p.ImagePath,
+		HtmlPath:  p.HTMLPath,
+	}
+	if p.Width > 0 {
+		w := int64(p.Width)
+		entry.Width = &w
+	}
+	if p.Height > 0 {
+		h := int64(p.Height)
+		entry.Height = &h
+	}
+	if p.HasHTML {
+		hb := p.HTMLBytes
+		entry.HtmlBytes = &hb
+	}
+	return entry
+}
+
+func pitchBodyObject(read func(limit int64) (json.RawMessage, error), limit int64) (map[string]json.RawMessage, error) {
+	obj, err := httpapi.Object(func(int64) (json.RawMessage, error) { return read(limit) })
+	if errors.Is(err, httpapi.ErrTooLarge) {
+		return nil, httpapi.ErrTooLarge
+	}
+	return obj, unreadable(err)
+}
+
+func objOptionalPositiveInt(obj map[string]json.RawMessage, key string) (int, bool) {
+	raw, ok := obj[key]
+	if !ok || isRawNull(raw) {
+		return 0, true
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err != nil {
+		return 0, false
+	}
+	if n <= 0 || n > 1<<20 {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// PutAgentImageHtml stores redacted scriptless capture HTML and metadata for an existing image.
+func (a *WorkspaceAPI) PutAgentImageHtml(_ context.Context, call apigen.PutAgentImageHtmlCall) (none apigen.PutAgentImageHtmlAnswer, _ error) {
+	stored, err := func() (AgentImageHTMLStored, error) {
+		obj, err := pitchBodyObject(call.Body, maxPitchHTMLBodyBytes)
+		if err != nil {
+			return AgentImageHTMLStored{}, err
+		}
+		htmlDoc, okH := objRequiredString(obj, "html")
+		if !okH {
+			return AgentImageHTMLStored{}, badRequest("html is required and must be a string")
+		}
+		width, okW := objOptionalPositiveInt(obj, "width")
+		height, okHt := objOptionalPositiveInt(obj, "height")
+		backdrop, okB := objNullableString(obj, "backdropColor")
+		scheme, okS := objNullableString(obj, "colorScheme")
+		if !okW || !okHt {
+			return AgentImageHTMLStored{}, badRequest("width and height must be positive integers")
+		}
+		if !okB || !okS {
+			return AgentImageHTMLStored{}, badRequest("backdropColor and colorScheme must be strings")
+		}
+		return a.runtime().PutImageHTML(call.AgentID(), call.ImageID(), AgentImageHTMLInput{
+			HTML:          htmlDoc,
+			Width:         width,
+			Height:        height,
+			BackdropColor: V(backdrop),
+			ColorScheme:   V(scheme),
+		})
+	}()
+	return refusals[apigen.PutAgentImageHtmlAnswer]{
+		400: apigen.PutAgentImageHtml400,
+		404: apigen.PutAgentImageHtml404,
+		413: apigen.PutAgentImageHtml413,
+	}.of(apigen.PutAgentImageHtml200(apigen.AgentImageHtmlStored{
+		ID:        stored.ID,
+		HtmlPath:  stored.HTMLPath,
+		HtmlBytes: stored.HTMLBytes,
+	}), err)
+}
+
+// GetAgentImageHtml streams the stored capture HTML of an agent image.
+func (a *WorkspaceAPI) GetAgentImageHtml(w http.ResponseWriter, r *http.Request) {
+	a.streamAgentImageFile(w, r, MaxPitchHTMLBytes, true, func() (*OpenedAgentImageFile, error) {
+		return a.runtime().OpenImageHTML(r.PathValue("agentId"), r.PathValue("imageId"))
+	})
+}
+
+// CreateAgentImagePitch validates, optionally rasterizes, and persists a versioned pitch for an image.
+func (a *WorkspaceAPI) CreateAgentImagePitch(ctx context.Context, call apigen.CreateAgentImagePitchCall) (none apigen.CreateAgentImagePitchAnswer, _ error) {
+	meta, err := func() (AgentImagePitchMeta, error) {
+		obj, err := pitchBodyObject(call.Body, maxPitchCreateBodyBytes)
+		if err != nil {
+			return AgentImagePitchMeta{}, err
+		}
+		htmlDoc, okH := objNullableString(obj, "html")
+		imageB64, okI := objNullableString(obj, "imageBase64")
+		note, okN := objNullableString(obj, "note")
+		width, okW := objOptionalPositiveInt(obj, "width")
+		height, okHt := objOptionalPositiveInt(obj, "height")
+		backdrop, okB := objNullableString(obj, "backdropColor")
+		scheme, okS := objNullableString(obj, "colorScheme")
+		if !okH || !okI || !okN || !okB || !okS {
+			return AgentImagePitchMeta{}, badRequest("html, imageBase64, note, backdropColor and colorScheme must be strings")
+		}
+		if !okW || !okHt {
+			return AgentImagePitchMeta{}, badRequest("width and height must be positive integers")
+		}
+
+		var pngData []byte
+		if rawB64 := strings.TrimSpace(V(imageB64)); rawB64 != "" {
+			cleaned := strings.NewReplacer("\r", "", "\n", "").Replace(rawB64)
+			decoded, err := base64.StdEncoding.DecodeString(cleaned)
+			if err != nil {
+				return AgentImagePitchMeta{}, badRequest("imageBase64 must be valid base64")
+			}
+			pngData = decoded
+		}
+		return a.runtime().CreateImagePitch(ctx, call.AgentID(), call.ImageID(), AgentImagePitchInput{
+			HTML:          V(htmlDoc),
+			PNGData:       pngData,
+			Note:          V(note),
+			Width:         width,
+			Height:        height,
+			BackdropColor: V(backdrop),
+			ColorScheme:   V(scheme),
+		})
+	}()
+	return refusals[apigen.CreateAgentImagePitchAnswer]{
+		400: apigen.CreateAgentImagePitch400,
+		404: apigen.CreateAgentImagePitch404,
+		409: apigen.CreateAgentImagePitch409,
+		413: apigen.CreateAgentImagePitch413,
+	}.of(apigen.CreateAgentImagePitch201(toAgentImagePitchEntry(meta)), err)
+}
+
+// GetAgentImagePitchImage streams the PNG image of one pitch version.
+func (a *WorkspaceAPI) GetAgentImagePitchImage(w http.ResponseWriter, r *http.Request) {
+	a.streamAgentImageFile(w, r, MaxAgentImageBytes, false, func() (*OpenedAgentImageFile, error) {
+		return a.runtime().OpenImagePitchImage(r.PathValue("agentId"), r.PathValue("imageId"), r.PathValue("version"))
+	})
+}
+
+// GetAgentImagePitchHtml streams the scriptless HTML of one pitch version.
+func (a *WorkspaceAPI) GetAgentImagePitchHtml(w http.ResponseWriter, r *http.Request) {
+	a.streamAgentImageFile(w, r, MaxPitchHTMLBytes, true, func() (*OpenedAgentImageFile, error) {
+		return a.runtime().OpenImagePitchHTML(r.PathValue("agentId"), r.PathValue("imageId"), r.PathValue("version"))
+	})
+}
+
+func (a *WorkspaceAPI) streamAgentImageFile(w http.ResponseWriter, r *http.Request, maxBytes int64, sandboxCSP bool, open func() (*OpenedAgentImageFile, error)) {
+	refuse := func(err error) {
+		if status, body := refusalOf(err); status != 0 {
+			_ = httpapi.WriteJSON(w, status, body)
+			return
+		}
+		_ = httpapi.WriteJSON(w, http.StatusInternalServerError, a.failed(r, err))
+	}
+	opened, err := open()
+	if err != nil {
+		refuse(err)
+		return
+	}
+	defer opened.File.Close()
+
+	h := w.Header()
+	h.Set("Content-Type", opened.ContentType)
+	h.Set("Cache-Control", "private, no-store")
+	if sandboxCSP {
+		h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	}
+	h.Set("Content-Length", strconv.FormatInt(opened.Size, 10))
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.CopyN(w, opened.File, min(opened.Size, maxBytes))
 }
 
 // UploadAgentImage keeps an image for the agent; the body is the image itself.

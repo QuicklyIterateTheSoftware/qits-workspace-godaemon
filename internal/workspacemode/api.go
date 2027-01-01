@@ -330,16 +330,8 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 	}
-	if imageID, ok := strings.CutPrefix(verb, ImagesPath+"/"); ok {
-		if imageID == "" || strings.Contains(imageID, "/") {
-			httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
-			return
-		}
-		if r.Method != http.MethodGet {
-			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
-			return
-		}
-		a.operations.Serve(w, r, apigen.OpGetAgentImage, "agentId", agentID, "imageId", imageID)
+	if afterImages, ok := strings.CutPrefix(verb, ImagesPath+"/"); ok {
+		a.handleAgentImagePath(w, r, agentID, afterImages)
 		return
 	}
 	ops, known := worktreeOperations[verb]
@@ -353,6 +345,71 @@ func (a *WorkspaceAPI) handleWorktree(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	a.operations.Serve(w, r, op, "agentId", agentID)
+}
+
+func (a *WorkspaceAPI) handleAgentImagePath(w http.ResponseWriter, r *http.Request, agentID, afterImages string) {
+	if afterImages == "" {
+		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		return
+	}
+	parts := strings.Split(afterImages, "/")
+	imageID := parts[0]
+	if imageID == "" {
+		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		return
+	}
+	switch len(parts) {
+	case 1:
+		if r.Method != http.MethodGet {
+			httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			return
+		}
+		a.operations.Serve(w, r, apigen.OpGetAgentImage, "agentId", agentID, "imageId", imageID)
+	case 2:
+		switch parts[1] {
+		case "html":
+			switch r.Method {
+			case http.MethodGet:
+				a.operations.Serve(w, r, apigen.OpGetAgentImageHtml, "agentId", agentID, "imageId", imageID)
+			case http.MethodPut:
+				a.operations.Serve(w, r, apigen.OpPutAgentImageHtml, "agentId", agentID, "imageId", imageID)
+			default:
+				httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+			}
+		case "pitches":
+			if r.Method != http.MethodPost {
+				httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+				return
+			}
+			a.operations.Serve(w, r, apigen.OpCreateAgentImagePitch, "agentId", agentID, "imageId", imageID)
+		default:
+			httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		}
+	case 4:
+		if parts[1] != "pitches" || parts[2] == "" {
+			httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+			return
+		}
+		version := parts[2]
+		switch parts[3] {
+		case "image":
+			if r.Method != http.MethodGet {
+				httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+				return
+			}
+			a.operations.Serve(w, r, apigen.OpGetAgentImagePitchImage, "agentId", agentID, "imageId", imageID, "version", version)
+		case "html":
+			if r.Method != http.MethodGet {
+				httpapi.WriteError(w, http.StatusMethodNotAllowed, "Method not allowed")
+				return
+			}
+			a.operations.Serve(w, r, apigen.OpGetAgentImagePitchHtml, "agentId", agentID, "imageId", imageID, "version", version)
+		default:
+			httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+		}
+	default:
+		httpapi.WriteError(w, http.StatusNotFound, "No such endpoint")
+	}
 }
 
 // worktreeOperations are the operations below /agent-worktrees, by what comes

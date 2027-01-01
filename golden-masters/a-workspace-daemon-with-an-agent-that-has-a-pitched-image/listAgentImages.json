@@ -1,0 +1,36 @@
+{
+  "images": [
+    {
+      "id": "00000000-0000-4000-8000-000000000101.png",
+      "filename": "00000000-0000-4000-8000-000000000101.png",
+      "contentType": "image/png",
+      "size": 67,
+      "createdAt": "2026-01-01T00:00:00Z",
+      "width": 1,
+      "height": 1,
+      "path": "/var/tmp/qits-agent-images/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-000000000101.png",
+      "hasHtml": true,
+      "htmlPath": "/var/tmp/qits-agent-images/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-000000000101.html",
+      "cssWidth": 120,
+      "cssHeight": 44,
+      "backdropColor": "#ffffff",
+      "colorScheme": "light",
+      "pitches": [
+        {
+          "version": 1,
+          "note": "Tighter spacing",
+          "hasHtml": true,
+          "width": 1,
+          "height": 1,
+          "imageSize": 67,
+          "htmlBytes": 19,
+          "createdAt": "2026-01-01T00:00:00Z",
+          "imagePath": "/var/tmp/qits-agent-images/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-000000000101.pitches/v1.png",
+          "htmlPath": "/var/tmp/qits-agent-images/00000000-0000-4000-8000-0000000000a1/00000000-0000-4000-8000-000000000101.pitches/v1.html"
+        }
+      ],
+      "latestPitchVersion": 1,
+      "latestPitchAt": "2026-01-01T00:00:00Z"
+    }
+  ]
+}
