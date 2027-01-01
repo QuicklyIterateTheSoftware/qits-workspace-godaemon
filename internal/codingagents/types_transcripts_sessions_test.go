@@ -35,6 +35,12 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	if s, err := AgentSurfaceOf("epic.agent"); err != nil || s != apigen.AgentSurfaceEpicAgent {
 		t.Fatalf("unexpected AgentSurfaceOf: %q %v", s, err)
 	}
+	if s, err := AgentSurfaceOf("project.refiner"); err != nil || s != apigen.AgentSurfaceProjectRefiner {
+		t.Fatalf("unexpected AgentSurfaceOf(project.refiner): %q %v", s, err)
+	}
+	if s, err := AgentSurfaceOf("project.ui-builder"); err != nil || s != apigen.AgentSurfaceProjectUiBuilder {
+		t.Fatalf("unexpected AgentSurfaceOf(project.ui-builder): %q %v", s, err)
+	}
 	if _, err := AgentSurfaceOf("bad"); err == nil {
 		t.Fatal("expected error from AgentSurfaceOf(bad)")
 	}
@@ -103,8 +109,11 @@ func TestTypesEnumsAndHelpers(t *testing.T) {
 	if n := FormatSessionName("", EntityFacts{}, apigen.AgentSurfaceProjectDelivery.String(), ""); n != DeliveryDeskName {
 		t.Fatalf("unexpected delivery desk name: %q", n)
 	}
-	if n := FormatSessionName("", EntityFacts{}, apigen.AgentSurfaceProjectUiBuilder.String(), ""); n != UIBuilderName {
-		t.Fatalf("unexpected ui builder name: %q", n)
+	if n := FormatSessionName("", EntityFacts{}, apigen.AgentSurfaceProjectRefiner.String(), ""); n != RefinerName {
+		t.Fatalf("unexpected refiner name: %q", n)
+	}
+	if n := FormatSessionName("", EntityFacts{}, apigen.AgentSurfaceProjectUiBuilder.String(), ""); n != RefinerName {
+		t.Fatalf("unexpected legacy ui builder name: %q", n)
 	}
 	if n := FormatSessionName("", EntityFacts{}, "", ""); n != "qits session" {
 		t.Fatalf("unexpected empty surface name: %q", n)
@@ -225,6 +234,43 @@ func TestAgentConfigurationDocumentValidationAndRead(t *testing.T) {
 	}
 	if got := ShippedForSurface(apigen.AgentSurfaceEpicAutonomous, apigen.AgentType{}, false); got.Harness != apigen.AgentTypeClaude || got.SystemPrompt != ComposedRunPrompt {
 		t.Fatalf("unexpected shipped autonomous: %+v", got)
+	}
+
+	// Cross-fallback between project.refiner and legacy project.ui-builder during rollout/rollback (qits-6153).
+	legacyDoc, err := ParseAgentConfigurationDocument(`{"version":2,"surfaces":[{"surface":"project.ui-builder","harness":"CLAUDE","model":"opus","permissionMode":"SKIP_PERMISSIONS","systemPrompt":"legacy"}]}`, "legacy.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyCfgs := NewAgentSurfaceConfigurations(legacyDoc)
+	if got := legacyCfgs.Resolve(apigen.AgentSurfaceProjectRefiner, apigen.AgentTypeClaude, true); got.Shipped || got.Model != "opus" || got.SystemPrompt != "legacy" {
+		t.Fatalf("expected project.refiner to fall back to project.ui-builder, got %+v", got)
+	}
+	if got := legacyCfgs.Resolve(apigen.AgentSurfaceProjectUiBuilder, apigen.AgentTypeClaude, true); got.Shipped || got.Model != "opus" {
+		t.Fatalf("expected project.ui-builder exact match, got %+v", got)
+	}
+
+	refinerDoc, err := ParseAgentConfigurationDocument(`{"version":2,"surfaces":[{"surface":"project.refiner","harness":"CLAUDE","model":"sonnet","permissionMode":"SKIP_PERMISSIONS","systemPrompt":"new"}]}`, "refiner.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refinerCfgs := NewAgentSurfaceConfigurations(refinerDoc)
+	if got := refinerCfgs.Resolve(apigen.AgentSurfaceProjectUiBuilder, apigen.AgentTypeClaude, true); got.Shipped || got.Model != "sonnet" || got.SystemPrompt != "new" {
+		t.Fatalf("expected project.ui-builder to fall back to project.refiner, got %+v", got)
+	}
+	if got := refinerCfgs.Resolve(apigen.AgentSurfaceProjectRefiner, apigen.AgentTypeClaude, true); got.Shipped || got.Model != "sonnet" {
+		t.Fatalf("expected project.refiner exact match, got %+v", got)
+	}
+
+	bothDoc, err := ParseAgentConfigurationDocument(`{"version":2,"surfaces":[{"surface":"project.ui-builder","harness":"CLAUDE","model":"opus","permissionMode":"SKIP_PERMISSIONS"},{"surface":"project.refiner","harness":"CLAUDE","model":"sonnet","permissionMode":"SKIP_PERMISSIONS"}]}`, "both.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bothCfgs := NewAgentSurfaceConfigurations(bothDoc)
+	if got := bothCfgs.Resolve(apigen.AgentSurfaceProjectRefiner, apigen.AgentTypeClaude, true); got.Model != "sonnet" {
+		t.Fatalf("expected exact project.refiner match when both present, got %+v", got)
+	}
+	if got := bothCfgs.Resolve(apigen.AgentSurfaceProjectUiBuilder, apigen.AgentTypeClaude, true); got.Model != "opus" {
+		t.Fatalf("expected exact project.ui-builder match when both present, got %+v", got)
 	}
 }
 

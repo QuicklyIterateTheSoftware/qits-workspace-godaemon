@@ -2232,6 +2232,7 @@ components:
         - epic.autonomous
         - ticket.dispatch
         - project.delivery
+        - project.refiner
         - project.ui-builder
         - project.agent
     SignInRequest:

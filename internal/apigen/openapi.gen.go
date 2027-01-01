@@ -636,6 +636,7 @@ var (
 	AgentSurfaceEpicAutonomous   = AgentSurface{"epic.autonomous"}
 	AgentSurfaceTicketDispatch   = AgentSurface{"ticket.dispatch"}
 	AgentSurfaceProjectDelivery  = AgentSurface{"project.delivery"}
+	AgentSurfaceProjectRefiner   = AgentSurface{"project.refiner"}
 	AgentSurfaceProjectUiBuilder = AgentSurface{"project.ui-builder"}
 	AgentSurfaceProjectAgent     = AgentSurface{"project.agent"}
 )
@@ -659,6 +660,8 @@ func ParseAgentSurface(s string) (AgentSurface, error) {
 		return AgentSurfaceTicketDispatch, nil
 	case "project.delivery":
 		return AgentSurfaceProjectDelivery, nil
+	case "project.refiner":
+		return AgentSurfaceProjectRefiner, nil
 	case "project.ui-builder":
 		return AgentSurfaceProjectUiBuilder, nil
 	case "project.agent":

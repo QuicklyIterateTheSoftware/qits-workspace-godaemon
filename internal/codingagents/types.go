@@ -95,7 +95,7 @@ func NamedOnlyByRename(t apigen.AgentType) bool {
 	return SupportsRenameSlash(t) && !SupportsRemoteControlNaming(t)
 }
 
-// KnownAgentSurfaces lists all ten known surfaces in editor order.
+// KnownAgentSurfaces lists all known surfaces in editor order.
 var KnownAgentSurfaces = []apigen.AgentSurface{
 	apigen.AgentSurfaceProjectWork,
 	apigen.AgentSurfaceEpicChat,
@@ -105,6 +105,7 @@ var KnownAgentSurfaces = []apigen.AgentSurface{
 	apigen.AgentSurfaceEpicAutonomous,
 	apigen.AgentSurfaceTicketDispatch,
 	apigen.AgentSurfaceProjectDelivery,
+	apigen.AgentSurfaceProjectRefiner,
 	apigen.AgentSurfaceProjectUiBuilder,
 	apigen.AgentSurfaceProjectAgent,
 }
@@ -704,8 +705,26 @@ func (c *AgentSurfaceConfigurations) Resolve(
 		if cfg, ok := c.document.Surfaces[surface.String()]; ok {
 			return cfg
 		}
+		if alias, ok := surfaceAlias(surface); ok {
+			if cfg, ok := c.document.Surfaces[alias.String()]; ok {
+				return cfg
+			}
+		}
 	}
 	return ShippedForSurface(surface, defaultHarness, activityTracking)
+}
+
+// surfaceAlias cross-falls back between project.refiner and legacy project.ui-builder
+// when only one key is present in the mounted configuration document (qits-6153).
+func surfaceAlias(surface apigen.AgentSurface) (apigen.AgentSurface, bool) {
+	switch surface {
+	case apigen.AgentSurfaceProjectRefiner:
+		return apigen.AgentSurfaceProjectUiBuilder, true
+	case apigen.AgentSurfaceProjectUiBuilder:
+		return apigen.AgentSurfaceProjectRefiner, true
+	default:
+		return apigen.AgentSurface{}, false
+	}
 }
 
 // ShippedSystemPrompt returns the shipped system prompt appendix for surface.
@@ -957,7 +976,7 @@ const (
 	AgentWaitingMarker = AgentWaitingGlyph + " "
 	FrontDeskName      = "\U0001F41E qits front desk"
 	DeliveryDeskName   = "\U0001F69A qits delivery desk"
-	UIBuilderName      = "\U0001F3A8 qits ui-builder"
+	RefinerName        = "\U0001F3A8 qits refiner"
 	RemoteTitleLimit   = 120
 	sessionNameLimit   = RemoteTitleLimit + 80 // a title and its item's id
 )
@@ -1035,8 +1054,8 @@ func entityLessName(surfaceKey, branch string) string {
 		return FrontDeskName
 	case apigen.AgentSurfaceProjectDelivery.String():
 		return DeliveryDeskName
-	case apigen.AgentSurfaceProjectUiBuilder.String():
-		return UIBuilderName
+	case apigen.AgentSurfaceProjectRefiner.String(), apigen.AgentSurfaceProjectUiBuilder.String():
+		return RefinerName
 	}
 	key := surfaceKey
 	if strings.TrimSpace(key) == "" {

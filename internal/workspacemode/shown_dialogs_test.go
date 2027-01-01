@@ -318,6 +318,7 @@ func TestAnAnnouncedCallWithoutADialogDoesNotCountAsADialog(t *testing.T) {
 		apigen.AgentSurfaceProjectAgent,
 		apigen.AgentSurfaceEpicChat,
 		apigen.AgentSurfaceProjectWork,
+		apigen.AgentSurfaceProjectRefiner,
 		apigen.AgentSurfaceProjectUiBuilder,
 	}
 	calls := map[string]struct{ asks, end string }{
