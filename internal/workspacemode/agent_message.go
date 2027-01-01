@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -296,7 +297,7 @@ func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
 	seen := fmt.Sprint(file, transcript.Size(file), now, transcript.Size(now))
 	if seen != read {
 		lines = r.promptLines(file, offset)
-		if now != file { // the session goes on in another file, such as after a /clear
+		if !sameSessionFile(file, now) { // the session goes on in another file, such as after a /clear
 			lines = append(lines, r.promptLines(now, 0)...)
 		}
 	}
@@ -323,10 +324,33 @@ func (r *AgentRuntime) lookLocked(agent *runtimeAgent, m *agentMessage) {
 	}
 }
 
+// sameSessionFile reports whether a and b refer to the same underlying file (including through
+// per-launch symlinks to a durable transcript path).
+func sameSessionFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if a == "" || b == "" {
+		return false
+	}
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
 // sessionFileLocked is where the session of commandID is recorded, "" when that is not known.
 func (r *AgentRuntime) sessionFileLocked(agent *runtimeAgent, commandID string) string {
 	if file := agent.hooksOf(commandID).file; file != "" {
 		return file
+	}
+	if agent.harness == apigen.AgentTypeAgy {
+		return codingagents.AgyTranscriptPath(r.claudeMount, agent.agentID, agent.sessionID)
 	}
 	file, _ := r.sessionFiles.MainFile(agent.directory, agent.sessionID)
 	return file

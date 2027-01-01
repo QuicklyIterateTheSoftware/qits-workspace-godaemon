@@ -250,6 +250,37 @@ func TranscriptExists(claudeMount string, agentType apigen.AgentType, sessionID 
 	return TranscriptExistsForAgent(claudeMount, "", agentType, sessionID)
 }
 
+// AgyTranscriptPath returns the path to sessionID's Antigravity transcript under claudeMount,
+// checking the isolated per-agent state directory first when agentID is set and falling back to
+// the legacy shared brain directory. When neither file exists on disk yet, it returns the
+// isolated path if agentID is valid, otherwise the legacy path (or "" when claudeMount or
+// sessionID is blank or unsafe).
+func AgyTranscriptPath(claudeMount, agentID, sessionID string) string {
+	if strings.TrimSpace(claudeMount) == "" || sessionID == "" ||
+		strings.ContainsAny(sessionID, `/\`) || sessionID == "." || sessionID == ".." {
+		return ""
+	}
+	var isolated string
+	if stateDir := AgyAgentStateDir(claudeMount, agentID); stateDir != "" {
+		isolated = filepath.Join(stateDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+		if isRegularFile(isolated) {
+			return isolated
+		}
+	}
+	legacy := filepath.Join(
+		configDirFor(claudeMount, apigen.AgentTypeAgy),
+		"brain",
+		sessionID,
+		".system_generated",
+		"logs",
+		"transcript.jsonl",
+	)
+	if isRegularFile(legacy) || isolated == "" {
+		return legacy
+	}
+	return isolated
+}
+
 // TranscriptExistsForAgent reports whether sessionID's transcript exists on the shared volume,
 // checking the isolated per-agent Antigravity directory first when agentID is set and falling
 // back to the legacy shared brain directory.
@@ -258,20 +289,8 @@ func TranscriptExistsForAgent(claudeMount, agentID string, agentType apigen.Agen
 		return false
 	}
 	if agentType == apigen.AgentTypeAgy {
-		if stateDir := AgyAgentStateDir(claudeMount, agentID); stateDir != "" {
-			if isRegularFile(filepath.Join(stateDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")) {
-				return true
-			}
-		}
-		candidate := filepath.Join(
-			configDirFor(claudeMount, apigen.AgentTypeAgy),
-			"brain",
-			sessionID,
-			".system_generated",
-			"logs",
-			"transcript.jsonl",
-		)
-		return isRegularFile(candidate)
+		path := AgyTranscriptPath(claudeMount, agentID, sessionID)
+		return path != "" && isRegularFile(path)
 	}
 	name := sessionID + ".jsonl"
 	root := filepath.Join(configDirFor(claudeMount, agentType), "projects")
