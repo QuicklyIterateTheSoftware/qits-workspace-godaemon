@@ -454,25 +454,31 @@ func TestAMenuBlocksThePrompt(t *testing.T) {
 	}
 }
 
-// qits-5436: the CLI's message box presses no Enter that a dialog would take.
+// qits-5436 / qits-6146: the CLI's message box distinguishes startup state from open dialogs.
 func TestADialogIsTold(t *testing.T) {
 	s := newPersonSession(t)
-	open := func(when string, want bool) {
+	check := func(when string, wantStarting, wantDialog bool) {
 		t.Helper()
-		if got := s.rt.DialogOpen(s.id); got != want {
-			t.Fatalf("%s: a dialog is open: %v", when, got)
+		if got := s.rt.Starting(s.id); got != wantStarting {
+			t.Fatalf("%s: starting=%v, want %v", when, got, wantStarting)
+		}
+		if got := s.rt.DialogOpen(s.id); got != wantDialog {
+			t.Fatalf("%s: dialog=%v, want %v", when, got, wantDialog)
 		}
 	}
-	open("before the first hook", true)
+	check("before the first hook", true, false)
+	if s.rt.UnlessDialog(s.id, func() { t.Error("wrote while starting") }) {
+		t.Fatal("UnlessDialog allowed write before first hook")
+	}
 	s.starts()
-	open("at the start", false)
+	check("at the start", false, false)
 	s.works()
-	open("in a turn", false)
+	check("in a turn", false, false)
 	s.asks()
-	open("asked", true)
+	check("asked", false, true)
 	s.types("\x1b")
-	open("after an Esc", false)
-	if s.rt.DialogOpen("unknown") {
-		t.Error("an unknown command has a dialog")
+	check("after an Esc", false, false)
+	if s.rt.DialogOpen("unknown") || s.rt.Starting("unknown") {
+		t.Error("an unknown command has a dialog or is starting")
 	}
 }

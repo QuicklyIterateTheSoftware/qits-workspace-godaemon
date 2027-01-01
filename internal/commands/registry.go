@@ -56,9 +56,10 @@ type TerminalWatch interface {
 	// PromptBlock is why no message is typed into the terminal's prompt, if that is something the person
 	// pressed or typed there: DRAFT or MENU, else "".
 	PromptBlock(commandID string) string
-	// DialogOpen reports whether an Enter could answer a dialog of the terminal: one is open, or the harness
-	// is still starting.
+	// DialogOpen reports whether an Enter could answer an open dialog of the terminal.
 	DialogOpen(commandID string) bool
+	// Starting reports whether the terminal's harness has not started yet (no hook or idle prompt seen).
+	Starting(commandID string) bool
 	// FreePrompt takes the person's word that the prompt is empty and no menu is open.
 	FreePrompt(commandID string)
 	// NotificationsBlocked reports whether the person blocked the platform's messages. ok is false for a
@@ -110,6 +111,12 @@ func (r *CommandRegistry) PromptBlock(commandID string) string {
 func (r *CommandRegistry) DialogOpen(commandID string) bool {
 	watch := r.terminalWatch()
 	return watch != nil && watch.DialogOpen(commandID)
+}
+
+// Starting is TerminalWatch's.
+func (r *CommandRegistry) Starting(commandID string) bool {
+	watch := r.terminalWatch()
+	return watch != nil && watch.Starting(commandID)
 }
 
 // FreePrompt is TerminalWatch's.

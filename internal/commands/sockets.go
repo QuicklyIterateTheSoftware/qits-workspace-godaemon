@@ -308,22 +308,32 @@ func (s *CommandSockets) onTerminalFrame(sink *wsSink, commandID string, payload
 	}
 }
 
-// watchPrompt tells the viewer what blocks the prompt (qits-5324), and whether a dialog is open there
-// (qits-5436), and whether the person blocked the platform's messages (qits-5759): once now, then at each
-// change. The frames are binary, so that no viewer takes them for output.
+// watchPrompt tells the viewer what blocks the prompt (qits-5324), whether a dialog is open there
+// (qits-5436), whether the harness is still starting (qits-6146), and whether the person blocked the
+// platform's messages (qits-5759): once now, then at each change. The frames are binary, so that no
+// viewer takes them for output.
 func (s *CommandSockets) watchPrompt(sink *wsSink, commandID string) {
 	tick := time.NewTicker(promptLook)
 	defer tick.Stop()
 	type state struct {
-		blocked                 string
-		dialog, held, canBeHeld bool
+		blocked                           string
+		dialog, starting, held, canBeHeld bool
 	}
 	for told, first := (state{}), true; ; first = false {
-		now := state{blocked: s.registry.PromptBlock(commandID), dialog: s.registry.DialogOpen(commandID)}
+		now := state{
+			blocked:  s.registry.PromptBlock(commandID),
+			dialog:   s.registry.DialogOpen(commandID),
+			starting: s.registry.Starting(commandID),
+		}
 		now.held, now.canBeHeld = s.registry.NotificationsBlocked(commandID)
 		if first || now != told {
 			told = now
-			says := map[string]any{"type": "prompt", "blocked": now.blocked, "dialog": now.dialog}
+			says := map[string]any{
+				"type":     "prompt",
+				"blocked":  now.blocked,
+				"dialog":   now.dialog,
+				"starting": now.starting,
+			}
 			if now.canBeHeld {
 				says["notificationsBlocked"] = now.held
 			}

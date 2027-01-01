@@ -40,6 +40,7 @@ func TestWhatControlsDraw(t *testing.T) {
 		"kept place":         {"a\x1b7\x1b[4;4Hb\x1b8c", "ac\n\n\n   b"},
 		"reset":              {"\x1b[?69ha\x1bcb", "b"},
 		"questions":          {"\x1b[c\x1b[6n\x1b[>c\x1b[?2026$p\x1b[?u\x1b[>1u\x1b[2 qa", "a"},
+		"tab stops every 8":  {"\x1b[?5Wa\tb", "a       b"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			whole := New(10, 4)
@@ -89,8 +90,11 @@ func TestWhenTheScreenIsNotSure(t *testing.T) {
 		"lower":                   {"abc", size(10, 2), true, true},
 		"doubted":                 {"abc", (*Screen).Doubt, false, true},
 		"the same size":           {"0123456789", size(10, 4), true, true},
+		"wider, non-wrapped line": {"0123456789\r\nx", size(20, 4), true, true},
+		"wider, wrapped line":     {"0123456789x", size(20, 4), false, true},
 		"text drawn, no place":    {"abc", func(s *Screen) { s.Doubt(); s.Write([]byte("\x1b[2J")) }, false, true},
 		"placed, text not erased": {"abc", func(s *Screen) { s.Doubt(); s.Write([]byte("\x1b[H")) }, false, true},
+		"vpa and cha clear place": {"abc", func(s *Screen) { s.Doubt(); s.Write([]byte("\x1b[1d\x1b[1G\x1b[Jx")) }, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(10, 4)
@@ -105,6 +109,52 @@ func TestWhenTheScreenIsNotSure(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Viewer attach sends (width, height-1) then (width, height) to trigger a repaint (qits-6146).
+func TestViewerAttachResizeResilience(t *testing.T) {
+	t.Run("alt screen height bounce stays sure", func(t *testing.T) {
+		s := New(80, 24)
+		s.Write([]byte("\x1b[?1049h\x1b[?25l\x1b[?5W\x1b[H\x1b[2J"))
+		for i := range 24 {
+			if i > 0 {
+				s.Write([]byte("\r\n"))
+			}
+			s.Write([]byte("turn line"))
+		}
+		if !s.Sure() {
+			t.Fatal("expected sure after initial alt-screen draw with DECST8C")
+		}
+		s.Resize(80, 23)
+		s.Resize(80, 24)
+		if !s.Sure() {
+			t.Fatal("alt screen should not become unsure on height growth")
+		}
+	})
+
+	t.Run("main screen scrolled recovers on repaint after (w,h-1)->(w,h)", func(t *testing.T) {
+		s := New(80, 24)
+		for range 30 {
+			s.Write([]byte("history line\r\n"))
+		}
+		s.Write([]byte("> "))
+		if !s.Scrolled() || !s.Sure() {
+			t.Fatalf("scrolled=%v sure=%v", s.Scrolled(), s.Sure())
+		}
+		s.Resize(100, 29)
+		if s.Sure() {
+			t.Fatal("expected unsure after height growth with main-screen scrollback")
+		}
+		s.Write([]byte("\x1b[H\x1b[2Jhistory\r\n> "))
+		if !s.Sure() {
+			t.Fatal("expected sure after first repaint")
+		}
+		s.Resize(100, 30)
+		s.Write([]byte("\x1b[H\x1b[2Jhistory\r\n> "))
+		if !s.Sure() {
+			t.Fatal("expected sure after second repaint")
+		}
+	})
 }
 
 // The daemon draws whatever a program writes, so nothing may make it panic.

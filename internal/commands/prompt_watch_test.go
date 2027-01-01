@@ -8,11 +8,11 @@ import (
 )
 
 type promptWatch struct {
-	blocked, dialog atomic.Bool
-	held            atomic.Pointer[bool] // nil where nobody can
-	answers         atomic.Int32
-	beforeCalls     atomic.Int32
-	onBefore        func(commandID string)
+	blocked, dialog, starting atomic.Bool
+	held                      atomic.Pointer[bool] // nil where nobody can
+	answers                   atomic.Int32
+	beforeCalls               atomic.Int32
+	onBefore                  func(commandID string)
 }
 
 func (w *promptWatch) UnlessDialog(_ string, write func()) bool { write(); return true }
@@ -33,6 +33,7 @@ func (w *promptWatch) NotificationsBlocked(string) (blocked, ok bool) {
 	return false, false
 }
 func (w *promptWatch) DialogOpen(string) bool { return w.dialog.Load() }
+func (w *promptWatch) Starting(string) bool   { return w.starting.Load() }
 func (w *promptWatch) PromptBlock(string) string {
 	if w.blocked.Load() {
 		return "DRAFT"
@@ -98,10 +99,15 @@ func TestAViewerHearsWhatBlocksThePrompt(t *testing.T) {
 		}
 	}
 	conn := attach()
+	watch.starting.Store(true)
 	send(t, conn, `{"type":"watchPrompt"}`)
 	send(t, conn, `{"type":"watchPrompt"}`) // counts once
+	if got, want := next(conn, websocket.MessageBinary), `{"blocked":"","dialog":false,"starting":true,"type":"prompt"}`; got != want {
+		t.Fatalf("%s, want %s", got, want)
+	}
+	watch.starting.Store(false)
 	for _, blocked := range []string{"", "DRAFT", ""} {
-		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"`+blocked+`","dialog":false,"type":"prompt"}`; got != want {
+		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"`+blocked+`","dialog":false,"starting":false,"type":"prompt"}`; got != want {
 			t.Fatalf("%s, want %s", got, want)
 		}
 		if blocked == "" {
@@ -112,13 +118,13 @@ func TestAViewerHearsWhatBlocksThePrompt(t *testing.T) {
 	}
 	next(conn, websocket.MessageBinary) // blocked again
 	watch.dialog.Store(true)
-	if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"type":"prompt"}`; got != want {
+	if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"starting":false,"type":"prompt"}`; got != want {
 		t.Fatalf("%s, want %s", got, want)
 	}
 	send(t, conn, `{"type":"blockNotifications"}`) // does not say what
 	for _, block := range []string{"true", "false"} {
 		send(t, conn, `{"type":"blockNotifications","block":`+block+`}`)
-		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"notificationsBlocked":`+block+`,"type":"prompt"}`; got != want {
+		if got, want := next(conn, websocket.MessageBinary), `{"blocked":"DRAFT","dialog":true,"notificationsBlocked":`+block+`,"starting":false,"type":"prompt"}`; got != want {
 			t.Fatalf("%s, want %s", got, want)
 		}
 	}

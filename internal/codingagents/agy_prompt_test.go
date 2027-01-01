@@ -122,3 +122,118 @@ func TestReadAgyScreenInAnotherWindow(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAgyResumedScreen(t *testing.T) {
+	inline := func(lines ...string) string { return strings.Join(lines, "\r\n") }
+	banner := inline(agyTestBanner...)
+	with := func(old, new string) string { return strings.Replace(banner, old, new, 1) + "\r\n\r\n> " }
+	rule := strings.Repeat("─", 80)
+
+	var longTurns strings.Builder
+	longTurns.WriteString(banner)
+	for i := range 15 {
+		longTurns.WriteString("\r\n\r\n> prompt ")
+		longTurns.WriteString(strings.Repeat("x", i+1))
+		longTurns.WriteString("\r\n  Answer line one.\r\n  Answer line two.")
+	}
+	scrolled := longTurns.String() + "\r\n\r\n" + rule + "\r\n> \r\n" + rule + "\x1b[1A\x1b[3G"
+
+	var longAnswerOnly strings.Builder
+	longAnswerOnly.WriteString(banner + "\r\n\r\n> explain everything")
+	for range 25 {
+		longAnswerOnly.WriteString("\r\n  Detailed explanation line.")
+	}
+	scrolledAnswer := longAnswerOnly.String() + "\r\n\r\n> "
+
+	altInit := "\x1b[?2026$p\x1b[?2027$p\x1b]7501;?\x07\x1b]11;?\x07\x1b[>4m\x1b[?1049h\x1b[?25l\x1b[?5W\x1b[?2004h\x1b[>4;2m\x1b[>5u\x1b[?u\x1b[H\x1b[2J"
+
+	for name, tc := range map[string]struct {
+		out  string
+		want AgyScreen
+	}{
+		// Accepted resumed idle prompt layouts.
+		"zero-turn resumed with banner":            {banner + "\r\n\r\n> ", AgyAtPrompt},
+		"banner and prior turn":                    {banner + "\r\n\r\n> hello\r\n  Hello!\r\n\r\n> ", AgyAtPrompt},
+		"banner, remote-control, and prior turn":   {banner + "\r\n\r\n> /remote-control\r\n  ⎿ Remote control is on\r\n\r\n> hello\r\n  Hello!\r\n\r\n> ", AgyAtPrompt},
+		"banner scrolled away with prior turns":    {scrolled, AgyAtPrompt},
+		"banner scrolled away, long answer only":   {scrolledAnswer, AgyAtPrompt},
+		"alt screen with DECST8C and prior turns":  {altInit + "> hello\r\n  All 12 tests passed. Would you like me to commit?\r\n\r\n" + rule + "\r\n> \x1b[7m \x1b[0m\r\n" + rule, AgyAtPrompt},
+		"resumed conversation discussing dialogs":  {altInit + "> fix qits-6146\r\n  Updated ReadAgyResumedScreen to refuse Sign in and Trust this folder dialogs.\r\n\r\n" + rule + "\r\n> \r\n" + rule + "\x1b[1A\x1b[3G\x1b[?25h", AgyAtPrompt},
+		"resumed history with ruled box no > line": {altInit + "  Final summary line.\r\n\r\n" + rule + "\r\n> \r\n" + rule + "\x1b[1A\x1b[3G\x1b[?25h", AgyAtPrompt},
+
+		// Strictly refused: empty, bare prompt, startup/auth/onboarding/trust/permission dialogs, menus, drafts, streaming.
+		"nothing":                          {"", AgyNoBanner},
+		"bare prompt without history":      {"> ", AgyNoBanner},
+		"banner scrolled by blanks only":   {banner + strings.Repeat("\r\n", 24) + "> ", AgyNoBanner},
+		"unknown standalone input prompt":  {"Enter your workspace slug:\r\n> ", AgyNoBanner},
+		"real agy 1.6.4 sign-in dialog":    {altInit + "\n Welcome to the Antigravity CLI. You are currently not signed in.\r\n\n Select login method:\r\n > 1. Continue with Google\r\n   2. Use enterprise SSO\r\n\n   ↑/↓ Navigate · enter Select", AgyOtherText},
+		"sign-in dialog ending with >":     {"Welcome to the Antigravity CLI. You are currently not signed in.\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n> ", AgyOtherText},
+		"sign-in above banner":             {"Sign in to go on\r\n" + banner + "\r\n\r\n> ", AgyOtherText},
+		"trust folder menu":                {"Trust this folder?\r\n> 1. Yes, I trust this folder\r\n  2. No", AgyOtherText},
+		"trust folder prompt ending with >": {"Trust this folder?\r\n> ", AgyOtherText},
+		"do you trust project prompt":      {"Do you trust the contents of this project?\r\n> ", AgyOtherText},
+		"trust folder below banner":        {banner + "\r\n\r\nTrust this folder?\r\n> ", AgyOtherText},
+		"paste code below banner":          {banner + "\r\n\r\nPaste the code\r\n> ", AgyOtherText},
+		"terms of service dialog":          {"Terms of Service & Data Use\r\n\r\nAccept? (y/n)\r\n> ", AgyOtherText},
+		"theme onboarding prompt":          {"Choose a color theme\r\n> 1. Dark\r\n  2. Light", AgyOtherText},
+		"permission confirmation y/n":      {banner + "\r\n\r\n> run tests\r\n  Allow bash command? [y/N]\r\n> ", AgyOtherText},
+		"approval question above >":        {banner + "\r\n\r\n> run tests\r\n  Approve this action?\r\n> ", AgyOtherText},
+		"remote-control asks":              {banner + "\r\n\r\n> /remote-control\r\n  ⎿ Turn it on? (y/n)\r\n\r\n> ", AgyOtherText},
+		"signed-out banner":                {with("someone@example.test (Google AI Ultra)", "Not signed in"), AgyOtherBanner},
+		"wrong directory banner":           {with(agyTestDirectory, "/workspace"), AgyOtherBanner},
+		"dialog overlaid on banner":        {banner + "\r\n\r\n> \x1b7\x1b[2;4H┌ Sign in ┐\x1b8", AgyOtherBanner},
+		"unsent text in resumed input":     {scrolled + "fix th", AgyInputNotEmpty},
+		"slash menu in resumed input":      {longTurns.String() + "\r\n\r\n> /\r\n  /help\r\n  /model\x1b[2A\x1b[4G", AgyOtherText},
+		"streaming output without prompt":  {longTurns.String() + "\r\n\r\n  Thinking...", AgyOtherText},
+		"working status below prompt":      {longTurns.String() + "\r\n\r\n> \r\n  Working...\x1b[1A\x1b[3G", AgyOtherText},
+		"cursor not at input column":       {scrolled + "\x1b[H", AgyCursorNotThere},
+		"hidden cursor with no drawn box":  {longTurns.String() + "\r\n\r\n> \x1b[?25l", AgyCursorNotThere},
+		"unknown control mode":             {scrolled + "\x1b[?6h", AgyScreenUnsure},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := ReadAgyResumedScreen(agyScreenOf(80, 24, tc.out), agyTestDirectory); got != tc.want {
+				t.Errorf("%s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadAgyResumedScreenSurvivesViewerAttachResize(t *testing.T) {
+	rule := strings.Repeat("─", 80)
+	history := strings.Repeat("  Prior conversation output line.\r\n", 26)
+	repaint := func(cols int) string {
+		r := strings.Repeat("─", cols)
+		return "\x1b[H\x1b[2J> earlier prompt\r\n  Earlier reply.\r\n\r\n" + r + "\r\n> \r\n" + r + "\x1b[1A\x1b[3G\x1b[?25h"
+	}
+
+	t.Run("main screen attach resize and repaint", func(t *testing.T) {
+		s := agyScreenOf(80, 24, history+rule+"\r\n> \r\n"+rule+"\x1b[1A\x1b[3G")
+		if got := ReadAgyResumedScreen(s, agyTestDirectory); got != AgyAtPrompt {
+			t.Fatalf("before resize: %s", got)
+		}
+		// Viewer attaches: (width, height-1) then (width, height).
+		s.Resize(100, 29)
+		s.Write([]byte(repaint(100)))
+		if got := ReadAgyResumedScreen(s, agyTestDirectory); got != AgyAtPrompt {
+			t.Fatalf("after (w, h-1) repaint: %s", got)
+		}
+		s.Resize(100, 30)
+		s.Write([]byte(repaint(100)))
+		if got := ReadAgyResumedScreen(s, agyTestDirectory); got != AgyAtPrompt {
+			t.Fatalf("after (w, h) repaint: %s", got)
+		}
+	})
+
+	t.Run("alt screen attach resize even without second repaint", func(t *testing.T) {
+		s := agyScreenOf(80, 24, "\x1b[?1049h\x1b[?5W"+repaint(80))
+		if got := ReadAgyResumedScreen(s, agyTestDirectory); got != AgyAtPrompt {
+			t.Fatalf("initial alt screen: %s", got)
+		}
+		s.Resize(100, 29)
+		s.Write([]byte(repaint(100)))
+		s.Resize(100, 30)
+		if got := ReadAgyResumedScreen(s, agyTestDirectory); got != AgyAtPrompt {
+			t.Fatalf("after (w, h-1)->(w, h) on alt screen: %s", got)
+		}
+	})
+}

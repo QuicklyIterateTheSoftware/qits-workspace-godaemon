@@ -41,6 +41,7 @@ type Screen struct {
 
 type page struct {
 	cells       [][]Cell
+	wrapped     []bool // cells[y] auto-wrapped into cells[y+1]
 	x, y        int
 	wraps       bool // the next character goes to the next line
 	top, bottom int
@@ -48,8 +49,8 @@ type page struct {
 		x, y              int
 		reverse, graphics bool
 	}
-	scrolled                bool
-	unsureText, unsurePlace bool
+	scrolled                  bool
+	unsureText, unsureX, unsureY bool
 }
 
 // New is an empty screen.
@@ -64,20 +65,23 @@ func (s *Screen) reset() {
 }
 
 func newPage(cols, rows int) page {
-	p := page{bottom: rows - 1}
-	for range rows {
-		p.cells = append(p.cells, make([]Cell, cols))
+	p := page{bottom: rows - 1, cells: make([][]Cell, rows), wrapped: make([]bool, rows)}
+	for y := range rows {
+		p.cells[y] = make([]Cell, cols)
 	}
 	return p
 }
 
 // Doubt says that the screen is not known, such as when its first output was missed.
-func (s *Screen) Doubt() { s.unsureText, s.unsurePlace = true, true }
+func (s *Screen) Doubt() { s.unsureText, s.unsureX, s.unsureY = true, true, true }
 
 // Sure reports whether the screen is what a real terminal shows.
 func (s *Screen) Sure() bool {
-	return !s.broken && !s.unsureText && !s.unsurePlace
+	return !s.broken && !s.unsureText && !s.unsureX && !s.unsureY
 }
+
+// Scrolled reports whether any row has scrolled off the top of the current screen.
+func (s *Screen) Scrolled() bool { return s.scrolled }
 
 // Cursor is the cursor's place, and whether it is shown.
 func (s *Screen) Cursor() (col, row int, shown bool) { return s.x, s.y, !s.hidden }
@@ -113,39 +117,41 @@ func (s *Screen) Resize(cols, rows int) {
 	if cols == s.cols && rows == s.rows {
 		return
 	}
-	s.page.resize(cols, rows)
+	s.page.resize(cols, rows, s.main != nil)
 	if s.main != nil {
-		s.main.resize(cols, rows)
+		s.main.resize(cols, rows, false)
 	}
 	s.cols, s.rows = cols, rows
 }
 
-func (p *page) resize(cols, rows int) {
+func (p *page) resize(cols, rows int, alt bool) {
 	for y, line := range p.cells {
 		if len(line) < cols {
-			if line[len(line)-1].shows() { // it may go on in the next row
-				p.unsureText, p.unsurePlace = true, true
+			if p.wrapped[y] || (y == p.y && p.wraps) { // it may go on in the next row
+				p.unsureText, p.unsureX, p.unsureY = true, true, true
 			}
 			p.cells[y] = append(line, make([]Cell, cols-len(line))...)
 			continue
 		}
 		if slices.ContainsFunc(line[cols:], Cell.shows) {
-			p.unsureText, p.unsurePlace = true, true
+			p.unsureText, p.unsureX, p.unsureY = true, true, true
 		}
 		p.cells[y] = line[:cols:cols]
 	}
-	if rows > len(p.cells) && p.scrolled {
-		p.unsureText, p.unsurePlace = true, true
+	if !alt && rows > len(p.cells) && p.scrolled {
+		p.unsureText, p.unsureX, p.unsureY = true, true, true
 	}
 	for len(p.cells) < rows {
 		p.cells = append(p.cells, make([]Cell, cols))
+		p.wrapped = append(p.wrapped, false)
 	}
 	for len(p.cells) > rows { // empty rows below the cursor go first
 		if last := len(p.cells) - 1; p.y < last && !slices.ContainsFunc(p.cells[last], Cell.shows) {
 			p.cells = p.cells[:last]
+			p.wrapped = p.wrapped[:last]
 			continue
 		}
-		p.cells, p.scrolled = p.cells[1:], true
+		p.cells, p.wrapped, p.scrolled = p.cells[1:], p.wrapped[1:], true
 		p.y = max(0, p.y-1)
 	}
 	p.x, p.wraps = min(p.x, cols-1), false
@@ -190,7 +196,7 @@ func (s *Screen) control(r rune) bool {
 	case 0x18, 0x1a:
 		s.state = (*Screen).ground
 	case '\r':
-		s.x, s.wraps = 0, false
+		s.x, s.wraps, s.unsureX = 0, false, false
 	case '\n', 0x0b, 0x0c:
 		s.lineFeed()
 	case '\b':
@@ -230,6 +236,7 @@ func (s *Screen) put(text string) {
 		if s.noWrap {
 			s.x = max(0, s.cols-width)
 		} else {
+			s.wrapped[s.y] = true
 			s.x = 0
 			s.lineFeed()
 		}
@@ -269,15 +276,20 @@ func (s *Screen) lineFeed() {
 // scroll moves the rows from top to the region's end up by n, or down.
 func (s *Screen) scroll(top, n int) {
 	region := s.cells[top : s.bottom+1]
+	wrapped := s.wrapped[top : s.bottom+1]
 	s.scrolled = s.scrolled || n > 0 && top == 0
 	for range min(max(n, -n), len(region)) {
 		empty := make([]Cell, s.cols)
 		if n > 0 {
 			copy(region, region[1:])
 			region[len(region)-1] = empty
+			copy(wrapped, wrapped[1:])
+			wrapped[len(wrapped)-1] = false
 		} else {
 			copy(region[1:], region)
 			region[0] = empty
+			copy(wrapped[1:], wrapped)
+			wrapped[0] = false
 		}
 	}
 }
@@ -428,6 +440,11 @@ func (s *Screen) privately(r rune, args []int) {
 	case 'K':
 		s.eraseLine(args[0])
 	case 'n', 'u', 'c': // questions
+	case 'W':
+		if len(args) == 1 && args[0] == 5 {
+			return // DECST8C: tab stops at every 8 columns, which tab() already uses
+		}
+		s.broken = true
 	default:
 		s.broken = true
 	}
@@ -447,7 +464,7 @@ func (s *Screen) mode(mode int, on bool) {
 			}
 			main := s.page
 			s.main, s.page = &main, newPage(s.cols, s.rows)
-			s.x, s.y, s.unsurePlace = main.x, main.y, main.unsurePlace
+			s.x, s.y, s.unsureX, s.unsureY = main.x, main.y, main.unsureX, main.unsureY
 		case !on && s.main != nil:
 			x, y := s.x, s.y
 			s.page, s.main = *s.main, nil
@@ -490,11 +507,13 @@ func (s *Screen) draw(r rune, args []int, seq string) {
 		s.moveTo(s.x-n, s.y)
 	case 'G', '`':
 		s.moveTo(n-1, s.y)
+		s.unsureX = false
 	case 'd':
 		s.moveTo(s.x, n-1)
+		s.unsureY = false
 	case 'H', 'f':
 		s.moveTo(second-1, n-1)
-		s.unsurePlace = false
+		s.unsureX, s.unsureY = false, false
 	case 'I':
 		s.tab(n)
 	case 'Z':
@@ -589,10 +608,12 @@ func (s *Screen) eraseLine(how int) {
 	switch how {
 	case 0:
 		clear(line[s.x:])
+		s.wrapped[s.y] = false
 	case 1:
 		clear(line[:s.x+1])
 	case 2:
 		clear(line)
+		s.wrapped[s.y] = false
 	}
 	s.wraps = false
 }
@@ -600,7 +621,7 @@ func (s *Screen) eraseLine(how int) {
 func (s *Screen) eraseRows(how int) {
 	switch how {
 	case 0:
-		if s.x == 0 && s.y == 0 && !s.unsurePlace {
+		if s.x == 0 && s.y == 0 && !s.unsureX && !s.unsureY {
 			s.unsureText = false
 		}
 		s.eraseLine(0)
@@ -619,5 +640,6 @@ func (s *Screen) eraseRows(how int) {
 func (s *Screen) empty(from, to int) {
 	for y := from; y < to; y++ {
 		clear(s.cells[y])
+		s.wrapped[y] = false
 	}
 }
