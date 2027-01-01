@@ -2,6 +2,8 @@ package workspacemode
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -222,15 +224,18 @@ func TestAPersonsTextHoldsAntigravitysFirstMessage(t *testing.T) {
 	})
 }
 
-// From the moment that the input line is seen, all the rules for a person's terminal hold.
+	// From the moment that the input line is seen, all the rules for a person's terminal hold.
 func TestAPersonAtAntigravitysInputLine(t *testing.T) {
 	for reason, keys := range map[string]string{"DRAFT": "x", "MENU": "/help\r"} {
 		t.Run(reason, func(t *testing.T) {
 			s := newAgyStart(t, AgentStartRequest{Adhoc: true}, agyTestBanner+agyTestInput)
+			if !s.rt.Starting(s.id) || s.rt.DialogOpen(s.id) {
+				t.Fatalf("while starting: starting=%v dialog=%v", s.rt.Starting(s.id), s.rt.DialogOpen(s.id))
+			}
 			s.types("1\r")
 			s.opens()
-			if block := s.rt.PromptBlock(s.id); block != "" || s.rt.DialogOpen(s.id) {
-				t.Fatalf("blocked by %q", block)
+			if block := s.rt.PromptBlock(s.id); block != "" || s.rt.DialogOpen(s.id) || s.rt.Starting(s.id) {
+				t.Fatalf("blocked=%q dialog=%v starting=%v", block, s.rt.DialogOpen(s.id), s.rt.Starting(s.id))
 			}
 			s.types(keys)
 			s.held("m1", reason)
@@ -239,6 +244,107 @@ func TestAPersonAtAntigravitysInputLine(t *testing.T) {
 			s.goes("m1")
 			if res, err := s.rt.Say("one", "m2", "more"); err != nil || res.Reason != "WORKING" {
 				t.Fatalf("%+v %v", res, err)
+			}
+		})
+	}
+}
+
+func seedResumedAgyTranscript(t *testing.T, rt *AgentRuntime, agentID, sessionID string) {
+	t.Helper()
+	if rt.claudeMount == "" {
+		rt.claudeMount = t.TempDir()
+	}
+	path := filepath.Join(codingagents.AgyAgentStateDir(rt.claudeMount, agentID), "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// qits-6146: a resumed interactive Antigravity session with scrolled prior turns marks terminalTurns
+// started once its empty prompt settles and delivers held wait notifications without a manual turn.
+func TestResumedAntigravityPromptDeliversHeldMessages(t *testing.T) {
+	const sessionID = "28b89b2a-7593-427f-8c8d-fa359df95fb5"
+	s := &agyStart{told: &told{t: t}}
+	s.rt, s.hooks, s.pty = ptyRuntime(t, func(*AgentRuntime, AgentActivity) {})
+	t.Cleanup(s.rt.Close)
+	s.rt.logger = slog.New(slog.NewTextHandler(&s.log, nil))
+	s.rt.heldTurnRetry, s.rt.agyReadySettle = 10*time.Millisecond, 60*time.Millisecond
+	s.rt.terminalTurns.timeout = time.Hour
+	s.rt.onAgyReady = func(id, session string) { s.hooks.SyntheticSessionStart(id, session) }
+	seedResumedAgyTranscript(t, s.rt, "one", sessionID)
+
+	// Simulate agy 1.6.4 resuming with DECST8C, scrolled history pushing the banner off, and an idle prompt.
+	s.pty.first = `stty iutf8; ` +
+		`printf '\033[?1049h\033[?5W\033[H\033[2J'; ` +
+		`for i in $(seq 1 30); do printf '> old turn %d\r\n  old reply %d\r\n' "$i" "$i"; done; ` +
+		`printf '────────────────────────────────────────\r\n\033[31m>\033[0m \r\n────────────────────────────────────────\033[1A\033[3G'; ` +
+		`while IFS= read -r l; do printf '%s\n' "$l" >> '` + s.pty.entered + `'; ` + agyTestInput + `done; `
+
+	started, err := s.rt.Start(AgentStartRequest{
+		AgentID:       "one",
+		WrapperBranch: "external/one",
+		Harness:       apigen.AgentTypeAgy,
+		Adhoc:         true,
+		SessionID:     sessionID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !started.Resumed {
+		t.Fatal("expected resumed start")
+	}
+	s.id = started.CommandID
+
+	// Simulate viewer attach (width, height-1) -> (width, height) resize bounce.
+	s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
+	s.rt.registry.Resize(s.id, 100, 29)
+	s.rt.registry.Resize(s.id, 100, 30)
+
+	s.opens()
+	if s.rt.Starting(s.id) || s.rt.DialogOpen(s.id) {
+		t.Fatalf("after prompt seen: starting=%v dialog=%v", s.rt.Starting(s.id), s.rt.DialogOpen(s.id))
+	}
+	s.goes("wait-1")
+	s.entered("do it")
+}
+
+// qits-6146: a resumed Antigravity session showing a startup sign-in or trust dialog stays unstarted.
+func TestResumedAntigravityStartupDialogStaysHeld(t *testing.T) {
+	const sessionID = "28b89b2a-7593-427f-8c8d-fa359df95fb5"
+	for name, dialog := range map[string]string{
+		"sign-in dialog": `printf '\033[?1049h\033[?25l\033[?5W\033[H\033[2J\n Welcome to the Antigravity CLI. You are currently not signed in.\r\n\n Select login method:\r\n > 1. Continue with Google\r\n   2. Use enterprise SSO\r\n\n   ↑/↓ Navigate · enter Select'; `,
+		"trust dialog":   `printf '\033[H\033[2JTrust this folder?\r\n> '; `,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &agyStart{told: &told{t: t}}
+			s.rt, s.hooks, s.pty = ptyRuntime(t, func(*AgentRuntime, AgentActivity) {})
+			t.Cleanup(s.rt.Close)
+			s.rt.logger = slog.New(slog.NewTextHandler(&s.log, nil))
+			s.rt.heldTurnRetry, s.rt.agyReadySettle = 10*time.Millisecond, 60*time.Millisecond
+			s.rt.terminalTurns.timeout = 200 * time.Millisecond
+			s.rt.onAgyReady = func(id, session string) { s.hooks.SyntheticSessionStart(id, session) }
+			seedResumedAgyTranscript(t, s.rt, "one", sessionID)
+
+			s.pty.first = `stty iutf8; ` + dialog + `while IFS= read -r l; do printf '%s\n' "$l" >> '` + s.pty.entered + `'; done; `
+			started, err := s.rt.Start(AgentStartRequest{
+				AgentID:       "one",
+				WrapperBranch: "external/one",
+				Harness:       apigen.AgentTypeAgy,
+				Adhoc:         true,
+				SessionID:     sessionID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.id = started.CommandID
+			s.rt.registry.AwaitOutput(s.id, 0, 5*time.Second)
+
+			s.stays("")
+			if !s.rt.Starting(s.id) || s.rt.DialogOpen(s.id) {
+				t.Fatalf("during startup dialog: starting=%v dialog=%v", s.rt.Starting(s.id), s.rt.DialogOpen(s.id))
 			}
 		})
 	}

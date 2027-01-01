@@ -396,7 +396,7 @@ func (s *CommandSession) writeLocked(data []byte) error {
 func (s *CommandSession) Resize(cols, rows int) {
 	if cols > 0 && rows > 0 {
 		s.mu.Lock()
-		s.resized = s.resized || cols != s.cols || rows != s.rows
+		s.resized = s.resized || (s.outputReads > 0 && (cols != s.cols || rows != s.rows))
 		s.cols, s.rows = cols, rows
 		if s.screen != nil {
 			s.screen.Resize(cols, rows)

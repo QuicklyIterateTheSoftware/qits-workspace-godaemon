@@ -207,7 +207,8 @@ func (r *AgentRuntime) PromptBlock(commandID string) string {
 }
 
 // DialogOpen is commands.TerminalWatch's. A call that may open a dialog unannounced does not count: the
-// person may type while the harness works.
+// person may type while the harness works. Startup state before the first hook is reported separately by
+// Starting (qits-6146).
 func (r *AgentRuntime) DialogOpen(commandID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -217,7 +218,18 @@ func (r *AgentRuntime) DialogOpen(commandID string) bool {
 	}
 	r.interruptedLocked(agent, commandID)
 	p := &agent.person
-	return !r.terminalTurns.IsStarted(commandID) || p.hooked == commandID && (p.limited || p.dialogOpen())
+	return p.hooked == commandID && (p.limited || p.dialogOpen())
+}
+
+// Starting is commands.TerminalWatch's. It reports whether the terminal's harness has not started yet
+// (no hook or idle prompt seen), so startup dialogs may still be shown (qits-6146).
+func (r *AgentRuntime) Starting(commandID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.agents[r.commandAgents[commandID]] == nil {
+		return false
+	}
+	return !r.terminalTurns.IsStarted(commandID)
 }
 
 // FreePrompt is commands.TerminalWatch's. It says nothing of an open dialog: that still holds a turn.

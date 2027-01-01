@@ -35,8 +35,8 @@ func (p *agyPrompt) steady(now time.Time, settle time.Duration) bool {
 }
 
 // watchAgyStart follows the start of an Antigravity terminal. shows: nothing was said to it at its
-// launch, so it is shown as idle soon.
-func (r *AgentRuntime) watchAgyStart(agent *runtimeAgent, commandID, sessionID, directory string, shows bool) {
+// launch, so it is shown as idle soon. resumed: the session was resumed with --conversation.
+func (r *AgentRuntime) watchAgyStart(agent *runtimeAgent, commandID, sessionID, directory string, shows, resumed bool) {
 	if r.registry == nil {
 		return
 	}
@@ -48,25 +48,25 @@ func (r *AgentRuntime) watchAgyStart(agent *runtimeAgent, commandID, sessionID, 
 		r.watchAgyReady(agent, commandID, sessionID)
 	}
 	if drawn {
-		r.awaitAgyPrompt(agent, commandID, directory)
+		r.awaitAgyPrompt(agent, commandID, directory, resumed)
 	}
 }
 
 // awaitAgyPrompt lets held turns be typed once the input line has been on the screen for agyReadySettle.
 // It ends without that at the first hook, or with the command.
-func (r *AgentRuntime) awaitAgyPrompt(agent *runtimeAgent, commandID, directory string) {
+func (r *AgentRuntime) awaitAgyPrompt(agent *runtimeAgent, commandID, directory string, resumed bool) {
 	var prompt agyPrompt
 	told, began := false, time.Now()
 	for {
 		mark := r.registry.OutputMark(commandID)
 		keys := r.registry.PersonKeys(commandID) // counted before the terminal has them
-		seen := r.agyScreen(commandID, directory)
+		seen := r.agyScreen(commandID, directory, resumed)
 		now := time.Now()
 		prompt.look(seen, keys, now)
 		if !r.agyStarting(agent, commandID) {
 			return
 		}
-		if prompt.steady(now, r.agyReadySettle) && r.agyPromptSeen(agent, commandID, directory, prompt.keys) {
+		if prompt.steady(now, r.agyReadySettle) && r.agyPromptSeen(agent, commandID, directory, resumed, prompt.keys) {
 			return
 		}
 		if !told && now.Sub(began) > r.terminalTurns.timeout {
@@ -79,10 +79,14 @@ func (r *AgentRuntime) awaitAgyPrompt(agent *runtimeAgent, commandID, directory 
 	}
 }
 
-func (r *AgentRuntime) agyScreen(commandID, directory string) codingagents.AgyScreen {
+func (r *AgentRuntime) agyScreen(commandID, directory string, resumed bool) codingagents.AgyScreen {
 	seen := codingagents.AgyScreenUnsure
 	r.registry.LookAtScreen(commandID, func(screen *termscreen.Screen) {
-		seen = codingagents.ReadAgyScreen(screen, directory)
+		if resumed {
+			seen = codingagents.ReadAgyResumedScreen(screen, directory)
+		} else {
+			seen = codingagents.ReadAgyScreen(screen, directory)
+		}
 	})
 	return seen
 }
@@ -102,12 +106,12 @@ func (r *AgentRuntime) agyStartingLocked(agent *runtimeAgent, commandID string) 
 
 // agyPromptSeen takes the input line on the screen for the first hook. False when it is gone again, or
 // when the person has pressed a key since keys was counted. Their next key waits meanwhile.
-func (r *AgentRuntime) agyPromptSeen(agent *runtimeAgent, commandID, directory string, keys uint64) bool {
+func (r *AgentRuntime) agyPromptSeen(agent *runtimeAgent, commandID, directory string, resumed bool, keys uint64) bool {
 	end, ok := r.registry.HoldInputLine(commandID)
 	if !ok {
 		return false
 	}
-	seen := r.takeAgyPrompt(agent, commandID, directory, keys)
+	seen := r.takeAgyPrompt(agent, commandID, directory, resumed, keys)
 	end()
 	if seen {
 		r.logger.Info("Antigravity's input line is on its screen; held turns are typed now", "agentId", agent.agentID, "commandId", commandID)
@@ -116,13 +120,13 @@ func (r *AgentRuntime) agyPromptSeen(agent *runtimeAgent, commandID, directory s
 	return seen
 }
 
-func (r *AgentRuntime) takeAgyPrompt(agent *runtimeAgent, commandID, directory string, keys uint64) bool {
+func (r *AgentRuntime) takeAgyPrompt(agent *runtimeAgent, commandID, directory string, resumed bool, keys uint64) bool {
 	p := &agent.person
 	p.line.Lock()
 	defer p.line.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	seen := r.agyScreen(commandID, directory)
+	seen := r.agyScreen(commandID, directory, resumed)
 	if (seen != codingagents.AgyAtPrompt && seen != codingagents.AgyCursorNotThere) ||
 		r.registry.PersonKeys(commandID) != keys || !r.agyStartingLocked(agent, commandID) {
 		return false

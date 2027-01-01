@@ -1614,7 +1614,7 @@ func (r *AgentRuntime) launchLocked(ctx context.Context, agent *runtimeAgent, op
 	if agent.harness == apigen.AgentTypeAgy && cmd.Kind == apigen.CommandKindTerminal && r.onAgyReady != nil {
 		// An opening that is too long for the command line is held like a turn, and no hook comes before it.
 		if blank := isJavaBlank(opening); blank || r.terminalTurns.Holds(cmd.ID) {
-			go r.watchAgyStart(agent, cmd.ID, agent.sessionID, agent.directory, blank)
+			go r.watchAgyStart(agent, cmd.ID, agent.sessionID, agent.directory, blank, resume)
 		}
 	}
 	span.Set("harness", agent.harness.String(), "commandId", cmd.ID, "sessionId", agent.sessionID)
