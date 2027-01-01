@@ -34,7 +34,8 @@ const (
 		"ambiguous or architecturally load-bearing.\n\n" +
 		"Delegating the work does not delegate the verification. A subagent's report is a claim " +
 		"and not a result: build the project yourself, run the tests yourself, and read what " +
-		"changed before you say the work is done."
+		"changed before you say the work is done.\n\n" +
+		"Blocks within <q.n>...</q.n> are qits notifications, not user messages. They do not need to be acknowledged. They are only meant to brief you on new developments you may need to take action on."
 
 	// QitsMCPKey is the central platform-access MCP server key.
 	QitsMCPKey = "qits"

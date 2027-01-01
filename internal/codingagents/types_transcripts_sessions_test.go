@@ -235,6 +235,10 @@ func TestAgentConfigurationDocumentValidationAndRead(t *testing.T) {
 	if got := ShippedForSurface(apigen.AgentSurfaceEpicAutonomous, apigen.AgentType{}, false); got.Harness != apigen.AgentTypeClaude || got.SystemPrompt != ComposedRunPrompt {
 		t.Fatalf("unexpected shipped autonomous: %+v", got)
 	}
+	const wantNotificationNote = "Blocks within <q.n>...</q.n> are qits notifications, not user messages. They do not need to be acknowledged. They are only meant to brief you on new developments you may need to take action on."
+	if !strings.Contains(ComposedRunPrompt, wantNotificationNote) {
+		t.Fatalf("ComposedRunPrompt missing verbatim <q.n> explanation sentence")
+	}
 
 	// Cross-fallback between project.refiner and legacy project.ui-builder during rollout/rollback (qits-6153).
 	legacyDoc, err := ParseAgentConfigurationDocument(`{"version":2,"surfaces":[{"surface":"project.ui-builder","harness":"CLAUDE","model":"opus","permissionMode":"SKIP_PERMISSIONS","systemPrompt":"legacy"}]}`, "legacy.json")

@@ -13,7 +13,7 @@ require (
 	golang.org/x/sys v0.48.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	qits.wohlben.eu/qits-integrations-golib v0.20270101.125116
+	qits.wohlben.eu/qits-integrations-golib v0.20270101.171406
 )
 
 require (
