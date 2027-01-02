@@ -1450,7 +1450,7 @@ func TestAudioBridgeHoldAcrossUnexpectedDropAndReattach(t *testing.T) {
 
 			// While held, harness continuously writes >256 KiB of speaker audio (finishing frame2,
 			// sending many complete frames, and stopping mid-payload of a held frame) without stalling!
-			_ = spkConn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			_ = spkConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, err := spkConn.Write(frame2[35:]); err != nil {
 				t.Fatalf("write remainder of frame2 during hold: %v", err)
 			}
@@ -1460,9 +1460,40 @@ func TestAudioBridgeHoldAcrossUnexpectedDropAndReattach(t *testing.T) {
 					t.Fatalf("write bulk speaker audio during hold: %v", err)
 				}
 			}
-			midHoldFrame := encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0xDD}, 200))
+			// Payload length (5000) exceeds bulkFrame's 4096-byte payload so frameRem == len(midHoldFrame)-75
+			// cannot alias an in-progress bulkFrame while st.readLoop() drains the kernel loopback buffer.
+			midHoldFrame := encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0xDD}, 5000))
 			if _, err := spkConn.Write(midHoldFrame[:75]); err != nil {
 				t.Fatalf("write partial mid-hold frame: %v", err)
+			}
+
+			// Wait until st.readLoop() has drained through midHoldFrame[:75] before dialing ws2 so
+			// unread bulkFrames do not remain buffered in the kernel loopback socket across rebind.
+			wantRem := uint32(len(midHoldFrame) - 75)
+			drainDeadline := time.Now().Add(5 * time.Second)
+			for {
+				bridge.mu.Lock()
+				entry := bridge.agents[agentID]
+				bridge.mu.Unlock()
+				drained := false
+				if entry != nil {
+					entry.mu.Lock()
+					if st := entry.streams[spkID]; st != nil {
+						st.mu.Lock()
+						drained = st.proto == protoJetskiSpeaker &&
+							st.frameHdrLen == 0 &&
+							st.frameRem == wantRem
+						st.mu.Unlock()
+					}
+					entry.mu.Unlock()
+				}
+				if drained {
+					break
+				}
+				if time.Now().After(drainDeadline) {
+					t.Fatalf("timed out waiting for held speaker stream %d to drain through midHoldFrame[:75] (want frameRem=%d)", spkID, wantRem)
+				}
+				time.Sleep(2 * time.Millisecond)
 			}
 
 			// Reattach ws2 within grace window.
@@ -1497,6 +1528,7 @@ func TestAudioBridgeHoldAcrossUnexpectedDropAndReattach(t *testing.T) {
 			postAudio := encodeMicwireFrame(micwireFrameAudio, postAudioPayload)
 			afterRebindWire := append(append([]byte(nil), midHoldFrame[75:]...), postClear...)
 			afterRebindWire = append(afterRebindWire, postAudio...)
+			_ = spkConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if _, err := spkConn.Write(afterRebindWire); err != nil {
 				t.Fatalf("write post-rebind speaker frames: %v", err)
 			}
@@ -1907,6 +1939,29 @@ func TestAudioBridgeNewTCPDialDuringHoldWindow(t *testing.T) {
 	}
 }
 
+type audioSyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *audioSyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *audioSyncBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func (b *audioSyncBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
 func TestAudioBridgeArecordContinuityAcrossUnexpectedDrop(t *testing.T) {
 	bridge := NewAudioBridge(nil)
 	bridge.holdGrace = 5 * time.Second
@@ -1931,7 +1986,8 @@ func TestAudioBridgeArecordContinuityAcrossUnexpectedDrop(t *testing.T) {
 	part1 := bytes.Repeat([]byte{0x10, 0x20, 0x30, 0x40}, 800) // 3200 bytes (100ms)
 	part2 := bytes.Repeat([]byte{0x50, 0x60, 0x70, 0x80}, 800) // 3200 bytes (100ms)
 
-	var capturedPCM, shimStderr bytes.Buffer
+	var capturedPCM audioSyncBuffer
+	var shimStderr bytes.Buffer
 	shimDone := make(chan int, 1)
 	go func() {
 		code := arecordshim.Command{
@@ -1955,8 +2011,19 @@ func TestAudioBridgeArecordContinuityAcrossUnexpectedDrop(t *testing.T) {
 	}
 	writeAudioFrame(t, ws1, AudioFrameData, sid, part1)
 
-	// Brief pause so part1 flushes onto the loopback TCP pipe before abrupt WS close.
-	time.Sleep(30 * time.Millisecond)
+	// Wait deterministically until arecord has observed all of part1 before abrupt WS close.
+	flushDeadline := time.Now().Add(5 * time.Second)
+	for capturedPCM.Len() < len(part1) {
+		select {
+		case code := <-shimDone:
+			t.Fatalf("arecord exited prematurely before drop: code=%d stderr=%q", code, shimStderr.String())
+		default:
+		}
+		if time.Now().After(flushDeadline) {
+			t.Fatalf("timed out waiting for arecord to receive part1: got %d/%d bytes", capturedPCM.Len(), len(part1))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 	_ = ws1.CloseNow()
 	waitForAgentHoldState(t, bridge, "agent-arecord-hold", true)
 
@@ -2080,7 +2147,7 @@ func TestAudioBridgeDeliberateHangupRemoveAndGraceTimeout(t *testing.T) {
 
 	t.Run("GraceTimeoutExpiry", func(t *testing.T) {
 		bridge := NewAudioBridge(nil)
-		bridge.holdGrace = 120 * time.Millisecond
+		bridge.holdGrace = 300 * time.Millisecond
 		defer bridge.Close()
 
 		addr, err := bridge.EnsureListener("agent-expire")
