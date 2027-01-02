@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"qits.wohlben.eu/qits-integrations-golib/workspacefill"
+	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
 // filledWorkspace is a git host with the project "whole" (a wrapper, a submodule and one nested in
@@ -632,5 +633,106 @@ func TestEachSubmoduleGetsItsOriginBesideABrokenOne(t *testing.T) {
 	}
 	if got := listed(); got != "components/part,components/part/webui" {
 		t.Errorf("listed: %s", got)
+	}
+}
+
+func TestUnfilledWorkspaceFailsProvisioning(t *testing.T) {
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	tmp := t.TempDir()
+	gitDir := filepath.Join(tmp, "git")
+	initBareRepoWithCommit(t, filepath.Join(gitDir, "p-1", "whole-whole"))
+	wsDir := filepath.Join(tmp, "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	failedCh := make(chan ProvisionFailed, 1)
+	_, wsURL, connected := covRTStartWSServer(t, func(frame string) {
+		msg, err := Decode([]byte(frame))
+		if err != nil {
+			return
+		}
+		if pf, ok := msg.(ProvisionFailed); ok {
+			select {
+			case failedCh <- pf:
+			default:
+			}
+		}
+	})
+
+	cfg := LoadConfig(func(key string) string {
+		return map[string]string{
+			EnvURL:         wsURL,
+			EnvWorkspaceID: "ws-7",
+			EnvProjectID:   "p-1",
+			EnvRepoName:    "whole-whole",
+			EnvGitBaseURL:  "file://" + gitDir,
+			EnvClaudeMount: filepath.Join(tmp, "claude"),
+			EnvTermGraceMS: "200",
+		}[key]
+	})
+
+	var rt *Runtime
+	gotSpans := spansOf(t, func(spans *telemetry.Spans) {
+		var err error
+		rt, err = NewRuntime(cfg, RuntimeOptions{
+			Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Spans:         spans,
+			WorkspaceDir:  wsDir,
+			Processes:     covRTProcessRunner{},
+			SkipProvision: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rt.filled {
+			t.Fatal("expected unfilled workspace")
+		}
+		if err := rt.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-connected:
+		case <-time.After(3 * time.Second):
+			t.Fatal("control socket did not connect")
+		}
+		rt.startProvisioning()
+		select {
+		case pf := <-failedCh:
+			if V(pf.WorkspaceID) != "ws-7" || !strings.Contains(V(pf.Message), "not filled from the node's git mirror") {
+				t.Fatalf("unexpected ProvisionFailed: %+v", pf)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for ProvisionFailed")
+		}
+		if err := rt.Close(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	if hasGit(rt.baseDir) || hasGit(filepath.Join(wsDir, "base", "whole")) {
+		t.Fatal("unfilled workspace must not clone")
+	}
+	rt.mu.RLock()
+	started := rt.worktrees != nil || rt.originSync != nil || rt.agents != nil
+	rt.mu.RUnlock()
+	if started {
+		t.Fatal("startWorkspace must not run on an unfilled workspace")
+	}
+	var sawProvision bool
+	for _, s := range gotSpans {
+		if s.Name == "provision" {
+			sawProvision = true
+			if !s.Failed || s.Reason != "not_configured" {
+				t.Errorf("provision span = %+v, want failed not_configured", s)
+			}
+		}
+		if s.Name == "provision.clone" || s.Name == "provision.submodules" {
+			t.Errorf("unexpected clone/submodule span on unfilled workspace: %+v", s)
+		}
+	}
+	if !sawProvision {
+		t.Errorf("expected provision span, got %+v", gotSpans)
 	}
 }

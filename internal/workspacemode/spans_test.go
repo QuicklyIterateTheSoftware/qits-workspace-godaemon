@@ -339,8 +339,10 @@ func TestTheSpansOfAnAgent(t *testing.T) {
 
 // The clocks of the daemon run about a hundred times too fast here, and make no span.
 func TestAnIdleDaemonMakesNoSpans(t *testing.T) {
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	tmp := t.TempDir()
-	initBareRepoWithCommit(t, filepath.Join(tmp, "p", "repo-a"))
+	initBareRepoWithCommit(t, filepath.Join(tmp, "p", "app-app"))
 	var beats atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -359,13 +361,14 @@ func TestAnIdleDaemonMakesNoSpans(t *testing.T) {
 	clocks := map[string]string{EnvAutoPushPollMS: "100", EnvBaseSyncIntervalMS: "200", EnvHeartbeatIntervalMS: "50"}
 	cfg := LoadConfig(func(name string) string { return clocks[name] })
 	cfg.URL = "ws" + strings.TrimPrefix(server.URL, "http")
-	cfg.WorkspaceID, cfg.ProjectID, cfg.RepoName, cfg.GitBaseURL = "ws-1", "p", "repo-a", "file://"+tmp
+	cfg.WorkspaceID, cfg.ProjectID, cfg.RepoName, cfg.GitBaseURL = "ws-1", "p", "app-app", "file://"+tmp
 	cfg.ClaudeMount, cfg.HooksPort, cfg.AutoPushEnabled, cfg.TranscriptShipPollMS = t.TempDir(), 0, true, 50
 
 	got := spansOf(t, func(spans *telemetry.Spans) {
 		dir := t.TempDir()
+		runTestGit(t, "", "clone", "--quiet", "file://"+filepath.Join(tmp, "p", "app-app"), filepath.Join(dir, "base", "app"))
 		rt, err := NewRuntime(cfg, RuntimeOptions{Logger: daemonlog.New(&bytes.Buffer{}, nil), Spans: spans, WorkspaceDir: dir,
-			BaseDir: filepath.Join(dir, "base"), Processes: covARProcessRunner{
+			Processes: covARProcessRunner{
 				exec: func([]string, string, map[string]string, time.Duration) (codingagents.ProcessResult, error) {
 					return codingagents.ProcessResult{}, nil
 				}}})
@@ -391,7 +394,7 @@ func TestAnIdleDaemonMakesNoSpans(t *testing.T) {
 		names = append(names, s.Name)
 	}
 	slices.Sort(names)
-	if want := []string{"control.connect", "provision", "provision.clone", "provision.submodules"}; !slices.Equal(names, want) {
+	if want := []string{"control.connect", "provision"}; !slices.Equal(names, want) {
 		t.Errorf("spans %v, want only those of the start %v", names, want)
 	}
 }

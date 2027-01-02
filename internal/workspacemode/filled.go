@@ -13,10 +13,10 @@ import (
 	"qits.wohlben.eu/qits-workspace-godaemon/internal/telemetry"
 )
 
-// A workspace can be filled before this daemon starts (qits-5400): qits-workspaces links the
-// checkouts of all projects from the node's mirror, /workspace/base/<slug> for each wrapper. The
-// daemon then clones nothing and only brings them up to date. A workspace that nothing filled keeps
-// the one checkout in /workspace/base, or in /workspace for the desk.
+// Every workspace is filled before this daemon starts (qits-5400, qits-6179): qits-workspaces links
+// the checkouts of all projects from the node's mirror, /workspace/base/<slug> for each wrapper. The
+// daemon then clones nothing and only brings them up to date. An unfilled workspace is no longer
+// cloned and fails provisioning explicitly.
 
 // filledFetches is how many repositories are fetched at once.
 const filledFetches = 8
@@ -78,6 +78,17 @@ func filledCheckouts(base string) []string {
 func hasGit(dir string) bool {
 	_, err := os.Lstat(filepath.Join(dir, ".git"))
 	return err == nil
+}
+
+// failUnfilledProvision fails provisioning when the workspace was not filled from the node's git mirror before start.
+func failUnfilledProvision(ctx context.Context, spans *telemetry.Spans, env ProvisionEnv, emit func(Message)) {
+	_, span := spans.Start(ctx, telemetry.Provision, "repository", env.RepoName)
+	defer span.End()
+	span.Fail(daemonlog.NotConfigured)
+	emit(ProvisionFailed{
+		WorkspaceID: S(env.WorkspaceID),
+		Message:     S("workspace was not filled from the node's git mirror before start"),
+	})
 }
 
 // provisionFilled is provisionDir for a filled workspace whose own wrapper is at own. move takes each

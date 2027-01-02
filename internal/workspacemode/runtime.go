@@ -429,7 +429,7 @@ func (r *Runtime) startProvisioning() {
 		if r.filled {
 			ok = provisionFilled(context.Background(), r.opts.Spans, r.baseDir, !r.cfg.ReleaseCheckout, r.cfg.ProvisionEnv(), r.sendControl)
 		} else {
-			ok = provisionDir(context.Background(), r.opts.Spans, r.baseDir, r.cfg.ProvisionEnv(), r.sendControl)
+			failUnfilledProvision(context.Background(), r.opts.Spans, r.cfg.ProvisionEnv(), r.sendControl)
 		}
 		r.configState.Reload()
 		if ok && !r.closed.Load() {
