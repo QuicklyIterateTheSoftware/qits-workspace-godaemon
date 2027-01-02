@@ -3,6 +3,7 @@ package workspacemode
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -264,12 +265,12 @@ func TestAudioBridgeDetachedFailsFastAndSupersedesCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ws1 expected OPEN: %v", err)
 	}
-	kind, _, _, ok := decodeAudioFrame(openFrame)
+	kind, sid1, _, ok := decodeAudioFrame(openFrame)
 	if !ok || kind != AudioFrameOpen {
 		t.Fatalf("ws1 expected OPEN frame, got kind=%d ok=%v", kind, ok)
 	}
 
-	// Attach socket 2: must supersede ws1 and close tcp1 immediately.
+	// Attach socket 2: must supersede ws1 and rebind surviving tcp1 onto ws2.
 	ws2, _, err := dialTestAudioWS(t, wsURL, "")
 	if err != nil {
 		t.Fatalf("dial ws2: %v", err)
@@ -283,12 +284,19 @@ func TestAudioBridgeDetachedFailsFastAndSupersedesCleanly(t *testing.T) {
 		t.Fatal("expected ws1 to be closed on supersede")
 	}
 
-	_ = tcp1.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := tcp1.Read(buf); err == nil {
-		t.Fatal("expected in-flight tcp1 to close when ws1 was superseded")
+	// ws2 receives replayed OPEN for surviving tcp1.
+	readCtxRebind, cancelRebind := context.WithTimeout(context.Background(), 2*time.Second)
+	_, rebindFrame, err := ws2.Read(readCtxRebind)
+	cancelRebind()
+	if err != nil {
+		t.Fatalf("ws2 expected replayed OPEN for tcp1: %v", err)
+	}
+	rebindKind, rebindSID, _, rebindOK := decodeAudioFrame(rebindFrame)
+	if !rebindOK || rebindKind != AudioFrameOpen || rebindSID != sid1 {
+		t.Fatalf("ws2 expected replayed OPEN sid=%d, got kind=%d sid=%d ok=%v", sid1, rebindKind, rebindSID, rebindOK)
 	}
 
-	// New TCP dial must route to ws2.
+	// New TCP dial must also route to ws2 with a distinct monotonic stream ID.
 	tcp2, err := net.DialTimeout("tcp", addr, time.Second)
 	if err != nil {
 		t.Fatalf("dial tcp2: %v", err)
@@ -302,15 +310,19 @@ func TestAudioBridgeDetachedFailsFastAndSupersedesCleanly(t *testing.T) {
 		t.Fatalf("ws2 expected OPEN: %v", err)
 	}
 	kind2, sid2, _, ok2 := decodeAudioFrame(openFrame2)
-	if !ok2 || kind2 != AudioFrameOpen {
-		t.Fatalf("ws2 expected OPEN frame, got kind=%d ok=%v", kind2, ok2)
+	if !ok2 || kind2 != AudioFrameOpen || sid2 <= sid1 {
+		t.Fatalf("ws2 expected OPEN frame with sid>%d, got kind=%d sid=%d ok=%v", sid1, kind2, sid2, ok2)
 	}
 
-	// Disconnecting ws2 must close tcp2 immediately.
+	// Deliberately disconnecting ws2 with 1000 must close both tcp1 and tcp2 immediately.
 	_ = ws2.Close(websocket.StatusNormalClosure, "bye")
+	_ = tcp1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := tcp1.Read(buf); err == nil {
+		t.Fatalf("expected tcp1 to close when ws2 disconnected deliberately (sid=%d)", sid1)
+	}
 	_ = tcp2.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := tcp2.Read(buf); err == nil {
-		t.Fatalf("expected tcp2 to close when ws2 disconnected (sid=%d)", sid2)
+		t.Fatalf("expected tcp2 to close when ws2 disconnected deliberately (sid=%d)", sid2)
 	}
 }
 
@@ -932,7 +944,7 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		}
 	})
 
-	t.Run("NonBlockingSupersedeClosesTCPAndDeliversStatus", func(t *testing.T) {
+	t.Run("NonBlockingSupersedeRebindsTCPAndDeliversStatus", func(t *testing.T) {
 		bridge := NewAudioBridge(nil)
 		defer bridge.Close()
 
@@ -965,8 +977,9 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		if err != nil {
 			t.Fatalf("ws1 read OPEN: %v", err)
 		}
-		if kind, _, _, ok := decodeAudioFrame(open1); !ok || kind != AudioFrameOpen {
-			t.Fatalf("expected OPEN on ws1, got kind=%d ok=%v", kind, ok)
+		kind1, sid1, _, ok := decodeAudioFrame(open1)
+		if !ok || kind1 != AudioFrameOpen {
+			t.Fatalf("expected OPEN on ws1, got kind=%d ok=%v", kind1, ok)
 		}
 
 		// ws1 is intentionally NOT reading yet. ws2 upgrade must not stall on ws1's 5s close handshake.
@@ -978,10 +991,15 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		}
 		defer ws2.CloseNow()
 
-		// tcp1 must close immediately on supersede.
-		_ = tcp1.SetReadDeadline(time.Now().Add(time.Second))
-		if _, err := tcp1.Read(make([]byte, 8)); err == nil {
-			t.Fatal("expected tcp1 to close immediately on supersede")
+		// ws2 must receive replayed OPEN for surviving tcp1 immediately.
+		rebindCtx, rebindCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, rebindOpen, err := ws2.Read(rebindCtx)
+		rebindCancel()
+		if err != nil {
+			t.Fatalf("ws2 read replayed OPEN: %v", err)
+		}
+		if k, sid, _, ok := decodeAudioFrame(rebindOpen); !ok || k != AudioFrameOpen || sid != sid1 {
+			t.Fatalf("expected replayed OPEN sid=%d on ws2, got kind=%d sid=%d ok=%v", sid1, k, sid, ok)
 		}
 
 		// ws1 must receive 1000 "superseded".
@@ -991,6 +1009,22 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		var ce websocket.CloseError
 		if !errors.As(err1, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "superseded" {
 			t.Fatalf("expected ws1 CloseError 1000 \"superseded\", got err=%v", err1)
+		}
+
+		// Traffic on tcp1 now flows over ws2.
+		wctx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err = ws2.Write(wctx, websocket.MessageBinary, encodeAudioFrame(AudioFrameData, sid1, []byte("AFTER_SUPERSEDE")))
+		wcancel()
+		if err != nil {
+			t.Fatalf("ws2 write to rebound tcp1: %v", err)
+		}
+		got := make([]byte, len("AFTER_SUPERSEDE"))
+		_ = tcp1.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := io.ReadFull(tcp1, got); err != nil {
+			t.Fatalf("tcp1 read after supersede: %v", err)
+		}
+		if string(got) != "AFTER_SUPERSEDE" {
+			t.Fatalf("tcp1 got %q, want AFTER_SUPERSEDE", string(got))
 		}
 
 		// New TCP dial routes to ws2.
@@ -1010,7 +1044,7 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		}
 	})
 
-	t.Run("SupersedeBeforeBindConnPreservesStatusAndClosesTCP", func(t *testing.T) {
+	t.Run("SupersedeBeforeBindConnPreservesStatusAndRebindsTCP", func(t *testing.T) {
 		bridge := NewAudioBridge(nil)
 		defer bridge.Close()
 
@@ -1058,7 +1092,7 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		}
 		defer tcp1.Close()
 
-		// Wait until acceptLoop has registered tcp1 on ws1's session.
+		// Wait until acceptLoop has registered tcp1 on entry.streams.
 		deadline := time.Now().Add(2 * time.Second)
 		for {
 			bridge.mu.Lock()
@@ -1067,19 +1101,14 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 			var count int
 			if entry != nil {
 				entry.mu.Lock()
-				sess := entry.session
+				count = len(entry.streams)
 				entry.mu.Unlock()
-				if sess != nil {
-					sess.mu.Lock()
-					count = len(sess.streams)
-					sess.mu.Unlock()
-				}
 			}
 			if count == 1 {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("timed out waiting for tcp1 to attach to ws1 session")
+				t.Fatal("timed out waiting for tcp1 to attach to agent entry")
 			}
 			time.Sleep(time.Millisecond)
 		}
@@ -1093,13 +1122,19 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		}
 		defer ws2.CloseNow()
 
-		// tcp1 must close immediately on supersede even before ws1 resumes.
-		_ = tcp1.SetReadDeadline(time.Now().Add(time.Second))
-		if _, err := tcp1.Read(make([]byte, 8)); err == nil {
-			t.Fatal("expected tcp1 to close immediately when pre-bind ws1 was superseded")
+		// ws2 receives replayed OPEN for surviving tcp1 immediately.
+		rebindCtx, rebindCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, rebindOpen, err := ws2.Read(rebindCtx)
+		rebindCancel()
+		if err != nil {
+			t.Fatalf("ws2 read replayed OPEN: %v", err)
+		}
+		rebindKind, sid1, _, rebindOK := decodeAudioFrame(rebindOpen)
+		if !rebindOK || rebindKind != AudioFrameOpen || sid1 == 0 {
+			t.Fatalf("expected replayed OPEN on ws2, got kind=%d sid=%d ok=%v", rebindKind, sid1, rebindOK)
 		}
 
-		// Resume ws1; bindConn must close ws1 with 1000 "superseded".
+		// Resume ws1; bindConn must close ws1 with 1000 "superseded" without disturbing tcp1.
 		unblockWS1()
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_, _, err1 := ws1.Read(closeCtx)
@@ -1107,6 +1142,20 @@ func TestAudioBridgeAttachesBefore101AndSupersedesWithoutBlocking(t *testing.T) 
 		var ce websocket.CloseError
 		if !errors.As(err1, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "superseded" {
 			t.Fatalf("expected pre-bind ws1 CloseError 1000 \"superseded\", got err=%v", err1)
+		}
+
+		// tcp1 continues delivering to ws2.
+		if _, err := tcp1.Write([]byte("PING")); err != nil {
+			t.Fatalf("write tcp1 after pre-bind supersede: %v", err)
+		}
+		dataCtx, dataCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, dataFrame, err := ws2.Read(dataCtx)
+		dataCancel()
+		if err != nil {
+			t.Fatalf("ws2 read tcp1 data: %v", err)
+		}
+		if k, sid, payload, ok := decodeAudioFrame(dataFrame); !ok || k != AudioFrameData || sid != sid1 || string(payload) != "PING" {
+			t.Fatalf("expected DATA sid=%d PING, got kind=%d sid=%d payload=%q ok=%v", sid1, k, sid, string(payload), ok)
 		}
 
 		// New TCP dial routes to ws2.
@@ -1180,4 +1229,1105 @@ func (c *captureAgentCommands) OwnsSession(sessionID string) bool {
 }
 func (c *captureAgentCommands) AgentTypeForSession(sessionID string) (string, bool) {
 	return c.delegate.AgentTypeForSession(sessionID)
+}
+
+func encodeMicwireFrame(ft byte, payload []byte) []byte {
+	out := make([]byte, micwireHeaderLen+len(payload))
+	out[0] = ft
+	binary.LittleEndian.PutUint32(out[1:micwireHeaderLen], uint32(len(payload)))
+	copy(out[micwireHeaderLen:], payload)
+	return out
+}
+
+type parsedMicwireFrame struct {
+	ft      byte
+	payload []byte
+}
+
+func parseAllMicwireFrames(t *testing.T, raw []byte) []parsedMicwireFrame {
+	t.Helper()
+	var frames []parsedMicwireFrame
+	off := 0
+	for off < len(raw) {
+		if len(raw)-off < micwireHeaderLen {
+			t.Fatalf("truncated micwire header at offset %d (remaining %d bytes)", off, len(raw)-off)
+		}
+		ft := raw[off]
+		fl := binary.LittleEndian.Uint32(raw[off+1 : off+micwireHeaderLen])
+		if ft != micwireFrameAudio && ft != micwireFrameControl {
+			t.Fatalf("unknown micwire frame type 0x%02x at offset %d", ft, off)
+		}
+		if fl > micwireMaxPayload {
+			t.Fatalf("oversized micwire payload %d at offset %d", fl, off)
+		}
+		off += micwireHeaderLen
+		if len(raw)-off < int(fl) {
+			t.Fatalf("truncated micwire payload at offset %d: have %d, want %d", off, len(raw)-off, fl)
+		}
+		frames = append(frames, parsedMicwireFrame{
+			ft:      ft,
+			payload: append([]byte(nil), raw[off:off+int(fl)]...),
+		})
+		off += int(fl)
+	}
+	return frames
+}
+
+func readAudioFrame(t *testing.T, ws *websocket.Conn, timeout time.Duration) (byte, uint32, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	typ, raw, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatalf("ws.Read: %v", err)
+	}
+	if typ != websocket.MessageBinary {
+		t.Fatalf("expected binary WS frame, got %v", typ)
+	}
+	kind, sid, payload, ok := decodeAudioFrame(raw)
+	if !ok {
+		t.Fatalf("invalid audio frame (%d bytes)", len(raw))
+	}
+	return kind, sid, append([]byte(nil), payload...)
+}
+
+func writeAudioFrame(t *testing.T, ws *websocket.Conn, kind byte, sid uint32, payload []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := ws.Write(ctx, websocket.MessageBinary, encodeAudioFrame(kind, sid, payload)); err != nil {
+		t.Fatalf("ws.Write(kind=%d sid=%d): %v", kind, sid, err)
+	}
+}
+
+func waitForAgentHoldState(t *testing.T, bridge *AudioBridge, agentID string, wantHolding bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		bridge.mu.Lock()
+		entry := bridge.agents[agentID]
+		bridge.mu.Unlock()
+		if entry != nil {
+			entry.mu.Lock()
+			holding := entry.holding
+			sess := entry.session
+			entry.mu.Unlock()
+			if holding == wantHolding && (!wantHolding || sess == nil) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for agent %q holding=%v", agentID, wantHolding)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestAudioBridgeHoldAcrossUnexpectedDropAndReattach(t *testing.T) {
+	cases := []struct {
+		name   string
+		dropWS func(ws *websocket.Conn)
+	}{
+		{
+			name:   "RawTCPEOF",
+			dropWS: func(ws *websocket.Conn) { _ = ws.CloseNow() },
+		},
+		{
+			name:   "GoingAway1001",
+			dropWS: func(ws *websocket.Conn) { _ = ws.Close(websocket.StatusGoingAway, "proxy restart") },
+		},
+		{
+			name:   "AndroidNormalClosureReconnecting",
+			dropWS: func(ws *websocket.Conn) { _ = ws.Close(websocket.StatusNormalClosure, "reconnecting") },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bridge := NewAudioBridge(nil)
+			bridge.holdGrace = 5 * time.Second
+			defer bridge.Close()
+
+			agentID := "agent-hold-" + strings.ToLower(tc.name)
+			addr, err := bridge.EnsureListener(agentID)
+			if err != nil {
+				t.Fatalf("EnsureListener: %v", err)
+			}
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bridge.ServeWebSocket(w, r, agentID)
+			}))
+			defer srv.Close()
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+			ws1, _, err := dialTestAudioWS(t, wsURL, "")
+			if err != nil {
+				t.Fatalf("dial ws1: %v", err)
+			}
+			defer ws1.CloseNow()
+
+			// Open mic stream (stream 1) and speaker stream (stream 2).
+			micConn, err := net.DialTimeout("tcp", addr, time.Second)
+			if err != nil {
+				t.Fatalf("dial mic: %v", err)
+			}
+			defer micConn.Close()
+			k, micID, _ := readAudioFrame(t, ws1, 2*time.Second)
+			if k != AudioFrameOpen || micID == 0 {
+				t.Fatalf("expected mic OPEN, got kind=%d sid=%d", k, micID)
+			}
+
+			// Send initial mic PCM chunk over ws1.
+			micPart1 := bytes.Repeat([]byte{0x12, 0x34}, 640)
+			writeAudioFrame(t, ws1, AudioFrameData, micID, micPart1)
+			gotMic1 := make([]byte, len(micPart1))
+			_ = micConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.ReadFull(micConn, gotMic1); err != nil {
+				t.Fatalf("read micPart1: %v", err)
+			}
+			if !bytes.Equal(gotMic1, micPart1) {
+				t.Fatal("micPart1 mismatch")
+			}
+
+			// Open speaker stream and complete JETSKI-AUDIO/1 handshake.
+			spkConn, err := net.DialTimeout("tcp", addr, time.Second)
+			if err != nil {
+				t.Fatalf("dial spk: %v", err)
+			}
+			defer spkConn.Close()
+			k, spkID, _ := readAudioFrame(t, ws1, 2*time.Second)
+			if k != AudioFrameOpen || spkID <= micID {
+				t.Fatalf("expected speaker OPEN sid>%d, got kind=%d sid=%d", micID, k, spkID)
+			}
+
+			helloLine := "JETSKI-AUDIO/1 speaker rate=24000\n"
+			if _, err := spkConn.Write([]byte(helloLine)); err != nil {
+				t.Fatalf("write hello: %v", err)
+			}
+			var gotHello bytes.Buffer
+			for gotHello.Len() < len(helloLine) {
+				k, sid, p := readAudioFrame(t, ws1, 2*time.Second)
+				if k != AudioFrameData || sid != spkID {
+					t.Fatalf("expected speaker hello DATA, got kind=%d sid=%d", k, sid)
+				}
+				gotHello.Write(p)
+			}
+			if gotHello.String() != helloLine {
+				t.Fatalf("got hello %q, want %q", gotHello.String(), helloLine)
+			}
+
+			// Client replies JETSKI-AUDIO/1 OK\n; harness must receive it once.
+			writeAudioFrame(t, ws1, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+			okBuf := make([]byte, len("JETSKI-AUDIO/1 OK\n"))
+			_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.ReadFull(spkConn, okBuf); err != nil {
+				t.Fatalf("harness read OK: %v", err)
+			}
+			if string(okBuf) != "JETSKI-AUDIO/1 OK\n" {
+				t.Fatalf("harness got %q, want JETSKI-AUDIO/1 OK\\n", string(okBuf))
+			}
+
+			// Send one full frame + first half of a second frame over ws1, then drop ws1 mid-frame!
+			frame1 := encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0xA1}, 64))
+			frame2Payload := bytes.Repeat([]byte{0xB2}, 100)
+			frame2 := encodeMicwireFrame(micwireFrameAudio, frame2Payload)
+			preDropBytes := append(append([]byte(nil), frame1...), frame2[:35]...) // ends mid-payload of frame2
+			if _, err := spkConn.Write(preDropBytes); err != nil {
+				t.Fatalf("write pre-drop speaker frames: %v", err)
+			}
+			var gotPreDrop bytes.Buffer
+			for gotPreDrop.Len() < len(preDropBytes) {
+				k, sid, p := readAudioFrame(t, ws1, 2*time.Second)
+				if k != AudioFrameData || sid != spkID {
+					t.Fatalf("expected speaker pre-drop DATA, got kind=%d sid=%d", k, sid)
+				}
+				gotPreDrop.Write(p)
+			}
+
+			// Trigger unexpected WS drop and wait for hold window to activate.
+			tc.dropWS(ws1)
+			waitForAgentHoldState(t, bridge, agentID, true)
+
+			// While held, harness continuously writes >256 KiB of speaker audio (finishing frame2,
+			// sending many complete frames, and stopping mid-payload of a held frame) without stalling!
+			_ = spkConn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			if _, err := spkConn.Write(frame2[35:]); err != nil {
+				t.Fatalf("write remainder of frame2 during hold: %v", err)
+			}
+			bulkFrame := encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0xCC}, 4096))
+			for range 70 { // ~287 KiB drained while held
+				if _, err := spkConn.Write(bulkFrame); err != nil {
+					t.Fatalf("write bulk speaker audio during hold: %v", err)
+				}
+			}
+			midHoldFrame := encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0xDD}, 200))
+			if _, err := spkConn.Write(midHoldFrame[:75]); err != nil {
+				t.Fatalf("write partial mid-hold frame: %v", err)
+			}
+
+			// Reattach ws2 within grace window.
+			ws2, _, err := dialTestAudioWS(t, wsURL, "")
+			if err != nil {
+				t.Fatalf("dial ws2: %v", err)
+			}
+			defer ws2.CloseNow()
+			waitForAgentHoldState(t, bridge, agentID, false)
+
+			// Expect replayed OPEN(micID), OPEN(spkID), and DATA(spkID, helloLine) in exact order.
+			k, sid, _ := readAudioFrame(t, ws2, 2*time.Second)
+			if k != AudioFrameOpen || sid != micID {
+				t.Fatalf("ws2 expected replayed OPEN micID=%d, got kind=%d sid=%d", micID, k, sid)
+			}
+			k, sid, _ = readAudioFrame(t, ws2, 2*time.Second)
+			if k != AudioFrameOpen || sid != spkID {
+				t.Fatalf("ws2 expected replayed OPEN spkID=%d, got kind=%d sid=%d", spkID, k, sid)
+			}
+			k, sid, p := readAudioFrame(t, ws2, 2*time.Second)
+			if k != AudioFrameData || sid != spkID || string(p) != helloLine {
+				t.Fatalf("ws2 expected replayed speaker hello, got kind=%d sid=%d payload=%q", k, sid, string(p))
+			}
+
+			// ws2 sends split JETSKI-AUDIO/1 OK\n — MUST be absorbed (harness must NEVER see it).
+			writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 "))
+			writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("OK\n"))
+
+			// Harness writes remainder of partial midHoldFrame + clean 'C' (clear) + clean 'A' frame.
+			postClear := encodeMicwireFrame(micwireFrameControl, nil)
+			postAudioPayload := bytes.Repeat([]byte{0xEE, 0xFF}, 64)
+			postAudio := encodeMicwireFrame(micwireFrameAudio, postAudioPayload)
+			afterRebindWire := append(append([]byte(nil), midHoldFrame[75:]...), postClear...)
+			afterRebindWire = append(afterRebindWire, postAudio...)
+			if _, err := spkConn.Write(afterRebindWire); err != nil {
+				t.Fatalf("write post-rebind speaker frames: %v", err)
+			}
+
+			// Verify ws2 receives ONLY clean postClear + postAudio starting at exact frame boundary.
+			wantAfterRebind := append(append([]byte(nil), postClear...), postAudio...)
+			var gotAfterRebind bytes.Buffer
+			for gotAfterRebind.Len() < len(wantAfterRebind) {
+				k, sid, payload := readAudioFrame(t, ws2, 2*time.Second)
+				if k != AudioFrameData || sid != spkID {
+					t.Fatalf("ws2 expected speaker DATA after rebind, got kind=%d sid=%d", k, sid)
+				}
+				gotAfterRebind.Write(payload)
+			}
+			parsed := parseAllMicwireFrames(t, gotAfterRebind.Bytes())
+			if len(parsed) != 2 || parsed[0].ft != micwireFrameControl || len(parsed[0].payload) != 0 ||
+				parsed[1].ft != micwireFrameAudio || !bytes.Equal(parsed[1].payload, postAudioPayload) {
+				t.Fatalf("unexpected resynced micwire frames: %+v", parsed)
+			}
+
+			// Verify duplicate OK was absorbed: harness speaker TCP must NOT have received any bytes.
+			_ = spkConn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+			dupCheck := make([]byte, 32)
+			n, rerr := spkConn.Read(dupCheck)
+			if n > 0 {
+				t.Fatalf("harness unexpectedly received duplicate bytes on speaker TCP: %q", string(dupCheck[:n]))
+			}
+			if ne, ok := rerr.(net.Error); !ok || !ne.Timeout() {
+				t.Fatalf("expected speaker TCP to stay open (read timeout), got err=%v", rerr)
+			}
+
+			// Verify mic stream resumes delivering PCM cleanly after rebind.
+			micPart2 := bytes.Repeat([]byte{0x56, 0x78}, 640)
+			writeAudioFrame(t, ws2, AudioFrameData, micID, micPart2)
+			gotMic2 := make([]byte, len(micPart2))
+			_ = micConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.ReadFull(micConn, gotMic2); err != nil {
+				t.Fatalf("read micPart2 after rebind: %v", err)
+			}
+			if !bytes.Equal(gotMic2, micPart2) {
+				t.Fatal("micPart2 mismatch")
+			}
+		})
+	}
+}
+
+func TestAudioBridgeMidFrameHeaderSplitResync(t *testing.T) {
+	cases := []struct {
+		name         string
+		partialFrame []byte
+		splitAt      int
+	}{
+		{
+			name:         "SplitAudioHeaderAtByte2",
+			partialFrame: encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0x42}, 80)),
+			splitAt:      2,
+		},
+		{
+			name:         "SplitClearHeaderAtByte3",
+			partialFrame: encodeMicwireFrame(micwireFrameControl, nil),
+			splitAt:      3,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bridge := NewAudioBridge(nil)
+			bridge.holdGrace = 5 * time.Second
+			defer bridge.Close()
+
+			agentID := "agent-hdr-" + strings.ToLower(tc.name)
+			addr, err := bridge.EnsureListener(agentID)
+			if err != nil {
+				t.Fatalf("EnsureListener: %v", err)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bridge.ServeWebSocket(w, r, agentID)
+			}))
+			defer srv.Close()
+			wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+			ws1, _, err := dialTestAudioWS(t, wsURL, "")
+			if err != nil {
+				t.Fatalf("dial ws1: %v", err)
+			}
+			defer ws1.CloseNow()
+
+			spkConn, err := net.DialTimeout("tcp", addr, time.Second)
+			if err != nil {
+				t.Fatalf("dial spk: %v", err)
+			}
+			defer spkConn.Close()
+
+			k, spkID, _ := readAudioFrame(t, ws1, 2*time.Second)
+			if k != AudioFrameOpen {
+				t.Fatalf("expected OPEN, got %d", k)
+			}
+
+			hello := "JETSKI-AUDIO/1 speaker rate=24000\n"
+			if _, err := spkConn.Write([]byte(hello)); err != nil {
+				t.Fatalf("write hello: %v", err)
+			}
+			_, _, p := readAudioFrame(t, ws1, 2*time.Second)
+			if string(p) != hello {
+				t.Fatalf("got hello %q", string(p))
+			}
+			writeAudioFrame(t, ws1, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+			_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := io.ReadFull(spkConn, make([]byte, len("JETSKI-AUDIO/1 OK\n"))); err != nil {
+				t.Fatalf("read OK: %v", err)
+			}
+
+			// Send partial 5-byte header over ws1 and confirm ws1 received it before dropping.
+			if _, err := spkConn.Write(tc.partialFrame[:tc.splitAt]); err != nil {
+				t.Fatalf("write partial header: %v", err)
+			}
+			var gotPart bytes.Buffer
+			for gotPart.Len() < tc.splitAt {
+				_, _, d := readAudioFrame(t, ws1, 2*time.Second)
+				gotPart.Write(d)
+			}
+
+			_ = ws1.CloseNow()
+			waitForAgentHoldState(t, bridge, agentID, true)
+
+			ws2, _, err := dialTestAudioWS(t, wsURL, "")
+			if err != nil {
+				t.Fatalf("dial ws2: %v", err)
+			}
+			defer ws2.CloseNow()
+
+			if k, sid, _ := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameOpen || sid != spkID {
+				t.Fatalf("expected replayed OPEN sid=%d, got kind=%d sid=%d", spkID, k, sid)
+			}
+			if k, sid, d := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameData || sid != spkID || string(d) != hello {
+				t.Fatalf("expected replayed hello, got kind=%d sid=%d payload=%q", k, sid, string(d))
+			}
+			writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+
+			// Finish partial frame + follow immediately with clean 'A' frame.
+			cleanPayload := []byte("CLEAN-AUDIO-AFTER-HEADER-SPLIT")
+			cleanFrame := encodeMicwireFrame(micwireFrameAudio, cleanPayload)
+			wire := append(append([]byte(nil), tc.partialFrame[tc.splitAt:]...), cleanFrame...)
+			if _, err := spkConn.Write(wire); err != nil {
+				t.Fatalf("write remainder + cleanFrame: %v", err)
+			}
+
+			var got bytes.Buffer
+			for got.Len() < len(cleanFrame) {
+				k, sid, d := readAudioFrame(t, ws2, 2*time.Second)
+				if k != AudioFrameData || sid != spkID {
+					t.Fatalf("expected DATA, got kind=%d sid=%d", k, sid)
+				}
+				got.Write(d)
+			}
+			frames := parseAllMicwireFrames(t, got.Bytes())
+			if len(frames) != 1 || frames[0].ft != micwireFrameAudio || !bytes.Equal(frames[0].payload, cleanPayload) {
+				t.Fatalf("unexpected frames after header-split resync: %+v", frames)
+			}
+		})
+	}
+}
+
+func TestAudioBridgeUnacknowledgedSpeakerHelloForwardsOKOnReattach(t *testing.T) {
+	bridge := NewAudioBridge(nil)
+	bridge.holdGrace = 5 * time.Second
+	defer bridge.Close()
+
+	addr, err := bridge.EnsureListener("agent-unack")
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge.ServeWebSocket(w, r, "agent-unack")
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	ws1, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws1: %v", err)
+	}
+	defer ws1.CloseNow()
+
+	spkConn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("dial spk: %v", err)
+	}
+	defer spkConn.Close()
+
+	_, spkID, _ := readAudioFrame(t, ws1, 2*time.Second)
+	hello := "JETSKI-AUDIO/1 speaker rate=24000\n"
+	if _, err := spkConn.Write([]byte(hello)); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	_, _, gotHello := readAudioFrame(t, ws1, 2*time.Second)
+	if string(gotHello) != hello {
+		t.Fatalf("got hello %q", string(gotHello))
+	}
+
+	// Drop ws1 BEFORE it sends JETSKI-AUDIO/1 OK\n!
+	_ = ws1.CloseNow()
+	waitForAgentHoldState(t, bridge, "agent-unack", true)
+
+	// Reattach ws2 -> receives OPEN + hello; ws2's OK\n MUST be forwarded to harness.
+	ws2, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws2: %v", err)
+	}
+	defer ws2.CloseNow()
+
+	if k, sid, _ := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameOpen || sid != spkID {
+		t.Fatalf("ws2 expected OPEN sid=%d, got kind=%d sid=%d", spkID, k, sid)
+	}
+	if k, sid, d := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameData || sid != spkID || string(d) != hello {
+		t.Fatalf("ws2 expected replayed hello, got kind=%d sid=%d payload=%q", k, sid, string(d))
+	}
+
+	writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+	okBuf := make([]byte, len("JETSKI-AUDIO/1 OK\n"))
+	_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(spkConn, okBuf); err != nil {
+		t.Fatalf("harness did not receive forwarded OK after unack drop: %v", err)
+	}
+	if string(okBuf) != "JETSKI-AUDIO/1 OK\n" {
+		t.Fatalf("harness got %q, want JETSKI-AUDIO/1 OK\\n", string(okBuf))
+	}
+
+	// Now drop ws2 and reattach ws3: ws3's OK\n MUST be absorbed because harness already got OK.
+	_ = ws2.CloseNow()
+	waitForAgentHoldState(t, bridge, "agent-unack", true)
+
+	ws3, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws3: %v", err)
+	}
+	defer ws3.CloseNow()
+
+	_, _, _ = readAudioFrame(t, ws3, 2*time.Second) // OPEN
+	_, _, _ = readAudioFrame(t, ws3, 2*time.Second) // hello
+	writeAudioFrame(t, ws3, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+
+	_ = spkConn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	extra := make([]byte, 32)
+	if n, rerr := spkConn.Read(extra); n > 0 {
+		t.Fatalf("harness received duplicate OK on 2nd reattach: %q", string(extra[:n]))
+	} else if ne, ok := rerr.(net.Error); !ok || !ne.Timeout() {
+		t.Fatalf("expected speaker TCP open after absorbed OK, got err=%v", rerr)
+	}
+}
+
+func TestAudioBridgeReattachedSpeakerErrAbortsStream(t *testing.T) {
+	bridge := NewAudioBridge(nil)
+	bridge.holdGrace = 5 * time.Second
+	defer bridge.Close()
+
+	addr, err := bridge.EnsureListener("agent-err")
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge.ServeWebSocket(w, r, "agent-err")
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	ws1, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws1: %v", err)
+	}
+	defer ws1.CloseNow()
+
+	spkConn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("dial spk: %v", err)
+	}
+	defer spkConn.Close()
+
+	_, spkID, _ := readAudioFrame(t, ws1, 2*time.Second)
+	hello := "JETSKI-AUDIO/1 speaker rate=24000\n"
+	_, _ = spkConn.Write([]byte(hello))
+	_, _, _ = readAudioFrame(t, ws1, 2*time.Second)
+	writeAudioFrame(t, ws1, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+	_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(spkConn, make([]byte, len("JETSKI-AUDIO/1 OK\n"))); err != nil {
+		t.Fatalf("read initial OK: %v", err)
+	}
+
+	_ = ws1.CloseNow()
+	waitForAgentHoldState(t, bridge, "agent-err", true)
+
+	ws2, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws2: %v", err)
+	}
+	defer ws2.CloseNow()
+
+	_, _, _ = readAudioFrame(t, ws2, 2*time.Second) // OPEN
+	_, _, _ = readAudioFrame(t, ws2, 2*time.Second) // hello
+
+	// Reconnected client reports speaker playback failure; daemon must abort harness TCP cleanly.
+	writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 ERR audio device busy\n"))
+	_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := spkConn.Read(make([]byte, 32)); err == nil {
+		t.Fatal("expected speaker TCP to abort on JETSKI-AUDIO/1 ERR after reattach")
+	}
+}
+
+func TestAudioBridgeNewTCPDialDuringHoldWindow(t *testing.T) {
+	bridge := NewAudioBridge(nil)
+	bridge.holdGrace = 5 * time.Second
+	defer bridge.Close()
+
+	addr, err := bridge.EnsureListener("agent-dial-hold")
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge.ServeWebSocket(w, r, "agent-dial-hold")
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	ws1, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws1: %v", err)
+	}
+	defer ws1.CloseNow()
+
+	micConn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("dial mic: %v", err)
+	}
+	defer micConn.Close()
+	_, micID, _ := readAudioFrame(t, ws1, 2*time.Second)
+
+	// Drop ws1 unexpectedly to enter hold window.
+	_ = ws1.CloseNow()
+	waitForAgentHoldState(t, bridge, "agent-dial-hold", true)
+
+	// Dial a brand-new speaker TCP connection during the hold window and write its hello!
+	spkConn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("dial spk during hold: %v", err)
+	}
+	defer spkConn.Close()
+	hello := "JETSKI-AUDIO/1 speaker rate=16000\n"
+	if _, err := spkConn.Write([]byte(hello)); err != nil {
+		t.Fatalf("write hello during hold: %v", err)
+	}
+
+	// Wait until the daemon has captured the new stream's hello while still held.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		bridge.mu.Lock()
+		entry := bridge.agents["agent-dial-hold"]
+		bridge.mu.Unlock()
+		captured := false
+		if entry != nil {
+			entry.mu.Lock()
+			for _, st := range entry.streams {
+				st.mu.Lock()
+				if st.proto == protoJetskiSpeaker && string(st.capturedHello) == hello {
+					captured = true
+				}
+				st.mu.Unlock()
+			}
+			entry.mu.Unlock()
+		}
+		if captured {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for new speaker hello capture during hold")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	// Reattach ws2: both mic and newly-dialed speaker (with hello) must replay cleanly.
+	ws2, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws2: %v", err)
+	}
+	defer ws2.CloseNow()
+
+	k1, sid1, _ := readAudioFrame(t, ws2, 2*time.Second)
+	if k1 != AudioFrameOpen || sid1 != micID {
+		t.Fatalf("expected OPEN micID=%d, got kind=%d sid=%d", micID, k1, sid1)
+	}
+	k2, spkID, _ := readAudioFrame(t, ws2, 2*time.Second)
+	if k2 != AudioFrameOpen || spkID <= micID {
+		t.Fatalf("expected OPEN spkID>%d, got kind=%d sid=%d", micID, k2, spkID)
+	}
+	k3, sid3, d3 := readAudioFrame(t, ws2, 2*time.Second)
+	if k3 != AudioFrameData || sid3 != spkID || string(d3) != hello {
+		t.Fatalf("expected replayed hello for new held stream, got kind=%d sid=%d payload=%q", k3, sid3, string(d3))
+	}
+
+	// ws2 replies OK\n -> harness on spkConn receives OK\n and can stream micwire frames.
+	writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+	okBuf := make([]byte, len("JETSKI-AUDIO/1 OK\n"))
+	_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(spkConn, okBuf); err != nil {
+		t.Fatalf("read OK on newly held speaker stream: %v", err)
+	}
+	if string(okBuf) != "JETSKI-AUDIO/1 OK\n" {
+		t.Fatalf("got %q, want JETSKI-AUDIO/1 OK\\n", string(okBuf))
+	}
+}
+
+func TestAudioBridgeArecordContinuityAcrossUnexpectedDrop(t *testing.T) {
+	bridge := NewAudioBridge(nil)
+	bridge.holdGrace = 5 * time.Second
+	defer bridge.Close()
+
+	addr, err := bridge.EnsureListener("agent-arecord-hold")
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge.ServeWebSocket(w, r, "agent-arecord-hold")
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	ws1, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws1: %v", err)
+	}
+	defer ws1.CloseNow()
+
+	part1 := bytes.Repeat([]byte{0x10, 0x20, 0x30, 0x40}, 800) // 3200 bytes (100ms)
+	part2 := bytes.Repeat([]byte{0x50, 0x60, 0x70, 0x80}, 800) // 3200 bytes (100ms)
+
+	var capturedPCM, shimStderr bytes.Buffer
+	shimDone := make(chan int, 1)
+	go func() {
+		code := arecordshim.Command{
+			Args: []string{"-f", "S16_LE", "-r", "16000", "-c", "1", "-t", "raw", "-q", "-"},
+			Getenv: func(k string) string {
+				if k == AudioBridgeEnvVar {
+					return addr
+				}
+				return ""
+			},
+			Stdout: &capturedPCM,
+			Stderr: &shimStderr,
+		}.Run(context.Background())
+		shimDone <- code
+	}()
+
+	// ws1 receives OPEN from arecord, writes part1, then drops unexpectedly.
+	k, sid, _ := readAudioFrame(t, ws1, 2*time.Second)
+	if k != AudioFrameOpen || sid == 0 {
+		t.Fatalf("ws1 expected OPEN from arecord, got kind=%d sid=%d", k, sid)
+	}
+	writeAudioFrame(t, ws1, AudioFrameData, sid, part1)
+
+	// Brief pause so part1 flushes onto the loopback TCP pipe before abrupt WS close.
+	time.Sleep(30 * time.Millisecond)
+	_ = ws1.CloseNow()
+	waitForAgentHoldState(t, bridge, "agent-arecord-hold", true)
+
+	// arecord must still be running (not exited with EOF during hold).
+	select {
+	case code := <-shimDone:
+		t.Fatalf("arecord exited prematurely during hold: code=%d stderr=%q", code, shimStderr.String())
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Reattach ws2: receives replayed OPEN for the same stream, writes part2 + CLOSE.
+	ws2, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws2: %v", err)
+	}
+	defer ws2.CloseNow()
+
+	k2, sid2, _ := readAudioFrame(t, ws2, 2*time.Second)
+	if k2 != AudioFrameOpen || sid2 != sid {
+		t.Fatalf("ws2 expected replayed OPEN sid=%d, got kind=%d sid=%d", sid, k2, sid2)
+	}
+	writeAudioFrame(t, ws2, AudioFrameData, sid2, part2)
+	writeAudioFrame(t, ws2, AudioFrameClose, sid2, nil)
+
+	select {
+	case code := <-shimDone:
+		if code != 0 {
+			t.Fatalf("arecord exited %d (stderr=%q)", code, shimStderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for arecord to finish after reattach")
+	}
+
+	want := append(append([]byte(nil), part1...), part2...)
+	if !bytes.Equal(capturedPCM.Bytes(), want) {
+		t.Fatalf("arecord PCM mismatch across reconnect: got %d bytes, want %d bytes", capturedPCM.Len(), len(want))
+	}
+}
+
+func TestAudioBridgeDeliberateHangupRemoveAndGraceTimeout(t *testing.T) {
+	t.Run("DeliberateNormalCloseStopped", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		bridge.holdGrace = 5 * time.Second
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-stop")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-stop")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer ws.CloseNow()
+
+		tcpConn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp: %v", err)
+		}
+		defer tcpConn.Close()
+		_, _, _ = readAudioFrame(t, ws, 2*time.Second)
+
+		_ = ws.Close(websocket.StatusNormalClosure, "stopped")
+		_ = tcpConn.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := tcpConn.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected deliberate 1000 \"stopped\" to close TCP immediately")
+		}
+
+		// Subsequent TCP dial must fail fast (no hold window entered).
+		c2, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial c2: %v", err)
+		}
+		defer c2.Close()
+		_ = c2.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c2.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected immediate EOF on detached dial after deliberate stop")
+		}
+	})
+
+	t.Run("DeliberateNormalCloseDetached", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		bridge.holdGrace = 5 * time.Second
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-detach")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-detach")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer ws.CloseNow()
+
+		tcpConn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp: %v", err)
+		}
+		defer tcpConn.Close()
+		_, _, _ = readAudioFrame(t, ws, 2*time.Second)
+
+		_ = ws.Close(websocket.StatusNormalClosure, "detached")
+		_ = tcpConn.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := tcpConn.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected deliberate 1000 \"detached\" to close TCP immediately")
+		}
+	})
+
+	t.Run("GraceTimeoutExpiry", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		bridge.holdGrace = 120 * time.Millisecond
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-expire")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-expire")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer ws.CloseNow()
+
+		tcpConn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp: %v", err)
+		}
+		defer tcpConn.Close()
+		_, _, _ = readAudioFrame(t, ws, 2*time.Second)
+
+		_ = ws.CloseNow()
+		waitForAgentHoldState(t, bridge, "agent-expire", true)
+
+		// After grace expires (~120ms), held TCP stream must close cleanly.
+		_ = tcpConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, err := tcpConn.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected held TCP stream to close after grace window expired")
+		}
+		waitForAgentHoldState(t, bridge, "agent-expire", false)
+
+		// Post-expiry TCP dial must fail fast.
+		c2, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial c2: %v", err)
+		}
+		defer c2.Close()
+		_ = c2.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c2.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected immediate EOF on dial after grace timeout")
+		}
+	})
+
+	t.Run("RemoveAgentDuringHold", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		bridge.holdGrace = 10 * time.Second
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-rm-hold")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-rm-hold")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer ws.CloseNow()
+
+		tcpConn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp: %v", err)
+		}
+		defer tcpConn.Close()
+		_, _, _ = readAudioFrame(t, ws, 2*time.Second)
+
+		_ = ws.CloseNow()
+		waitForAgentHoldState(t, bridge, "agent-rm-hold", true)
+
+		bridge.Remove("agent-rm-hold")
+		_ = tcpConn.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := tcpConn.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected RemoveAgent during hold to close TCP immediately")
+		}
+		if _, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
+			t.Fatal("expected listener closed after RemoveAgent")
+		}
+	})
+
+	t.Run("LastHeldStreamNaturalEOFCancelsHold", func(t *testing.T) {
+		bridge := NewAudioBridge(nil)
+		bridge.holdGrace = 10 * time.Second
+		defer bridge.Close()
+
+		addr, err := bridge.EnsureListener("agent-eof-hold")
+		if err != nil {
+			t.Fatalf("EnsureListener: %v", err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bridge.ServeWebSocket(w, r, "agent-eof-hold")
+		}))
+		defer srv.Close()
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		ws, _, err := dialTestAudioWS(t, wsURL, "")
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer ws.CloseNow()
+
+		tcpConn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial tcp: %v", err)
+		}
+		_, _, _ = readAudioFrame(t, ws, 2*time.Second)
+
+		_ = ws.CloseNow()
+		waitForAgentHoldState(t, bridge, "agent-eof-hold", true)
+
+		// Harness closes the only held stream cleanly.
+		_ = tcpConn.Close()
+		waitForAgentHoldState(t, bridge, "agent-eof-hold", false)
+
+		// Hold window is now cancelled, so a new TCP dial must fail fast.
+		c2, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatalf("dial c2: %v", err)
+		}
+		defer c2.Close()
+		_ = c2.SetReadDeadline(time.Now().Add(time.Second))
+		if _, err := c2.Read(make([]byte, 8)); err == nil {
+			t.Fatal("expected immediate EOF once last held stream closed")
+		}
+	})
+}
+
+func TestAudioBridgeLiveSupersedePreservesSpeakerAndMicStreams(t *testing.T) {
+	bridge := NewAudioBridge(nil)
+	bridge.holdGrace = 5 * time.Second
+	defer bridge.Close()
+
+	addr, err := bridge.EnsureListener("agent-live-supersede")
+	if err != nil {
+		t.Fatalf("EnsureListener: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bridge.ServeWebSocket(w, r, "agent-live-supersede")
+	}))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	ws1, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws1: %v", err)
+	}
+	defer ws1.CloseNow()
+
+	// Open mic and speaker streams on ws1.
+	micConn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("dial mic: %v", err)
+	}
+	defer micConn.Close()
+	_, micID, _ := readAudioFrame(t, ws1, 2*time.Second)
+
+	spkConn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		t.Fatalf("dial spk: %v", err)
+	}
+	defer spkConn.Close()
+	_, spkID, _ := readAudioFrame(t, ws1, 2*time.Second)
+
+	hello := "JETSKI-AUDIO/1 speaker rate=24000\n"
+	_, _ = spkConn.Write([]byte(hello))
+	_, _, _ = readAudioFrame(t, ws1, 2*time.Second)
+	writeAudioFrame(t, ws1, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+	_ = spkConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(spkConn, make([]byte, len("JETSKI-AUDIO/1 OK\n"))); err != nil {
+		t.Fatalf("read initial OK: %v", err)
+	}
+
+	// Send partial micwire frame on ws1 (simulating half-open Wi-Fi/5G drop mid-frame).
+	partial := encodeMicwireFrame(micwireFrameAudio, bytes.Repeat([]byte{0x77}, 120))
+	_, _ = spkConn.Write(partial[:40])
+	var gotPart bytes.Buffer
+	for gotPart.Len() < 40 {
+		_, _, d := readAudioFrame(t, ws1, 2*time.Second)
+		gotPart.Write(d)
+	}
+
+	// ws2 connects while ws1 is STILL open (live supersede).
+	ws2, _, err := dialTestAudioWS(t, wsURL, "")
+	if err != nil {
+		t.Fatalf("dial ws2: %v", err)
+	}
+	defer ws2.CloseNow()
+
+	// Late RESET frame attempted on superseded ws1 must NOT kill mic or speaker!
+	_ = ws1.Write(context.Background(), websocket.MessageBinary, encodeAudioFrame(AudioFrameReset, spkID, []byte("stale")))
+
+	// ws1 must receive 1000 "superseded".
+	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_, _, err1 := ws1.Read(closeCtx)
+	closeCancel()
+	var ce websocket.CloseError
+	if !errors.As(err1, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "superseded" {
+		t.Fatalf("expected ws1 CloseError 1000 \"superseded\", got err=%v", err1)
+	}
+
+	// ws2 receives replayed OPEN(micID), OPEN(spkID), DATA(spkID, hello).
+	if k, sid, _ := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameOpen || sid != micID {
+		t.Fatalf("expected OPEN micID=%d, got kind=%d sid=%d", micID, k, sid)
+	}
+	if k, sid, _ := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameOpen || sid != spkID {
+		t.Fatalf("expected OPEN spkID=%d, got kind=%d sid=%d", spkID, k, sid)
+	}
+	if k, sid, d := readAudioFrame(t, ws2, 2*time.Second); k != AudioFrameData || sid != spkID || string(d) != hello {
+		t.Fatalf("expected replayed hello, got kind=%d sid=%d payload=%q", k, sid, string(d))
+	}
+
+	// ws2 sends OK\n (absorbed) and resumes mic + speaker cleanly on next micwire frame boundary.
+	writeAudioFrame(t, ws2, AudioFrameData, spkID, []byte("JETSKI-AUDIO/1 OK\n"))
+
+	cleanPayload := []byte("POST-SUPERSEDE-AUDIO")
+	cleanFrame := encodeMicwireFrame(micwireFrameAudio, cleanPayload)
+	_, _ = spkConn.Write(append(append([]byte(nil), partial[40:]...), cleanFrame...))
+
+	var got bytes.Buffer
+	for got.Len() < len(cleanFrame) {
+		k, sid, d := readAudioFrame(t, ws2, 2*time.Second)
+		if k != AudioFrameData || sid != spkID {
+			t.Fatalf("expected DATA sid=%d, got kind=%d sid=%d", spkID, k, sid)
+		}
+		got.Write(d)
+	}
+	frames := parseAllMicwireFrames(t, got.Bytes())
+	if len(frames) != 1 || frames[0].ft != micwireFrameAudio || !bytes.Equal(frames[0].payload, cleanPayload) {
+		t.Fatalf("unexpected frames after live supersede: %+v", frames)
+	}
+
+	micData := []byte("MIC-AFTER-SUPERSEDE")
+	writeAudioFrame(t, ws2, AudioFrameData, micID, micData)
+	gotMic := make([]byte, len(micData))
+	_ = micConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(micConn, gotMic); err != nil {
+		t.Fatalf("read mic after supersede: %v", err)
+	}
+	if !bytes.Equal(gotMic, micData) {
+		t.Fatalf("mic mismatch: got %q, want %q", string(gotMic), string(micData))
+	}
 }
