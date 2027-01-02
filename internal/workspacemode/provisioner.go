@@ -58,12 +58,6 @@ type Submodule struct {
 	Path string
 }
 
-// Provision clones and submodule-materializes ProvisionBaseDir, emitting streamed output
-// and exactly one terminal Provisioned or ProvisionFailed message.
-func Provision(env ProvisionEnv, emit func(Message)) bool {
-	return ProvisionDir(ProvisionBaseDir, env, emit)
-}
-
 // ProvisionDir clones and submodule-materializes workspaceDir using env.
 // It never panics; failures emit ProvisionFailed and return false.
 func ProvisionDir(workspaceDir string, env ProvisionEnv, emit func(Message)) (ok bool) {
