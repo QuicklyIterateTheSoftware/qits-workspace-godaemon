@@ -3523,9 +3523,12 @@ x-websockets:
       summary: Multiplexed raw TCP bridge for local Antigravity microphone and speaker streams.
       onAttach: |
         Replaces any previously attached audio bridge socket for `{agentId}` (the superseded socket
-        is closed with `1000`). While no bridge socket is attached, TCP dials from `agy` to its
-        loopback `ANTIGRAVITY_MIC` listener are closed immediately so voice commands fail fast
-        instead of hanging.
+        is closed asynchronously with `1000 "superseded"`) and rebinds any surviving loopback TCP
+        streams onto the new socket by replaying `OPEN` (plus any captured `JETSKI-AUDIO/1` speaker
+        handshake line) before resuming frames on clean micwire boundaries. While no bridge socket
+        is attached and no reconnect hold grace window is active, TCP dials to the loopback
+        `ANTIGRAVITY_MIC` or `QITS_AUDIO_BRIDGE` listener are closed immediately so voice commands
+        fail fast instead of hanging.
       framing: |
         Binary WebSocket messages only. Each frame has a 5-byte header followed by up to 32768 bytes
         of payload: `[type: 1 byte][streamID: 4 bytes big-endian uint32][payload: 0..32768 bytes]`.
@@ -3548,6 +3551,14 @@ x-websockets:
             Optional UTF-8 error reason. Immediate abort or local dial failure; the peer closes the
             TCP socket for `streamID` immediately.
       reconnect: |
-        When the bridge WebSocket disconnects, all in-flight TCP streams for the agent are closed
-        immediately. Clients reconnect with backoff on transient drops and stop silently on HTTP 404
-        (older daemon without audio bridge support).
+        When the bridge WebSocket drops unexpectedly (non-`1000` close, transport EOF, ping/write
+        timeout, or `1000 "reconnecting"`), active loopback TCP streams are held open for a 15 s
+        reconnect grace window while outbound speaker audio drains without stalling and micwire
+        frame boundaries are tracked; new TCP dials arriving during the hold window are also held.
+        Reattaching within the grace window rebinds surviving streams, replays `OPEN` and any
+        captured `JETSKI-AUDIO/1` speaker handshake, absorbs duplicate `JETSKI-AUDIO/1 OK` replies
+        already forwarded to the harness, and resumes speaker audio on the next micwire frame
+        boundary. Deliberate client normal closure (`1000` with reason other than `"reconnecting"`),
+        agent removal, or grace expiry closes all held TCP streams immediately. Clients reconnect
+        with backoff on transient drops and stop silently on HTTP 404 (older daemon without audio
+        bridge support).
