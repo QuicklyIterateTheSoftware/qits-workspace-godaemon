@@ -479,6 +479,7 @@ var firstRunFiles = []firstRunFile{
   "passesUpsellSeenCount": 3,
   "hasSeenAutoModeEntryWarning": true,
   "hasSeenTasksHint": true,
+  "voiceRequestsWhileLocked": true,
   "projects": {
     "/workspace": {
       "hasTrustDialogAccepted": true
@@ -489,6 +490,7 @@ var firstRunFiles = []firstRunFile{
 		},
 		keys: [][]string{{"hasCompletedOnboarding"}, {"lastOnboardingVersion"}, {"remoteDialogSeen"},
 			{"fullscreenUpsellSeenCount"}, {"passesUpsellSeenCount"}, {"hasSeenAutoModeEntryWarning"}, {"hasSeenTasksHint"},
+			{"voiceRequestsWhileLocked"},
 			{"projects", "/workspace", "hasTrustDialogAccepted"}},
 		flags: []string{"hasCompletedOnboarding", "remoteDialogSeen", "hasSeenAutoModeEntryWarning", "hasSeenTasksHint",
 			"hasTrustDialogAccepted"},

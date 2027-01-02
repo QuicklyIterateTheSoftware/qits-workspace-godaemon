@@ -601,7 +601,7 @@ func TestExistingClaudeJsonMergesMissingFirstRunKeys(t *testing.T) {
 			t.Errorf("oauthAccount lost: %v", doc["oauthAccount"])
 		}
 		// Missing / false / null first-run keys were merged.
-		if doc["hasCompletedOnboarding"] != true || doc["remoteDialogSeen"] != true {
+		if doc["hasCompletedOnboarding"] != true || doc["remoteDialogSeen"] != true || doc["voiceRequestsWhileLocked"] != true {
 			t.Errorf("missing flags not merged: %v", doc)
 		}
 		projects := doc["projects"].(map[string]any)
@@ -622,7 +622,7 @@ func TestExistingClaudeJsonMergesMissingFirstRunKeys(t *testing.T) {
 		if strings.Count(log, "missing first-run keys were merged") != 1 {
 			t.Errorf("expected one merge log line, got: %s", log)
 		}
-		if !strings.Contains(log, `configKeys="[hasCompletedOnboarding remoteDialogSeen projects./workspace.hasTrustDialogAccepted]"`) {
+		if !strings.Contains(log, `configKeys="[hasCompletedOnboarding remoteDialogSeen voiceRequestsWhileLocked projects./workspace.hasTrustDialogAccepted]"`) {
 			t.Errorf("missing keys not logged: %s", log)
 		}
 		if strings.Count(log, "cannot be read") != 2 {
@@ -635,7 +635,7 @@ func TestExistingClaudeJsonMergesMissingFirstRunKeys(t *testing.T) {
 		config := filepath.Join(v.mount, ".claude", ".claude.json")
 		original := `{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1.0.0","remoteDialogSeen":true,` +
 			`"fullscreenUpsellSeenCount":1,"passesUpsellSeenCount":1,"hasSeenAutoModeEntryWarning":true,` +
-			`"hasSeenTasksHint":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true}},"customKey":"keep"}`
+			`"hasSeenTasksHint":true,"voiceRequestsWhileLocked":true,"projects":{"/workspace":{"hasTrustDialogAccepted":true}},"customKey":"keep"}`
 		v.put(config, original)
 		v.put(filepath.Join(v.mount, ".claude", "settings.json"), firstRunFiles[1].content(""))
 		v.put(v.claude(), wholeClaude)
@@ -652,6 +652,95 @@ func TestExistingClaudeJsonMergesMissingFirstRunKeys(t *testing.T) {
 		if strings.Contains(v.log.String(), "merged") || strings.Contains(v.log.String(), "lacks first-run keys") {
 			t.Errorf("unexpected log: %s", v.log.String())
 		}
+	})
+
+	t.Run("existing claude.json with null voiceRequestsWhileLocked backfills true and preserves other keys", func(t *testing.T) {
+		v := newEgressVolume(t)
+		config := filepath.Join(v.mount, ".claude", ".claude.json")
+		v.put(config, `{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1.0.0","remoteDialogSeen":true,`+
+			`"fullscreenUpsellSeenCount":1,"passesUpsellSeenCount":1,"hasSeenAutoModeEntryWarning":true,`+
+			`"hasSeenTasksHint":true,"voiceRequestsWhileLocked":null,"projects":{"/workspace":{"hasTrustDialogAccepted":true}},"customKey":"keep"}`)
+		v.put(filepath.Join(v.mount, ".claude", "settings.json"), firstRunFiles[1].content(""))
+		v.put(v.claude(), wholeClaude)
+		v.put(v.agy(""), wholeAgy)
+
+		v.p.HealAll()
+		raw, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["voiceRequestsWhileLocked"] != true {
+			t.Errorf("voiceRequestsWhileLocked = %v, want true", doc["voiceRequestsWhileLocked"])
+		}
+		if doc["customKey"] != "keep" {
+			t.Errorf("customKey = %v, want keep", doc["customKey"])
+		}
+		leavesAlone(t, v)
+	})
+
+	t.Run("existing claude.json with explicit voiceRequestsWhileLocked false is left untouched", func(t *testing.T) {
+		v := newEgressVolume(t)
+		config := filepath.Join(v.mount, ".claude", ".claude.json")
+		original := `{"hasCompletedOnboarding":true,"lastOnboardingVersion":"1.0.0","remoteDialogSeen":true,` +
+			`"fullscreenUpsellSeenCount":1,"passesUpsellSeenCount":1,"hasSeenAutoModeEntryWarning":true,` +
+			`"hasSeenTasksHint":true,"voiceRequestsWhileLocked":false,"projects":{"/workspace":{"hasTrustDialogAccepted":true}},"customKey":"keep"}`
+		v.put(config, original)
+		v.put(filepath.Join(v.mount, ".claude", "settings.json"), firstRunFiles[1].content(""))
+		v.put(v.claude(), wholeClaude)
+		v.put(v.agy(""), wholeAgy)
+
+		if missing, ok := firstRunFiles[0].missingIn(readShared(config)); !ok || len(missing) != 0 {
+			t.Fatalf("explicit false reported missing: missing=%v ok=%v", missing, ok)
+		}
+		leavesAlone(t, v)
+		got, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != original {
+			t.Errorf("file was modified:\ngot:  %s\nwant: %s", got, original)
+		}
+		if strings.Contains(v.log.String(), "merged") || strings.Contains(v.log.String(), "lacks first-run keys") {
+			t.Errorf("unexpected log: %s", v.log.String())
+		}
+	})
+
+	t.Run("existing claude.json keeps explicit voiceRequestsWhileLocked false when merging other missing keys", func(t *testing.T) {
+		v := newEgressVolume(t)
+		config := filepath.Join(v.mount, ".claude", ".claude.json")
+		v.put(config, `{"hasCompletedOnboarding":false,"lastOnboardingVersion":"1.0.0","remoteDialogSeen":false,`+
+			`"fullscreenUpsellSeenCount":1,"passesUpsellSeenCount":1,"hasSeenAutoModeEntryWarning":true,`+
+			`"hasSeenTasksHint":true,"voiceRequestsWhileLocked":false,"projects":{"/workspace":{"hasTrustDialogAccepted":true}},"customKey":"keep"}`)
+		v.put(filepath.Join(v.mount, ".claude", "settings.json"), firstRunFiles[1].content(""))
+		v.put(v.claude(), wholeClaude)
+		v.put(v.agy(""), wholeAgy)
+
+		v.p.HealAll()
+		raw, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["hasCompletedOnboarding"] != true || doc["remoteDialogSeen"] != true {
+			t.Errorf("force-true flags not merged: %v", doc)
+		}
+		if doc["voiceRequestsWhileLocked"] != false {
+			t.Errorf("voiceRequestsWhileLocked overwritten: %v", doc["voiceRequestsWhileLocked"])
+		}
+		if doc["customKey"] != "keep" {
+			t.Errorf("customKey = %v, want keep", doc["customKey"])
+		}
+		if !strings.Contains(v.log.String(), `configKeys="[hasCompletedOnboarding remoteDialogSeen]"`) {
+			t.Errorf("unexpected missing keys log: %s", v.log.String())
+		}
+		leavesAlone(t, v)
 	})
 }
 
